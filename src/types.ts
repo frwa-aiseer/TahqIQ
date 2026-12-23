@@ -1236,6 +1236,8 @@ export interface AnalysisPlan {
   predictorVariables: string[];
   covariates?: string[];
   statisticalMethod: string;
+  /** Explicit researcher-draft bounded resampling configuration; never an approval. */
+  bootstrapSimulation?: {seed: number; replicates: number};
   assumptions: string[];
   effectSizeMeasure: string;
   significanceThreshold: number; // default 0.05

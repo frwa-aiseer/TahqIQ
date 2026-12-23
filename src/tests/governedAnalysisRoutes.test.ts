@@ -45,3 +45,54 @@ describe("Bounded governed analysis",()=>{
  const failed=await executeAnalysis(f.ctx,{id:p.id});expect(failed.status).toBe("failed");expect((await executeAnalysis(f.ctx,{id:p.id})).status).toBe("failed");
  });
 });
+
+import {digestWorkflowPayload as digest} from "../server/durableWorkflowOrchestrator";
+import {BOOTSTRAP_METHOD,BOOTSTRAP_VERSION,WELCH_VERSION} from "../lib/governedStatistics";
+describe("Governed seeded simulation and versioned historical results",()=>{
+ const prepare=async(seed=12345)=>{
+  const f=fixture();const project=f.store.docs.get("projects/p1");project.analysisPlans[0].statisticalMethod=BOOTSTRAP_METHOD;project.analysisPlans[0].bootstrapSimulation={seed,replicates:100};
+  const propose=async(rationale=f.body.rationale)=>{
+   const p=await proposeAnalysis(f.ctx,{...f.body,rationale});
+   const approval={id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed exact seed, groups, and resampling limits."};
+   return {p,approval};
+  };
+  return {...f,propose};
+ };
+ it("persists exact seed, method version, simulated outputs; repeat separately with same seed and no new observations",async()=>{
+ const f=await prepare();const {p,approval}=await f.propose();
+ expect(p.version).toBe(BOOTSTRAP_VERSION);
+ expect(p.plan.bootstrapSimulation).toEqual({seed:12345,replicates:100});
+ await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+ await approveAnalysis(f.ctx,approval);
+ const a=await executeAnalysis(f.ctx,{id:p.id}),r=a.result as any;
+ expect(a.status).toBe("completed");expect(r.engineVersion).toBe(BOOTSTRAP_VERSION);expect(r.parameters.seed).toBe(12345);expect(r.parameters.replicates).toBe(100);expect(r.rawObservationCount).toBe(6);expect(r.outputKind).toMatch(/not new observations/);expect(r.dataKind).toBe("Synthetic");expect(r.replicateDifferences).toHaveLength(100);expect(r.pValues).toBeUndefined();expect(r.numericResults.percentileLower95).toBeCloseTo(-4.175,12);
+ const replay=await executeAnalysis(f.ctx,{id:p.id});expect(replay.replayed).toBe(true);expect(replay.resultHash).toBe(a.resultHash);
+ const second=await f.propose("Separate deterministic reproduction, same fixture and exact units.");expect(second.p.id).not.toBe(p.id);await approveAnalysis(f.ctx,second.approval);
+ const rerun=await executeAnalysis(f.ctx,{id:second.p.id});expect(rerun.replayed).toBe(false);expect(rerun.result).toEqual(a.result);expect(rerun.resultHash).toEqual(a.resultHash);
+ const review=await reviewAnalysis(f.ctx,{id:p.id,resultHash:a.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Reviewed simulation outputs and assumptions"});expect(review.review.manuscriptApproved).toBe(false);
+ });
+ it("changed seed requires new receipt/approval and previous result stays historical",async()=>{
+ const f=await prepare(),first=await f.propose();await approveAnalysis(f.ctx,first.approval);const a=await executeAnalysis(f.ctx,{id:first.p.id});
+ f.store.docs.get("projects/p1").analysisPlans[0].bootstrapSimulation.seed=12346;
+ await expect(executeAnalysis(f.ctx,{id:first.p.id})).rejects.toThrow(/changed/);
+ expect((await inspectAnalysis(f.ctx,{id:first.p.id})).current).toBe(false);
+ const second=await f.propose();expect(second.p.id).not.toBe(first.p.id);await approveAnalysis(f.ctx,second.approval);const b=await executeAnalysis(f.ctx,{id:second.p.id});expect((b.result as any).replicateDifferences).not.toEqual((a.result as any).replicateDifferences);
+ await revokeAnalysis(f.ctx,{id:second.p.id,rationale:"Withdraw simulation approval"});await expect(executeAnalysis(f.ctx,{id:second.p.id})).rejects.toThrow(/approval/);
+ });
+ it("rejects malformed seed and changed approval fields, and cross-project simulation access",async()=>{
+ const f=await prepare(-1);await expect(f.propose()).rejects.toThrow(/seed/);
+ f.store.docs.get("projects/p1").analysisPlans[0].bootstrapSimulation.seed=0;const {p,approval}=await f.propose();
+ await expect(approveAnalysis(f.ctx,{...approval,seed:0})).rejects.toThrow(/review required/);
+ await approveAnalysis(f.ctx,approval);await expect(executeAnalysis({...f.ctx,projectId:"other"},{id:p.id})).rejects.toThrow(/owner/);
+ const a=[...f.store.docs.entries()].find(([k])=>k.endsWith("/decisions/approval"))![1];a.algorithmVersion=WELCH_VERSION;await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+ });
+ it("keeps old algorithm receipts, outputs and approval readable without rewriting or reexecution",async()=>{
+ const f=fixture(),p=await f.propose(),path=[...f.store.docs.keys()].find(k=>k.endsWith(p.id))!,receipt=f.store.docs.get(path);
+ const id="analysis-"+digest({projectId:f.ctx.projectId,actorUid:f.ctx.actor.uid,datasetHash:receipt.datasetHash,planHash:receipt.planHash,dataKind:receipt.dataKind,sensitivity:receipt.sensitivity,filename:receipt.filename,rationale:receipt.rationale}).slice(0,48);
+ const oldPath=path.replace(p.id,id);const old={...receipt,id,version:"welch-local-v1/TehqIQ_Comparison_Engine-1.0.0"};f.store.docs.set(oldPath,old);
+ f.store.docs.set(oldPath+"/decisions/approval",{id,projectId:f.ctx.projectId,actorUid:f.ctx.actor.uid,actorEmail:f.ctx.actor.email,datasetHash:old.datasetHash,planHash:old.planHash,confirmedExactInputs:true,confirmedAssumptions:true,approvedAt:"2026-12-24T00:00:00Z",rationale:"Legacy explicit approval"});
+ const output={status:"Completed",engineVersion:old.version,numericResults:{ciLower:-4.6,ciUpper:-1.4},limitations:["Legacy normal approximation"]};f.store.docs.set(oldPath+"/decisions/result",{result:output,resultHash:digest(output)});
+ const before=structuredClone(f.store.docs);const inspected=await inspectAnalysis(f.ctx,{id});
+ expect(inspected.current).toBe(false);expect(inspected.approval).toMatchObject({id});expect(inspected.stored).toMatchObject({result:output});expect(f.store.docs).toEqual(before);await expect(executeAnalysis(f.ctx,{id})).rejects.toThrow(/legacy algorithm/);
+ });
+});

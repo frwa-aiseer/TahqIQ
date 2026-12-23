@@ -29,3 +29,14 @@ it("can add an explicitly draft plan when project has no existing plans",()=>{
  fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"New study comparison"}});fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"score"}});fireEvent.change(screen.getByLabelText("Group column"),{target:{value:"group"}});fireEvent.click(screen.getByText("Save draft plan"));
  expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",isPreregistered:false,statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]}));expect(mock).not.toHaveBeenCalled();
 });
+it("creates a seeded bootstrap draft and blocks invalid repeat count",()=>{
+ const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"Resampling fixture"}});fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"score"}});fireEvent.change(screen.getByLabelText("Group column"),{target:{value:"group"}});fireEvent.change(screen.getByLabelText("Method"),{target:{value:"bootstrap-independent-means"}});
+ fireEvent.change(screen.getByLabelText("Random seed (uint32)"),{target:{value:"0"}});fireEvent.change(screen.getByLabelText("Bootstrap replicates"),{target:{value:"99"}});expect(screen.getByText("Save draft plan")).toBeDisabled();
+ fireEvent.change(screen.getByLabelText("Bootstrap replicates"),{target:{value:"100"}});fireEvent.click(screen.getByText("Save draft plan"));expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",statisticalMethod:"bootstrap-independent-means",bootstrapSimulation:{seed:0,replicates:100}}));expect(mock).not.toHaveBeenCalled();
+});
+it("historical simulation is visible with seed and simulated label but cannot execute or approve",async()=>{
+ const simulation={...proposal,plan:{...proposal.plan,statisticalMethod:"bootstrap-independent-means",bootstrapSimulation:{seed:12345,replicates:100}},version:"bootstrap-v1"};
+ mock.mockResolvedValueOnce(response({status:"ok",id,current:false,proposal:simulation,approval:{id},stored:{result:{status:"Completed",outputKind:"Simulated resamples, not new observations"},resultHash:"hash"},review:null}));render(view());await inspect();
+ expect(screen.getByText(/Seed: 12345/)).toHaveTextContent("Replicates: 100");expect(screen.getByText(/Historical only/)).toBeVisible();expect(screen.queryByText("Execute seeded bootstrap")).toBeNull();expect(screen.queryByText("Record review")).toBeNull();
+});
