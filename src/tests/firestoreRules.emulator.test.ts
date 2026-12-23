@@ -5,7 +5,7 @@ import {
   initializeTestEnvironment,
   RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -120,6 +120,47 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     const projectRef = doc(firestore, "projects/project-a");
     await assertFails(updateDoc(projectRef, { submissionState: "Submission Ready" }));
     await assertFails(updateDoc(projectRef, { trustedTransitionIntegrity: { revision: 99, digest: "forged", trustedServerCreated: true } }));
+  });
+
+  it("denies all client access to durable orchestration and spend state", async () => {
+    const paths = [
+      "workflowOrchestrationProjects/project-hash/runs/operation-hash",
+      "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
+    ];
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      for (const target of paths) await setDoc(doc(db, target), { immutable: true });
+    });
+    const contexts = [
+      environment.authenticatedContext("owner-a"),
+      environment.authenticatedContext("coauthor-a"),
+      environment.authenticatedContext("viewer-a"),
+      environment.authenticatedContext("outsider"),
+      environment.unauthenticatedContext(),
+    ];
+    for (const context of contexts) {
+      const db = context.firestore();
+      for (const target of paths) {
+        const record = doc(db, target);
+        const parent = target.slice(0, target.lastIndexOf("/"));
+        await assertFails(getDoc(record));
+        await assertFails(getDocs(collection(db, parent)));
+        await assertFails(setDoc(doc(db, `${parent}/forged`), { immutable: false }));
+        await assertFails(updateDoc(record, { immutable: false }));
+        await assertFails(deleteDoc(record));
+      }
+    }
+    await environment.withSecurityRulesDisabled(async (context) => {
+      for (const target of paths) {
+        const snap = await getDoc(doc(context.firestore(), target));
+        expect(snap.data()).toEqual({ immutable: true });
+      }
+    });
+  });
+
+  it("prevents a non-owner from relabeling project sensitivity to enable external routing", async () => {
+    const db = environment.authenticatedContext("coauthor-a").firestore();
+    await assertFails(updateDoc(doc(db, "projects/project-a"), { dataSensitivity: "Public" }));
   });
 
   it("prevents every client from creating, updating, or deleting trusted transition history", async () => {
