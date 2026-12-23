@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { normalizeDoi, fetchCrossrefMetadata } from '../lib/metadataProviders';
 import { verifyManuscriptCitations, createMissingSourceRecord } from '../lib/citationVerifier';
 import { performStateTransition } from '../lib/stateMachines';
@@ -12,9 +12,36 @@ describe('Phase 3 Evidence & Citation Acceptance Tests', () => {
     const invalidDoiResult = normalizeDoi('invalid-not-a-doi-12345');
     expect(invalidDoiResult).toBe('');
 
-    const crossrefInvalid = await fetchCrossrefMetadata('10.0000/invalid_random_doi_99999');
-    expect(crossrefInvalid.success).toBe(false);
-    expect(crossrefInvalid.error).toContain('not found in Crossref registry');
+    // Deterministic mocked registry response. This is not a live DOI verification.
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const crossrefInvalid = await fetchCrossrefMetadata('10.0000/invalid_random_doi_99999');
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://api.crossref.org/works/10.0000%2Finvalid_random_doi_99999',
+        expect.any(Object),
+      );
+      expect(crossrefInvalid).toMatchObject({ success: false, providerId: 'crossref', errorKind: 'not_found', statusCode: 404 });
+      expect(crossrefInvalid.error).toContain('not found by Crossref Official Registry');
+      expect(crossrefInvalid.title).toBeUndefined();
+      expect(crossrefInvalid.identifiers).toBeUndefined();
+      expect(crossrefInvalid.providerRecordId).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('1a. Registry connectivity failure remains unresolved and is not reported as not found', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('mock unavailable registry')));
+    try {
+      const result = await fetchCrossrefMetadata('10.0000/invalid_random_doi_99999');
+      expect(result).toMatchObject({ success: false, providerId: 'crossref', errorKind: 'network_error' });
+      expect(result.error).toContain('Network failure connecting to Crossref');
+      expect(result.identifiers).toBeUndefined();
+      expect(result.providerRecordId).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('2. No random DOI can be generated automatically', () => {
