@@ -5,7 +5,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -719,7 +719,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -756,6 +756,9 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/agents/literature-retrieval/source-check", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(checkGovernedSourceRegistry));
   app.post("/api/projects/:projectId/agents/literature-retrieval/source-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedSourceRegistry));
   app.post("/api/projects/:projectId/agents/literature-retrieval/evidence-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedPassageEvidence));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/claim-propose", protectedProjectRoute(["Owner"], 64 * 1024, true), literatureRoute(proposeGovernedClaim));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/claim-inspect", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(inspectGovernedClaim));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/claim-decide", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(decideGovernedClaim));
   app.get("/api/projects/:projectId/agents/literature-retrieval/inspect/:operationId", protectedProjectRoute(["Owner"], 16 * 1024, true), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;

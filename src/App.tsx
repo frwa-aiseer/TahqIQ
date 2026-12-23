@@ -11,6 +11,7 @@ import { SearchPlannerView } from "./components/views/SearchPlannerView";
 import { GovernedLiteratureView } from "./components/views/GovernedLiteratureView";
 import { LiteratureScreeningWorkbench } from "./components/views/LiteratureScreeningWorkbench";
 import { DocumentReaderModal } from "./components/views/DocumentReaderModal";
+import { GovernedClaimView } from "./components/views/GovernedClaimView";
 import { ClaimMatrixView } from "./components/views/ClaimMatrixView";
 import { GapMapView } from "./components/views/GapMapView";
 import { ProtocolBuilderView } from "./components/views/ProtocolBuilderView";
@@ -458,7 +459,7 @@ function MainAppContent() {
             )}
 
             {activeStep === 9 && (
-              <ClaimMatrixView
+              project.isDemoProject ? <ClaimMatrixView
                 claims={project.claims}
                 sources={project.sources}
                 evidenceRecords={project.evidenceRecords || []}
@@ -470,7 +471,7 @@ function MainAppContent() {
                 projectId={project.id}
                 trustedTransitionRevision={project.trustedTransitionIntegrity?.revision || 0}
                 onTrustedProjectUpdate={setProject}
-              />
+              /> : <div key={`${project.id}:${user?.uid||"anonymous"}`}><GovernedClaimView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} claims={project.claims||[]} evidence={project.evidenceRecords||[]} sources={project.sources||[]} onReadback={async minimumVersion=>{const latest=await getProjectById(project.id,true);if(!latest||(latest.version||1)<minimumVersion||!adoptServerProject(latest))return false;setProject(latest);return true;}}/></div>
             )}
 
             {activeStep === 10 && (

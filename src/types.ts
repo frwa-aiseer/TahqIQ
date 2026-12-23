@@ -781,6 +781,7 @@ export type ClaimEvidenceRelationship = "Supports" | "Partially Supports" | "Con
 
 export interface ClaimEvidenceLink {
   id: string;
+  governedApproval?: { proposalId:string; transitionId:string; evidenceDigest:string; sourceCheckId:string; actorUid:string; approvedAt:string };
   claimId: string;
   evidenceId: string;
   relationship: ClaimEvidenceRelationship;
@@ -838,6 +839,7 @@ export interface LinkedEvidenceItem {
 
 export interface ClaimItem {
   id: string;
+  governedApproval?: { proposalId:string; proposalDigest:string; transitionId:string; actorUid:string; approvedAt:string };
   claimText: string;
   claimType: ClaimType;
   manuscriptSection: string;

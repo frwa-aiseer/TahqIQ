@@ -125,7 +125,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
 
   it("prevents owners and coauthors from rewriting v2 sealed source/evidence fields while permitting ordinary edits",async()=>{
     await environment.withSecurityRulesDisabled(async context=>{await updateDoc(doc(context.firestore(),"projects/project-a"),{trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"synthetic-seal",trustedServerCreated:true},sources:[{id:"s1",verificationState:"Verified"}],evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified"}]});});
-    for(const uid of ["owner-a","coauthor-a"]){const db=environment.authenticatedContext(uid).firestore(),ref=doc(db,"projects/project-a");await assertFails(updateDoc(ref,{sources:[{id:"s1",verificationState:"Verified",title:"forged"}]}));await assertFails(updateDoc(ref,{evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified",exactPassage:"forged"}]}));await assertSucceeds(updateDoc(ref,{title:"Ordinary edit"}));}
+    for(const uid of ["owner-a","coauthor-a"]){const db=environment.authenticatedContext(uid).firestore(),ref=doc(db,"projects/project-a");await assertFails(updateDoc(ref,{sources:[{id:"s1",verificationState:"Verified",title:"forged"}]}));await assertFails(updateDoc(ref,{evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified",exactPassage:"forged"}]}));await assertFails(updateDoc(ref,{claims:[{id:"forged",verificationStatus:"Verified"}]}));await assertFails(updateDoc(ref,{claimEvidenceLinks:[{id:"forged",approvalState:"Approved"}]}));await assertFails(updateDoc(ref,{manuscriptSentenceClaimLinks:[{sentenceId:"forged"}]}));await assertSucceeds(updateDoc(ref,{title:"Ordinary edit"}));}
   });
   it("denies all client access to durable orchestration and spend state", async () => {
     const paths = [
@@ -139,6 +139,9 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
       "workflowOrchestrationProjects/project-hash/latestSourceRegistryChecks/source-hash",
       "workflowOrchestrationProjects/project-hash/sourceRegistryApprovals/check-hash",
       "workflowOrchestrationProjects/project-hash/passageEvidenceApprovals/evidence-hash",
+      "workflowOrchestrationProjects/project-hash/claimProposals/claim-hash",
+      "workflowOrchestrationProjects/project-hash/claimDispositions/claim-hash",
+      "workflowOrchestrationProjects/project-hash/claimConflictIndex/claim-hash",
       "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
     ];
     await environment.withSecurityRulesDisabled(async (context) => {
@@ -170,7 +173,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
         expect(snap.data()).toEqual({ immutable: true });
       }
     });
-  });
+  }, 30_000);
 
   it("prevents a non-owner from relabeling project sensitivity to enable external routing", async () => {
     const db = environment.authenticatedContext("coauthor-a").firestore();

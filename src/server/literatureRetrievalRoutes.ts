@@ -8,7 +8,7 @@ import { normalizeDoi } from "../lib/metadataProviders";
 import { normalizeArxivId } from "../lib/specialistDiscoveryProviders";
 import { approveSearchStrategyProposal, type SearchStrategyProposal } from "../lib/searchStrategyAgent";
 import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } from "../lib/literatureRetrievalAgent";
-import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk, EvidenceRecord, TrustedTransitionIntegrity } from "../types";
+import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk, EvidenceRecord, TrustedTransitionIntegrity, ClaimItem, ClaimEvidenceLink, ClaimEvidenceRelationship, ClaimType } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
 import type { AiGateway, OpenRouterTrustBinding } from "./aiGateway";
@@ -421,10 +421,10 @@ function upgradeSeal(project:ProjectState,updated:ProjectState,id:string,timesta
   const sealed={...updated,version:(project.version||1)+1,updatedAt:timestamp,trustedTransitionIntegrity:integrity};
   return {...sealed,trustedTransitionIntegrity:{...integrity,digest:hashPrivilegedState(sealed)}};
 }
-function persistGovernedTransition(ctx:Context,tx:WorkflowTransaction,project:ProjectState,sealed:ProjectState,id:string,entityId:string,kind:"GOVERNED_SOURCE_VERIFIED"|"GOVERNED_PASSAGE_VERIFIED",rationale:string){
+function persistGovernedTransition(ctx:Context,tx:WorkflowTransaction,project:ProjectState,sealed:ProjectState,id:string,entityId:string,kind:"GOVERNED_SOURCE_VERIFIED"|"GOVERNED_PASSAGE_VERIFIED"|"GOVERNED_CLAIM_VERIFIED",rationale:string,evidenceIds:string[]=[]){
   const timestamp=sealed.updatedAt;
   tx.set(`projects/${ctx.projectId}`,sealed as unknown as Record<string,unknown>);
-  tx.create(`projects/${ctx.projectId}/stateTransitions/${id}`,{id,projectId:ctx.projectId,transitionType:kind,entityType:kind==="GOVERNED_SOURCE_VERIFIED"?"Source":"Evidence",entityId,fromState:"Pending Review",toState:kind==="GOVERNED_SOURCE_VERIFIED"?"Metadata Verified":"Researcher Verified",actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,timestamp,reason:rationale,evidenceRecordIds:kind==="GOVERNED_PASSAGE_VERIFIED"?[entityId]:[],trustedServerCreated:true,immutable:true,beforeHash:hashPrivilegedState(project),afterHash:sealed.trustedTransitionIntegrity!.digest});
+  tx.create(`projects/${ctx.projectId}/stateTransitions/${id}`,{id,projectId:ctx.projectId,transitionType:kind,entityType:kind==="GOVERNED_SOURCE_VERIFIED"?"Source":kind==="GOVERNED_CLAIM_VERIFIED"?"Claim":"Evidence",entityId,fromState:"Pending Review",toState:kind==="GOVERNED_SOURCE_VERIFIED"?"Metadata Verified":"Researcher Verified",actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,timestamp,reason:rationale,evidenceRecordIds:kind==="GOVERNED_PASSAGE_VERIFIED"?[entityId]:evidenceIds,trustedServerCreated:true,immutable:true,beforeHash:hashPrivilegedState(project),afterHash:sealed.trustedTransitionIntegrity!.digest});
   tx.create(`projects/${ctx.projectId}/versions/${id}`,{id,version:sealed.version!,timestamp,createdByUid:ctx.actor.uid,createdByEmail:ctx.actor.email!,summary:kind,titleSnapshot:project.title||"",sectionCountSnapshot:project.sections?.length||0});
 }
 export async function approveGovernedSourceRegistry(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
@@ -461,13 +461,128 @@ export async function approveGovernedPassageEvidence(ctx:Context,body:unknown,no
     const review=await tx.get(`${root(ctx.projectId)}/literaturePassageReviews/${digest({documentId,chunkId:chunk.chunkId})}`);
     if(!obj(review)||review.projectId!==ctx.projectId||review.proposalOperationId!==op||review.documentId!==documentId||review.sourceId!==doc.sourceId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.decision!=="Relevant"||review.documentHash!==doc.documentHash||review.documentVersion!==doc.documentVersion||review.chunkId!==chunk.chunkId||review.exactPassage!==chunk.text||review.sourceLocation!==chunk.surroundingContext.sourceLocation||review.characterStart!==chunk.surroundingContext.characterStart||review.characterEnd!==chunk.surroundingContext.characterEnd||review.receiptDigest!==doc.receiptDigest||review.immutable!==true || (review.chunkHash!==undefined&&review.chunkHash!==body.expectedChunkHash))return error("Exact immutable positive relevance review required.");
     const evidenceId=`evidence-${digest({projectId:ctx.projectId,documentId,chunkId:chunk.chunkId}).slice(0,48)}`,path=`${root(ctx.projectId)}/passageEvidenceApprovals/${evidenceId}`,prior=await tx.get(path),transitionId=`passage-verified-${digest(evidenceId).slice(0,48)}`;
-    if(prior!==null){const existing=(project.evidenceRecords||[]).find(e=>e.evidenceId===evidenceId);if(!obj(prior)||prior.projectId!==ctx.projectId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||!existing||prior.evidenceDigest!==digest(existing)||existing.verification!=="Researcher Verified")return error("Conflicting evidence approval receipt.","OPERATION_IDENTITY_CONFLICT");const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${transitionId}`);if(!obj(audit)||audit.projectId!==ctx.projectId||audit.entityId!==evidenceId||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit invalid.");return {status:"verified",evidence:existing,replayed:true,projectVersion:project.version||1};}
+    if(prior!==null){const existing=(project.evidenceRecords||[]).find(e=>e.evidenceId===evidenceId);if(!obj(prior)||prior.projectId!==ctx.projectId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||!existing||prior.evidenceDigest!==digest({...existing,linkedClaimIds:[]})||existing.verification!=="Researcher Verified")return error("Conflicting evidence approval receipt.","OPERATION_IDENTITY_CONFLICT");const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${transitionId}`);if(!obj(audit)||audit.projectId!==ctx.projectId||audit.entityId!==evidenceId||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit invalid.");return {status:"verified",evidence:existing,replayed:true,projectVersion:project.version||1};}
     requireVersion(project,body);
     if((project.evidenceRecords||[]).some(e=>e.evidenceId===evidenceId))return error("Existing evidence ID lacks immutable approval receipt.");
     const evidence:EvidenceRecord=JSON.parse(JSON.stringify({evidenceId,sourceId:doc.sourceId,documentVersion:doc.documentVersion,documentHash:doc.documentHash,exactPassage:chunk.text,page:chunk.page!==undefined?String(chunk.page):undefined,section:chunk.section,paragraphOrChunkRef:chunk.chunkId,extractionMethod:"Researcher Selected",extractedBy:ctx.actor.uid,confidence:1,verification:"Researcher Verified",researcherReview:{status:"Verified",reviewedBy:ctx.actor.uid,reviewedAt:timestamp,notes:String(body.rationale).trim()},linkedClaimIds:[],createdAt:timestamp,updatedAt:timestamp,governedProvenance:{documentId,chunkHash:body.expectedChunkHash,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,sourceCheckId:source.checkId,receiptDigest:doc.receiptDigest,transitionId}}));
     const sealed=upgradeSeal(project,{...project,evidenceRecords:[...(project.evidenceRecords||[]),evidence]},transitionId,timestamp);
     persistGovernedTransition(ctx,tx,project,sealed,transitionId,evidenceId,"GOVERNED_PASSAGE_VERIFIED",String(body.rationale).trim());tx.create(path,{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalOperationId:op,documentId,evidenceId,sourceId:doc.sourceId,transitionId,evidenceDigest:digest(evidence),rationale:String(body.rationale).trim(),approvedAt:timestamp});
     return {status:"verified",evidence,replayed:false,projectVersion:sealed.version};
+  });
+}
+
+const claimProposalPattern=/^claimprop-[a-f0-9]{48}$/;
+const evidencePattern=/^evidence-[a-f0-9]{48}$/;
+const claimTypes:ClaimType[]=["Background fact","Theoretical claim","Prevalence claim","Methodological claim","Causal claim","Associational claim","Interpretation","Researcher result","Recommendation","Limitation"];
+const relationships:ClaimEvidenceRelationship[]=["Supports","Partially Supports","Contextual","Contradicts"];
+const claimProposalPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/claimProposals/${id}`;
+const claimDispositionPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/claimDispositions/${id}`;
+const claimConflictPath=(ctx:Context,claimText:string)=>`${root(ctx.projectId)}/claimConflictIndex/${digest(claimText.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US"))}`;
+type ProposedLink={evidenceId:string;relationship:ClaimEvidenceRelationship;rationale:string};
+type EvidenceBinding={evidenceId:string;sourceId:string;sourceTitle:string;sourceDoi?:string;documentId:string;documentHash:string;documentVersion:string;chunkId:string;chunkHash:string;sourceLocation:string;page?:string;section?:string;exactPassage:string;evidenceDigest:string;sourceCheckId:string;receiptDigest:string};
+async function claimEvidenceBinding(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,timestamp:string):Promise<EvidenceBinding>{
+  if(project.trustedTransitionIntegrity?.schemaVersion!==2||!validateTrustedTransitionIntegrity(project).valid)return error("A valid v2 evidence integrity seal is required.");
+  const evidence=(project.evidenceRecords||[]).filter(e=>e.evidenceId===id);
+  if(evidence.length!==1)return error("Exact project evidence record unavailable.");
+  const e=evidence[0],v=e.governedProvenance;
+  const receipt=await tx.get(`${root(ctx.projectId)}/passageEvidenceApprovals/${id}`);
+  if(e.verification!=="Researcher Verified"||e.researcherReview?.status!=="Verified"||e.isDemo||e.isSynthetic||!v||!obj(receipt)||receipt.projectId!==ctx.projectId||receipt.actorUid!==ctx.actor.uid||receipt.actorEmail!==ctx.actor.email||receipt.evidenceId!==id||receipt.sourceId!==e.sourceId||receipt.documentId!==v.documentId||receipt.transitionId!==v.transitionId||receipt.evidenceDigest!==digest({...e,linkedClaimIds:[]})||!isValidWorkflowOperationId(receipt.proposalOperationId))return error("Exact immutable passage approval receipt required.");
+  const op=receipt.proposalOperationId as string;
+  const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${v.transitionId}`);
+  if(!obj(audit)||audit.projectId!==ctx.projectId||audit.id!==v.transitionId||audit.entityId!==id||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit unavailable.");
+  const doc=await validatedDocument(ctx,tx,op,v.documentId,await tx.get(documentPath(ctx,v.documentId)));
+  const chunk=doc.chunks.find(c=>c.chunkId===e.paragraphOrChunkRef);
+  if(!chunk||doc.sourceId!==e.sourceId||doc.documentHash!==e.documentHash||doc.documentVersion!==e.documentVersion||chunk.text!==e.exactPassage||hashBytes(Buffer.from(chunk.text,"utf8"))!==v.chunkHash||chunk.surroundingContext.sourceLocation!==v.sourceLocation||chunk.surroundingContext.characterStart!==v.characterStart||chunk.surroundingContext.characterEnd!==v.characterEnd||doc.receiptDigest!==v.receiptDigest||(chunk.page!==undefined?String(chunk.page):undefined)!==e.page||chunk.section!==e.section)return error("Exact original document, passage hash or location mismatch.");
+  const source=await verifyGovernedSourceApproval(ctx,tx,op,e.sourceId,timestamp);
+  return JSON.parse(JSON.stringify({evidenceId:id,sourceId:e.sourceId,sourceTitle:source.record.title,sourceDoi:source.record.doi,documentId:doc.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:chunk.chunkId,chunkHash:v.chunkHash,sourceLocation:v.sourceLocation,page:e.page,section:e.section,exactPassage:e.exactPassage,evidenceDigest:receipt.evidenceDigest,sourceCheckId:source.checkId,receiptDigest:v.receiptDigest}));
+}
+function assessProposedLinks(links:ProposedLink[]){
+  const supports=links.filter(l=>l.relationship==="Supports").length,contradicts=links.filter(l=>l.relationship==="Contradicts").length,partial=links.filter(l=>l.relationship==="Partially Supports").length,contextual=links.filter(l=>l.relationship==="Contextual").length;
+  return {status:contradicts?"Contradiction reported":supports?"Ready for human review":"Unsupported",supports,contradicts,partial,contextual,method:"Researcher-supplied relationship labels; deterministic conflict/coverage check, not independent scientific inference"};
+}
+type ClaimProposal={projectId:string;proposalId:string;actorUid:string;actorEmail:string;claimText:string;claimType:ClaimType;manuscriptSection:string;rationale:string;links:Array<ProposedLink&{binding:EvidenceBinding}>;assessment:ReturnType<typeof assessProposedLinks>;requestDigest:string;createdAt:string;state:"Researcher Proposed"};
+function readClaimProposal(ctx:Context,raw:unknown,id:string):ClaimProposal{
+  if(!obj(raw)||!obj(raw.proposal)||raw.immutable!==true||raw.proposalDigest!==digest(raw.proposal))return error("Immutable claim proposal unavailable or corrupted.");
+  const p=raw.proposal as unknown as ClaimProposal;
+  if(p.projectId!==ctx.projectId||p.proposalId!==id||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.state!=="Researcher Proposed"||!Array.isArray(p.links))return error("Claim proposal scope invalid.","UNAUTHORIZED_SCOPE");
+  return p;
+}
+export async function proposeGovernedClaim(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalKey","claimText","claimType","manuscriptSection","rationale","evidenceLinks","expectedRevision","expectedVersion"])||typeof body.proposalKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.proposalKey)||!text(body.claimText)||!claimTypes.includes(body.claimType as ClaimType)||!boundedId(body.manuscriptSection)||String(body.manuscriptSection).length>100||!text(body.rationale)||!Array.isArray(body.evidenceLinks)||body.evidenceLinks.length>12||!revisions(body))return error("Bounded researcher claim proposal, section, rationale, evidence selections and project version required.","INVALID_OPERATION_REQUEST");
+  const input=body.evidenceLinks;
+  if(input.some(l=>!exact(l,["evidenceId","relationship","rationale"])||typeof l.evidenceId!=="string"||!evidencePattern.test(l.evidenceId)||!relationships.includes(l.relationship as ClaimEvidenceRelationship)||!text(l.rationale))||new Set(input.map(l=>(l as ProposedLink).evidenceId)).size!==input.length)return error("Each evidence ID requires one explicit human relationship and rationale.","INVALID_OPERATION_REQUEST");
+  const links=(input as ProposedLink[]).map(l=>({...l,rationale:l.rationale.trim()})).sort((a,b)=>a.evidenceId.localeCompare(b.evidenceId));
+  const proposalId=`claimprop-${digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.proposalKey}).slice(0,48)}`,timestamp=now();
+  const requestDigest=digest({claimText:String(body.claimText).trim(),claimType:body.claimType,manuscriptSection:String(body.manuscriptSection).trim(),rationale:String(body.rationale).trim(),links});
+  return requireStore(ctx).transaction(async tx=>{
+    const project=await currentProject(ctx,tx) as unknown as ProjectState;
+    const path=claimProposalPath(ctx,proposalId),prior=await tx.get(path);
+    if(prior!==null){const p=readClaimProposal(ctx,prior,proposalId);if(p.requestDigest!==requestDigest)return error("Proposal operation conflicts with existing claim proposal.","OPERATION_IDENTITY_CONFLICT");return {status:"proposed",proposal:p,replayed:true};}
+    requireVersion(project,body);
+    const bound:ClaimProposal["links"]=[];for(const link of links)bound.push({...link,binding:await claimEvidenceBinding(ctx,tx,project,link.evidenceId,timestamp)});
+    const reference=claimConflictPath(ctx,String(body.claimText)),existingConflict=await tx.get(reference);
+    const assessment=assessProposedLinks(links);
+    if(existingConflict!==null && !assessment.contradicts)assessment.status="Contradiction previously reported";
+    const p:ClaimProposal={projectId:ctx.projectId,proposalId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,claimText:String(body.claimText).trim(),claimType:body.claimType as ClaimType,manuscriptSection:String(body.manuscriptSection).trim(),rationale:String(body.rationale).trim(),links:bound,assessment,requestDigest,createdAt:timestamp,state:"Researcher Proposed"};
+    tx.create(path,{proposal:p,proposalDigest:digest(p),immutable:true});
+    if(assessment.contradicts && existingConflict===null)tx.create(reference,{projectId:ctx.projectId,proposalId,proposalDigest:digest(p),actorUid:ctx.actor.uid,createdAt:timestamp,immutable:true});
+    return {status:"proposed",proposal:p,replayed:false};
+  });
+}
+async function revalidateClaimProposal(ctx:Context,tx:WorkflowTransaction,project:ProjectState,p:ClaimProposal,timestamp:string){
+  for(const link of p.links){const current=await claimEvidenceBinding(ctx,tx,project,link.evidenceId,timestamp);if(digest(current)!==digest(link.binding))return error("Claim evidence or authoritative source check changed; create a new reviewed proposal.");}
+}
+async function validateClaimDisposition(ctx:Context,tx:WorkflowTransaction,project:ProjectState,p:ClaimProposal,raw:unknown){
+  if(!obj(raw)||raw.projectId!==ctx.projectId||raw.proposalId!==p.proposalId||raw.actorUid!==ctx.actor.uid||raw.actorEmail!==ctx.actor.email||raw.proposalDigest!==digest(p)||raw.immutable!==true||!["Approve","Hold","Reject"].includes(String(raw.decision)))return error("Immutable claim disposition provenance invalid.");
+  if(raw.decision==="Approve"){
+    const claim=(project.claims||[]).find(c=>c.id===raw.claimId);
+    const links=(project.claimEvidenceLinks||[]).filter(l=>l.claimId===raw.claimId);
+    const audit=typeof raw.transitionId==="string"&&!raw.transitionId.includes("/")?await tx.get(`projects/${ctx.projectId}/stateTransitions/${raw.transitionId}`):null;
+    if(!claim||claim.governedApproval?.proposalId!==p.proposalId||raw.claimDigest!==digest(claim)||!Array.isArray(raw.linkIds)||links.length!==raw.linkIds.length||raw.linksDigest!==digest(links)||!obj(audit)||audit.projectId!==ctx.projectId||audit.id!==raw.transitionId||audit.actorUid!==ctx.actor.uid||audit.entityId!==claim.id||audit.transitionType!=="GOVERNED_CLAIM_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Approved claim, audited graph links or disposition provenance mismatch.");
+  }
+  return raw;
+}
+export async function inspectGovernedClaim(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalId"])||typeof body.proposalId!=="string"||!claimProposalPattern.test(body.proposalId))return error("Exact claim proposal ID required.","INVALID_OPERATION_REQUEST");
+  const id=body.proposalId as string;
+  return requireStore(ctx).transaction(async tx=>{
+    const project=await currentProject(ctx,tx) as unknown as ProjectState,p=readClaimProposal(ctx,await tx.get(claimProposalPath(ctx,id)),id),rawDisposition=await tx.get(claimDispositionPath(ctx,id));
+    const disposition=rawDisposition===null?null:await validateClaimDisposition(ctx,tx,project,p,rawDisposition);
+    let currentStatus="Current";try{await revalidateClaimProposal(ctx,tx,project,p,now());}catch{currentStatus="Hold: source or evidence approval no longer current";}
+    if(await tx.get(claimConflictPath(ctx,p.claimText))!==null)currentStatus="Hold: contradiction reported for this exact claim wording";
+    return {status:"ok",proposal:p,disposition,currentStatus};
+  });
+}
+export async function decideGovernedClaim(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalId","decision","confirmedExactClaim","confirmedEvidenceAssessment","rationale","expectedRevision","expectedVersion"])||typeof body.proposalId!=="string"||!claimProposalPattern.test(body.proposalId)||!["Approve","Hold","Reject"].includes(String(body.decision))||body.confirmedExactClaim!==true||body.confirmedEvidenceAssessment!==true||!text(body.rationale)||!revisions(body))return error("Separate explicit claim and evidence assessment review, decision, rationale and current version required.","INVALID_OPERATION_REQUEST");
+  const id=body.proposalId as string,timestamp=now();
+  return requireStore(ctx).transaction(async tx=>{
+    const project=await currentProject(ctx,tx) as unknown as ProjectState,p=readClaimProposal(ctx,await tx.get(claimProposalPath(ctx,id)),id),path=claimDispositionPath(ctx,id),prior=await tx.get(path);
+    const decision=String(body.decision),rationale=String(body.rationale).trim();
+    const assessment=assessProposedLinks(p.links);
+    if(decision==="Approve"){
+      if(await tx.get(claimConflictPath(ctx,p.claimText))!==null)return error("Known researcher-reported contradiction for exact claim wording; hold or revise the claim, cannot silently omit it.");
+      if(assessment.status!=="Ready for human review"||digest(assessment)!==digest(p.assessment))return error("Unsupported, partial-only, context-only or contradictory claim cannot be approved; hold or reject and revise.");
+      await revalidateClaimProposal(ctx,tx,project,p,timestamp);
+    }
+    if(prior!==null){
+      if(!obj(prior)||prior.projectId!==ctx.projectId||prior.proposalId!==id||prior.actorUid!==ctx.actor.uid||prior.actorEmail!==ctx.actor.email||prior.proposalDigest!==digest(p)||prior.decision!==decision||prior.rationale!==rationale)return error("Immutable claim disposition already exists.","OPERATION_IDENTITY_CONFLICT");
+      await validateClaimDisposition(ctx,tx,project,p,prior);
+      return {status:"decided",disposition:prior,replayed:true,projectVersion:project.version||1};
+    }
+    requireVersion(project,body);
+    const disposition={projectId:ctx.projectId,proposalId:id,proposalDigest:digest(p),actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,decision,rationale,decidedAt:timestamp,immutable:true};
+    if(decision!=="Approve"){tx.create(path,disposition);return {status:"decided",disposition,replayed:false,projectVersion:project.version||1};}
+    const claimId=`claim-${digest(id).slice(0,48)}`,transitionId=`claim-verified-${digest(id).slice(0,48)}`;
+    if((project.claims||[]).some(c=>c.id===claimId))return error("Claim ID collision without authoritative disposition.");
+    const claim:ClaimItem={id:claimId,claimText:p.claimText,claimType:p.claimType,manuscriptSection:p.manuscriptSection,importance:"Medium",linkedSourceIds:[...new Set(p.links.map(l=>l.binding.sourceId))],evidenceRelationship:"Direct support",verificationStatus:"Verified",approvalStatus:"Approved",state:"Verified",isResearcherApproved:true,governedApproval:{proposalId:id,proposalDigest:digest(p),transitionId,actorUid:ctx.actor.uid,approvedAt:timestamp}};
+    const approvedLinks:ClaimEvidenceLink[]=p.links.map(l=>({id:`edge-${digest({claimId,evidenceId:l.evidenceId}).slice(0,48)}`,claimId,evidenceId:l.evidenceId,relationship:l.relationship,confidence:1,verificationState:"Verified",approvalState:"Approved",manuscriptSentenceIds:[],createdBy:ctx.actor.uid,reviewedBy:ctx.actor.uid,reviewedAt:timestamp,reviewRationale:l.rationale,createdAt:timestamp,updatedAt:timestamp,governedApproval:{proposalId:id,transitionId,evidenceDigest:l.binding.evidenceDigest,sourceCheckId:l.binding.sourceCheckId,actorUid:ctx.actor.uid,approvedAt:timestamp}}));
+    const selected=new Set(p.links.map(l=>l.evidenceId));
+    const updated={...project,claims:[...(project.claims||[]),claim],claimEvidenceLinks:[...(project.claimEvidenceLinks||[]),...approvedLinks],evidenceRecords:(project.evidenceRecords||[]).map(e=>selected.has(e.evidenceId)?{...e,linkedClaimIds:[...new Set([...e.linkedClaimIds,claimId])]}:e)};
+    const sealed=upgradeSeal(project,updated,transitionId,timestamp);
+    const receipt={...disposition,claimId,transitionId,claimDigest:digest(claim),linkIds:approvedLinks.map(l=>l.id),linksDigest:digest(approvedLinks)};
+    persistGovernedTransition(ctx,tx,project,sealed,transitionId,claimId,"GOVERNED_CLAIM_VERIFIED",rationale,[...selected]);tx.create(path,receipt);
+    return {status:"decided",disposition:receipt,replayed:false,projectVersion:sealed.version};
   });
 }
 

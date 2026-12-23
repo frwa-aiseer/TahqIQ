@@ -1,9 +1,10 @@
+import { validateClaimEvidenceGraph } from "../lib/claimEvidenceGraph";
 import { jsPDF } from "jspdf";
 import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -465,4 +466,78 @@ it("R03c import preserves v2 verified source seal, audit ancestry and exact exis
   await recordLiteratureDisposition(f.ctx,{...request,selectedSourceIds:[retrieval.result.records[0].sourceId],rationale:"Second distinct record"});
   await importReviewedLiterature(f.ctx,{...request,expectedRevision:2,expectedVersion:3,confirmedImport:true});
   const after=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(after.sources[0]).toEqual(before.sources[0]);expect(after.sources[1].verificationState).toBe("Unverified");expect(after.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(after).valid).toBe(true);
+});
+
+async function governedClaimFixture(){
+  const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  const found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation fertilizer control",limit:5});
+  const hits=found.results;expect(hits.length).toBe(2);const evidenceInputs:unknown[]=[], evidenceIds:string[]=[];
+  for(let i=0;i<hits.length;i++){
+    const hit=hits[i];await reviewGovernedLiteraturePassage(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Relevant exact passage"});
+    const input={...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,expectedDocumentHash:hit.documentHash,expectedChunkHash:hit.chunkHash,confirmedExactPassage:true,rationale:"Verified exact original passage",expectedVersion:3+i,expectedRevision:2+i};
+    const approved=await approveGovernedPassageEvidence(f.ctx,input);evidenceInputs.push(input);evidenceIds.push((approved.evidence as any).evidenceId);
+  }
+  const claimBody={proposalKey:"claim-fixture-key",claimText:"The reported experiment concerns crop irrigation.",claimType:"Background fact",manuscriptSection:"Introduction",rationale:"Researcher proposes exact wording from reviewed records",evidenceLinks:[{evidenceId:evidenceIds[0],relationship:"Supports",rationale:"Researcher identified direct support"},{evidenceId:evidenceIds[1],relationship:"Contextual",rationale:"Researcher identified context"}],expectedVersion:5,expectedRevision:4};
+  return {...f,indexed,hits,evidenceInputs,evidenceIds,claimBody};
+}
+function decideBody(proposalId:string,decision="Approve",expectedVersion=5,expectedRevision=4){return {proposalId,decision,confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Independent researcher checked exact claim and selected evidence",expectedVersion,expectedRevision};}
+it("persists proposed claim without autoapproval, atomically approves exact evidence links/backlinks and preserves v2 passage replay",async()=>{
+  const f=await governedClaimFixture(),p=await proposeGovernedClaim(f.ctx,f.claimBody);
+  expect(p.proposal).toMatchObject({state:"Researcher Proposed",assessment:{status:"Ready for human review",supports:1,contextual:1,contradicts:0}});
+  expect(f.store.docs.get("projects/p1")?.claims).toEqual([]);
+  expect(await proposeGovernedClaim(f.ctx,f.claimBody)).toMatchObject({replayed:true,proposal:p.proposal});
+  expect(await inspectGovernedClaim(f.ctx,{proposalId:p.proposal.proposalId})).toMatchObject({currentStatus:"Current",disposition:null});
+  const body=decideBody(p.proposal.proposalId),result=await decideGovernedClaim(f.ctx,body);
+  expect(result.status).toBe("decided");expect(result.disposition).toMatchObject({decision:"Approve",claimId:expect.any(String)});
+  const project=f.store.docs.get("projects/p1") as unknown as ProjectState;
+  expect(project.claims[0]).toMatchObject({claimText:f.claimBody.claimText,state:"Verified",verificationStatus:"Verified",isResearcherApproved:true,governedApproval:{proposalId:p.proposal.proposalId}});
+  expect(project.claimEvidenceLinks).toHaveLength(2);expect(project.evidenceRecords.every(e=>e.linkedClaimIds.includes(project.claims[0].id))).toBe(true);
+  expect(validateClaimEvidenceGraph(project)).toEqual([]);expect(validateTrustedTransitionIntegrity(project).valid).toBe(true);expect(project.version).toBe(6);expect(project.submissionState).toBe("Draft");
+  expect(await decideGovernedClaim(f.ctx,body)).toMatchObject({replayed:true});
+  expect(await approveGovernedPassageEvidence(f.ctx,f.evidenceInputs[0])).toMatchObject({replayed:true});
+  expect(validateTrustedTransitionIntegrity({...project,claims:[{...project.claims[0],claimText:"Forged claim"}]}).valid).toBe(false);
+  expect(validateTrustedTransitionIntegrity({...project,claimEvidenceLinks:project.claimEvidenceLinks.map(l=>({...l,relationship:"Contradicts"}))}).valid).toBe(false);
+});
+it("contradictory, partial-only, contextual or unsupported selection cannot approve; explicit hold/reject preserves no claim",async()=>{
+  const f=await governedClaimFixture();
+  for(const [key,links,status] of [["no-help",[],"Unsupported"],["partial-only",[{evidenceId:f.evidenceIds[0],relationship:"Partially Supports",rationale:"Only partial evidence"}],"Unsupported"],["conflict",[{evidenceId:f.evidenceIds[0],relationship:"Supports",rationale:"Researcher marked supporting"},{evidenceId:f.evidenceIds[1],relationship:"Contradicts",rationale:"Researcher marked contradiction"}],"Contradiction reported"]] as const){
+    const result=await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:`proposal-${key}`,evidenceLinks:links});expect(result.proposal.assessment.status).toBe(status);
+    await expect(decideGovernedClaim(f.ctx,decideBody(result.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    const held=await decideGovernedClaim(f.ctx,decideBody(result.proposal.proposalId,key==="conflict"?"Reject":"Hold"));expect(held.disposition).toMatchObject({decision:key==="conflict"?"Reject":"Hold"});
+    expect(f.store.docs.get("projects/p1")?.claims).toEqual([]);
+  }
+});
+it("rejects forged evidence, duplicate contradictory labels, wrong actor/project, stale version, altered proposal, and unconfirmed human review",async()=>{
+  const f=await governedClaimFixture();
+  await expect(proposeGovernedClaim(f.ctx,{...f.claimBody,evidenceLinks:[{evidenceId:"evidence-"+"0".repeat(48),relationship:"Supports",rationale:"Forged record"}]})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(proposeGovernedClaim(f.ctx,{...f.claimBody,evidenceLinks:[f.claimBody.evidenceLinks[0],{...f.claimBody.evidenceLinks[0],relationship:"Contradicts"}]})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(proposeGovernedClaim({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},f.claimBody)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  await expect(proposeGovernedClaim({...f.ctx,projectId:"elsewhere"},f.claimBody)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  const p=await proposeGovernedClaim(f.ctx,f.claimBody),body=decideBody(p.proposal.proposalId);
+  await expect(decideGovernedClaim(f.ctx,{...body,confirmedEvidenceAssessment:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(decideGovernedClaim(f.ctx,{...body,expectedVersion:99})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+  const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/claimProposals/${p.proposal.proposalId}`,raw=f.store.docs.get(path)!;f.store.docs.set(path,{...raw,proposal:{...raw.proposal as object,claimText:"Changed after review"}});
+  await expect(decideGovernedClaim(f.ctx,body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});expect(f.store.docs.get("projects/p1")?.claims).toEqual([]);
+});
+it("source revocation after proposal forces Hold and no approval; negative disposition remains possible",async()=>{
+  const f=await governedClaimFixture(),p=await proposeGovernedClaim(f.ctx,f.claimBody);
+  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw source consent"});
+  expect(await inspectGovernedClaim(f.ctx,{proposalId:p.proposal.proposalId})).toMatchObject({currentStatus:expect.stringMatching(/Hold/)});
+  await expect(decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect(await decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId,"Hold"))).toMatchObject({disposition:{decision:"Hold"}});expect(f.store.docs.get("projects/p1")?.claims).toEqual([]);
+});
+it("a newer unavailable registry check or missing approval receipt blocks exact claim disposition",async()=>{
+  const f=await governedClaimFixture(),p=await proposeGovernedClaim(f.ctx,f.claimBody);
+  const check=await checkGovernedSourceRegistry(f.ctx,{...checkInput(f,"new-check-claim")},vi.fn(async()=>new Response("unavailable",{status:503})) as unknown as typeof fetch);expect(check.result.status).toBe("Unavailable");
+  await expect(decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  const g=await governedClaimFixture(),q=await proposeGovernedClaim(g.ctx,g.claimBody),receiptPath=`workflowOrchestrationProjects/${digest(g.ctx.projectId)}/passageEvidenceApprovals/${g.evidenceIds[0]}`;g.store.docs.delete(receiptPath);
+  await expect(decideGovernedClaim(g.ctx,decideBody(q.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+
+it("known researcher-reported contradiction blocks same exact wording even if omitted or section changed in a later proposal",async()=>{
+  const f=await governedClaimFixture(),first=await proposeGovernedClaim(f.ctx,f.claimBody);
+  const conflicting=await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:"known-conflict-key",evidenceLinks:[{...f.claimBody.evidenceLinks[0],relationship:"Contradicts"}]});expect(conflicting.proposal.assessment.status).toBe("Contradiction reported");
+  await expect(decideGovernedClaim(f.ctx,decideBody(first.proposal.proposalId))).rejects.toThrow(/Known researcher-reported contradiction/);
+  const omitted=await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:"omitted-conflict-key",manuscriptSection:"Discussion"});expect(omitted.proposal.assessment.status).toBe("Contradiction previously reported");
+  await expect(decideGovernedClaim(f.ctx,decideBody(omitted.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });

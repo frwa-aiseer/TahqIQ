@@ -97,6 +97,10 @@ export function privilegedStateSnapshot(project: ProjectState): Record<string, u
     ...(project.trustedTransitionIntegrity?.schemaVersion === 2 ? {
       verifiedSources: (project.sources || []).filter(source=>source.state === "Metadata Verified" || source.verificationState === "Verified").map(({id,title,authors,year,journalOrVenue,doi,pmid,pmcid,arxivId,verificationDate,provenance,integrityVerification,governedVerification,retractionWarning,correctionNotice})=>({id,title,authors,year,journalOrVenue,doi,pmid,pmcid,arxivId,verificationDate,provenance,integrityVerification,governedVerification,retractionWarning,correctionNotice})),
       verifiedEvidence: (project.evidenceRecords || []).filter(record=>record.verification === "Researcher Verified" || record.researcherReview?.status === "Verified"),
+      ...((project.claims || []).some(claim=>claim.governedApproval) || (project.claimEvidenceLinks || []).some(link=>link.governedApproval) ? {
+        governedClaims:(project.claims||[]).filter(claim=>claim.governedApproval),
+        governedClaimEvidenceLinks:(project.claimEvidenceLinks||[]).filter(link=>link.governedApproval),
+      } : {}),
     } : {}),
   };
 }
