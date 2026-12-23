@@ -5,7 +5,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { runLiteratureRetrievalAgent } from "./src/lib/literatureRetrievalAgent";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -35,10 +35,9 @@ import {
   validateExternalAnalysisResponse,
   validateMethodologyModelOutput,
   validateMethodologyRequest,
-  validateLiteratureRetrievalRequest,
   validatePeerReviewModelOutput,
   validatePeerReviewRequest,
-  validateSearchExecutionRequest,
+  validateManualPublicSearchRequest,
 } from "./src/server/apiSchemas";
 import { agentRegistry, type AgentContract } from "./src/server/agentRegistry";
 import { AiGateway, AiGatewayError, GeminiAiProvider, OpenRouterAiProvider, type AiGatewayArtifactRef, type OpenRouterTrustBinding } from "./src/server/aiGateway";
@@ -607,7 +606,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
 
   app.post("/api/projects/:projectId/search-executions", protectedProjectRoute(PROJECT_WRITER_ROLES, 128 * 1024), async (req, res) => {
     try {
-      const validation = validateSearchExecutionRequest(req.body, req.params.projectId);
+      const validation = validateManualPublicSearchRequest(req.body, req.params.projectId, (req as AuthenticatedProjectRequest).projectAuth!.project.dataSensitivity);
       if (!validation.valid) return rejectInvalidRequest(res, validation.errors);
       const design = createSearchExecution(validation.value);
       const execution = await executeSearchExecution(design);
@@ -718,18 +717,21 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(PROJECT_WRITER_ROLES, 128 * 1024, true), async (request, res) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
+    const auth = req.projectAuth!;
     try {
-      const validation = validateLiteratureRetrievalRequest(req.body, req.projectAuth!.projectId);
-      if (!validation.valid) return rejectInvalidRequest(res, validation.errors);
-      const result = await runLiteratureRetrievalAgent(req.projectAuth!.projectId, validation.value);
-      res.status(result.status === "Failed" ? 502 : 200).json({ status: result.status, result });
-    } catch (error: any) {
-      console.error("Literature Retrieval Agent Error:", error);
-      res.status(500).json({ status: "Failed", error: "LiteratureRetrievalAgent failed safely. No sources were created." });
+      const firestore = (auth.projectRef as any).firestore;
+      const result = await action({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body);
+      res.status(result.status === "Failed" ? 502 : 200).json(result);
+    } catch (error) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      res.status(500).json({ status: "Failed", error: "Literature retrieval operation failed safely." });
     }
-  });
+  };
+  app.post("/api/projects/:projectId/agents/literature-retrieval/approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approvePersistedLiteraturePlan));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));
+  app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(executePersistedLiteratureRetrieval));
 
   // 5. Statistical Analysis Execution Endpoint (Phase 5 Secure Server Execution)
   app.post("/api/analysis/execute", protectedProjectRoute(PROJECT_WRITER_ROLES, 25 * 1024 * 1024), async (req, res) => {

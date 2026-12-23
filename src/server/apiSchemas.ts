@@ -202,6 +202,13 @@ export function validateDoiRequest(value: unknown): ValidationResult<DoiRequest>
   return success({ doi });
 }
 
+/** Manual discovery is separate from governed agent execution; only explicit Public disclosure is allowed. */
+export function validateManualPublicSearchRequest(value: unknown, expectedProjectId: string, projectSensitivity: unknown): ValidationResult<SearchExecutionRequest> {
+  if (projectSensitivity !== "Public" || !object(value) || value.confirmedPublicExternalSearch !== true) return failure("Manual external discovery requires a Public project and explicit confirmation of public search terms.");
+  const { confirmedPublicExternalSearch: _confirmation, ...design } = value;
+  return validateSearchExecutionRequest(design, expectedProjectId);
+}
+
 export function validateSearchExecutionRequest(value: unknown, expectedProjectId: string): ValidationResult<SearchExecutionRequest> {
   if (!object(value) || !hasOnlyKeys(value, ["searchId", "projectId", "context", "concepts", "providers", "filters"])) return failure("Search execution request contains unsupported fields.");
   if (value.projectId !== expectedProjectId) return failure("Body projectId must match authenticated project scope.");

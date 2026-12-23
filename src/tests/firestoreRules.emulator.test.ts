@@ -125,6 +125,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
   it("denies all client access to durable orchestration and spend state", async () => {
     const paths = [
       "workflowOrchestrationProjects/project-hash/runs/operation-hash",
+      "workflowOrchestrationProjects/project-hash/literatureApprovals/operation-hash",
       "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
     ];
     await environment.withSecurityRulesDisabled(async (context) => {

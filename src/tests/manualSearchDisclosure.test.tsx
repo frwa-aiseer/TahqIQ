@@ -1,0 +1,32 @@
+import React from "react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { SearchPlannerView } from "../components/views/SearchPlannerView";
+import { authenticatedProjectFetch } from "../lib/authenticatedFetch";
+vi.mock("../lib/authenticatedFetch", () => ({authenticatedProjectFetch:vi.fn()}));
+describe("Manual search disclosure UI", () => {
+  it("requires a fresh explicit public-query review before sending to the manual discovery endpoint", async () => {
+    const fetchMock=vi.mocked(authenticatedProjectFetch);
+    fetchMock.mockResolvedValue({ok:false,json:async()=>({error:"Synthetic server refusal"})} as Response);
+    render(<SearchPlannerView projectId="p1" executions={[]} onSaveExecution={vi.fn()} onImportSources={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Search context"),{target:{value:"Public irrigation study"}});
+    fireEvent.change(screen.getByLabelText("Concepts and synonyms"),{target:{value:"irrigation: watering"}});
+    fireEvent.click(screen.getByRole("button",{name:"Design provider queries"}));
+    const execute=screen.getByRole("button",{name:"Execute 1 provider(s)"});
+    expect(execute).toBeDisabled();
+    fireEvent.click(execute);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const confirmation=screen.getByRole("checkbox",{name:/Manual discovery only/});
+    fireEvent.click(confirmation);
+    expect(execute).toBeEnabled();
+    fireEvent.click(execute);
+    await waitFor(()=>expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url,project,init]=fetchMock.mock.calls[0];
+    expect(url).toBe("/api/projects/p1/search-executions");
+    expect(project).toBe("p1");
+    expect(JSON.parse(String(init?.body))).toMatchObject({confirmedPublicExternalSearch:true,context:"Public irrigation study",providers:["PubMed"]});
+    await screen.findByText("Synthetic server refusal");
+    fireEvent.click(screen.getByRole("button",{name:"Design provider queries"}));
+    expect(screen.getByRole("button",{name:"Execute 1 provider(s)"})).toBeDisabled();
+  });
+});

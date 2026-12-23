@@ -161,6 +161,8 @@ export interface WorkflowClaimRequest {
   workerId: string;
   maxAttempts?: number;
   leaseTtlMs?: number;
+  /** Server-only prerequisite check in the same transaction as claiming/replaying. */
+  verifyPersistedPrerequisites?: (tx: WorkflowTransaction) => Promise<void>;
 }
 
 export interface WorkflowResumeRequest {
@@ -508,6 +510,7 @@ export class DurableWorkflowExecutor {
     const leaseToken = this.createLeaseToken();
 
     const txResult = await this.store.transaction(async (tx) => {
+      await request.verifyPersistedPrerequisites?.(tx);
       const existingRaw = await tx.get(path);
       if (existingRaw === null) {
         const created: DurableWorkflowRun = {

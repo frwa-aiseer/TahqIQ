@@ -1,0 +1,117 @@
+import { describe, expect, it, vi } from "vitest";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
+import { validateManualPublicSearchRequest } from "../server/apiSchemas";
+import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
+
+class Store implements AtomicWorkflowStore {
+  docs = new Map<string, Record<string, unknown>>();
+  tail: Promise<unknown> = Promise.resolve();
+  transaction<T>(work: (tx: WorkflowTransaction) => Promise<T>): Promise<T> {
+    const result = this.tail.then(async () => {
+      const next = structuredClone(this.docs);
+      const tx: WorkflowTransaction = { get: async p => next.has(p) ? structuredClone(next.get(p)!) : null, create: (p,v) => { if (next.has(p)) throw Error("exists"); next.set(p, structuredClone(v)); }, set: (p,v) => { next.set(p, structuredClone(v)); } };
+      const result = await work(tx); this.docs = next; return result;
+    });
+    this.tail = result.catch(() => undefined); return result;
+  }
+}
+async function fixture() {
+  const store = new Store();
+  const projectId = "p1";
+  const actor = { uid: "owner", email: "owner@example.org", role: "Owner" as const };
+  const ctx = { projectId, actor, store };
+  const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:"Systematic review", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public"}] };
+  store.docs.set("projects/p1", project);
+  const proposal = await runSearchStrategyAgent(projectId, {projectId,researchQuestion:project.researchQuestions[0].question,field:project.discipline,studyType:project.projectType,existingKeywords:[],providers:["Crossref","OpenAlex"],filters:{maxResultsPerProvider:5}}, {
+    attribution:{provider:"synthetic",model:"fixture",promptVersion:"test"},propose:async()=>({concepts:[{concept:"irrigation",synonyms:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:[],exclusionConcepts:[],ambiguities:[]})
+  }, () => "2026-01-02T00:00:00.000Z");
+  const op = deriveWorkflowOperationId({projectId,actorUid:actor.uid,agentId:"search-planning",idempotencyKey:"test-plan-1"});
+  const runPath = `workflowOrchestrationProjects/${digest(projectId)}/runs/${digest(op)}`;
+  store.docs.set(runPath,{projectId,operationId:op,agentId:"search-planning",state:"Completed",approvalState:"Pending Researcher Review",prerequisiteArtifactId:"q1",outputArtifactId:proposal.proposalId,outputPayload:proposal,completionDigest:digest({outputArtifactId:proposal.proposalId,outputPayload:proposal})});
+  const approvalBody = {proposalOperationId:op,proposalId:proposal.proposalId,confirmedReviewed:true,confirmedPublicExternalSearch:true,rationale:"Reviewed exact public queries and provider filters."};
+  const request = { proposalOperationId:op };
+  const approve = () => approvePersistedLiteraturePlan(ctx, approvalBody, () => "2026-01-03T00:00:00.000Z");
+  return {store,ctx,project,proposal,op,runPath,request,approvalBody,approve};
+}
+describe("Persisted literature retrieval approval and execution", () => {
+  it("uses exactly the reviewed server plan, preserves partial provider outcome and does not import or repeat", async () => {
+    const f = await fixture();
+    const a = await f.approve();
+    const crossref = vi.fn(async()=>({results:[{ success:true,providerId:"crossref" as const,providerName:"Crossref",providerRecordId:"synthetic-record",doi:"10.1234/example",title:"Synthetic provider response",authors:["Example, A."],rawUrl:"https://example.org",retrievedAt:"2026-01-02T00:00:00Z",identifiers:{doi:"10.1234/example"}}]}));
+    const openAlex = vi.fn(async()=>({results:[],error:{kind:"provider_error" as const,message:"Synthetic unavailable",statusCode:503}}));
+    const options = { allowedTools:{Crossref:crossref,OpenAlex:openAlex} };
+    const result = await executePersistedLiteratureRetrieval(f.ctx,f.request,options);
+    expect(crossref).toHaveBeenCalledWith(a.plan.providerSyntax.Crossref,a.plan.filters);
+    expect(openAlex).toHaveBeenCalledWith(a.plan.providerSyntax.OpenAlex,a.plan.filters);
+    expect(result.status).toBe("Partial");
+    expect(result.result.providerFailures).toMatchObject([{provider:"OpenAlex",status:"Error"}]);
+    expect(result.result.createdSourceIds).toEqual([]);
+    expect(result.result.records).toHaveLength(1);
+    expect(result.orchestration.approvalState).toBe("Pending Researcher Review");
+    const again = await executePersistedLiteratureRetrieval(f.ctx,f.request,options);
+    expect(again.orchestration.replayed).toBe(true);
+    expect(again.result).toEqual(result.result);
+    expect(crossref).toHaveBeenCalledTimes(1);
+    expect(openAlex).toHaveBeenCalledTimes(1);
+  });
+  it("rejects forged fields, wrong identity, missing approval, non-Public and unavailable store before provider calls", async()=>{
+    const f = await fixture();
+    const provider = vi.fn(async()=>({results:[]}));
+    const options = {allowedTools:{Crossref:provider}};
+    await expect(executePersistedLiteratureRetrieval(f.ctx,{...f.request,plan:{}},options)).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+    await expect(executePersistedLiteratureRetrieval(f.ctx,f.request,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    await expect(f.approve()).resolves.toMatchObject({status:"approved"});
+    await expect(executePersistedLiteratureRetrieval({...f.ctx,actor:{uid:"collaborator",email:"x@example.org",role:"Co-author"}},f.request,options)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+    await expect(executePersistedLiteratureRetrieval({...f.ctx,projectId:"elsewhere"},f.request,options)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+    await expect(executePersistedLiteratureRetrieval({...f.ctx,store:undefined},f.request,options)).rejects.toMatchObject({code:"DURABLE_ORCHESTRATION_NOT_CONFIGURED"});
+    f.store.docs.set("projects/p1",{...f.project,dataSensitivity:"Confidential"});
+    await expect(executePersistedLiteratureRetrieval(f.ctx,f.request,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it("rejects revoked, mutated proposal, and mutated question",async()=>{
+    const f = await fixture(); await f.approve();
+    const provider = vi.fn(async()=>({results:[]}));
+    const options = {allowedTools:{Crossref:provider}};
+    f.store.docs.set("projects/p1",{...f.project,researchQuestions:[{...f.project.researchQuestions[0],question:"Changed public question"}]});
+    await expect(executePersistedLiteratureRetrieval(f.ctx,f.request,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    f.store.docs.set("projects/p1",f.project);
+    const run = f.store.docs.get(f.runPath)!;
+    f.store.docs.set(f.runPath,{...run,outputPayload:{...f.proposal,context:"tampered"}});
+    await expect(executePersistedLiteratureRetrieval(f.ctx,f.request,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    f.store.docs.set(f.runPath,run);
+    await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw external search"});
+    await expect(executePersistedLiteratureRetrieval(f.ctx,f.request,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it("preserves a fully failed outcome and prohibits automatic retries",async()=>{
+    const f = await fixture(); await f.approve();
+    const provider = vi.fn(async()=>({results:[],error:{kind:"provider_error" as const,message:"Synthetic unavailable",statusCode:503}}));
+    const options = {allowedTools:{Crossref:provider,OpenAlex:provider}};
+    const first=await executePersistedLiteratureRetrieval(f.ctx,f.request,options);
+    expect(first.status).toBe("Failed");
+    expect(first.result.records).toEqual([]);
+    expect(first.result.createdSourceIds).toEqual([]);
+    const second=await executePersistedLiteratureRetrieval(f.ctx,f.request,options);
+    expect(second.orchestration.replayed).toBe(true);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+  it("rejects duplicate human approval and concurrent executions without duplicate provider work",async()=>{
+    const f = await fixture(); await f.approve();
+    await expect(f.approve()).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+    const provider = vi.fn(async()=>({results:[]}));
+    const options = {allowedTools:{Crossref:provider,OpenAlex:provider}};
+    const outcomes=await Promise.allSettled([executePersistedLiteratureRetrieval(f.ctx,f.request,options),executePersistedLiteratureRetrieval(f.ctx,f.request,options)]);
+    expect(outcomes.some(x=>x.status==="fulfilled")).toBe(true);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("requires separate explicit confirmation and Public classification for the legacy manual discovery route", () => {
+  const body = {projectId:"p1", context:"Public crop study", concepts:[{concept:"irrigation",synonyms:[]}], providers:["Crossref"],filters:{maxResultsPerProvider:5},confirmedPublicExternalSearch:true};
+  expect(validateManualPublicSearchRequest(body,"p1","Public").valid).toBe(true);
+  expect(validateManualPublicSearchRequest(body,"p1","Confidential").valid).toBe(false);
+  expect(validateManualPublicSearchRequest(body,"p1",undefined).valid).toBe(false);
+  expect(validateManualPublicSearchRequest({...body,confirmedPublicExternalSearch:false},"p1","Public").valid).toBe(false);
+  expect(validateManualPublicSearchRequest({...body,approval:{fake:true}},"p1","Public").valid).toBe(false);
+});

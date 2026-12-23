@@ -29,6 +29,7 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
   const [maxResults, setMaxResults] = useState(10);
   const [draft, setDraft] = useState<SearchExecution | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [confirmedPublicExternalSearch, setConfirmedPublicExternalSearch] = useState(false);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -38,15 +39,15 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
   const designSearch = () => {
     if (!context.trim() || !concepts.length) return setNotice("Context and at least one concept are required.");
     const execution = createSearchExecution({ projectId, context, concepts, providers, filters: { dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, maxResultsPerProvider: maxResults } });
-    setDraft(execution); setSelectedSourceIds([]); setNotice("Search design ready. Review provider syntax, then execute.");
+    setDraft(execution); setConfirmedPublicExternalSearch(false); setSelectedSourceIds([]); setNotice("Search design ready. Review provider syntax, then execute.");
   };
 
   const executeSearch = async () => {
-    if (!draft || !draft.providers.length) return;
+    if (!draft || !draft.providers.length || !confirmedPublicExternalSearch) return;
     setIsExecuting(true); setNotice(null);
     try {
       const response = await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/search-executions`, projectId, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ searchId: draft.searchId, projectId, context: draft.context, concepts: draft.concepts, providers: draft.providers, filters: draft.filters }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ searchId: draft.searchId, projectId, context: draft.context, concepts: draft.concepts, providers: draft.providers, filters: draft.filters, confirmedPublicExternalSearch }),
       });
       const payload = await response.json();
       if (!response.ok || !payload.execution) throw new Error(payload.error || "Search execution failed.");
@@ -100,8 +101,9 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
       {activeExecution && (
         <div className="space-y-4 border-t pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="font-mono text-xs text-slate-500">{activeExecution.searchId}</p><p className="text-sm font-semibold text-[#102A43]">Status: {activeExecution.status}</p></div>
-            {draft?.status === "Selected" && <button onClick={executeSearch} disabled={isExecuting} className="px-4 py-2 rounded-lg bg-[#C8902F] text-white text-xs font-semibold disabled:opacity-50">{isExecuting ? <Loader2 className="inline w-4 h-4 mr-1 animate-spin" /> : <Play className="inline w-4 h-4 mr-1" />}Execute {draft.providers.length} provider(s)</button>}
+            {draft?.status === "Selected" && <button onClick={executeSearch} disabled={isExecuting || !confirmedPublicExternalSearch} className="px-4 py-2 rounded-lg bg-[#C8902F] text-white text-xs font-semibold disabled:opacity-50">{isExecuting ? <Loader2 className="inline w-4 h-4 mr-1 animate-spin" /> : <Play className="inline w-4 h-4 mr-1" />}Execute {draft.providers.length} provider(s)</button>}
           </div>
+          {draft?.status === "Selected" && <label className="flex gap-2 items-start text-xs text-slate-700"><input type="checkbox" checked={confirmedPublicExternalSearch} onChange={event => setConfirmedPublicExternalSearch(event.target.checked)} />Manual discovery only: I reviewed the exact queries below and confirm these terms are public and may be transmitted to the selected external providers. This is not a governed agent run.</label>}
           <div className="space-y-2">{activeExecution.providers.map((provider) => <div key={provider} className="rounded-lg border border-slate-200 p-3"><p className="font-semibold text-xs text-[#102A43]">{provider}</p><code className="block mt-1 text-[11px] text-slate-600 whitespace-pre-wrap">{activeExecution.providerSyntax[provider] || "Not available"}</code></div>)}</div>
 
           {activeExecution.providerExecutions.length > 0 && <div className="grid grid-cols-1 md:grid-cols-2 gap-2">{activeExecution.providerExecutions.map((result) => <div key={result.provider} className="rounded-lg bg-slate-50 border p-3 text-xs"><div className="flex justify-between"><strong>{result.provider}</strong><span>{result.status}</span></div><p>{result.count} returned</p>{result.errors.map((error) => <p key={error} className="text-red-700 mt-1">{error}</p>)}{result.warnings.map((warning) => <p key={warning} className="text-amber-700 mt-1">{warning}</p>)}</div>)}</div>}
