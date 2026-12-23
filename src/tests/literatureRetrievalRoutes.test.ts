@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { hashPrivilegedState } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -248,4 +249,78 @@ it("does not merge the same title when stable DOI differs",async()=>{
   f.store.docs.set("projects/p1",{...f.project,sources:[existing]});
   expect((await importReviewedLiterature(f.ctx,f.body)).receipt.addedSourceIds).toEqual([f.id]);
   expect((f.store.docs.get("projects/p1")?.sources as any[])[0]).toEqual(existing);
+});
+
+async function corpusFixture(){
+  const f=await importFixture();await f.review();await importReviewedLiterature(f.ctx,f.body);
+  const content="Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.";
+  const bytes=Buffer.from(content,"utf8");
+  const payload={...f.request,sourceId:f.id,documentVersion:"v1",filename:"author-copy.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Author retained manuscript rights",confirmedRights:true,confirmedSourceMatch:true};
+  return {...f,content,payload};
+}
+it("indexes exact lawful text, immutable replay, term relevance, passage locators and explicit review without verification",async()=>{
+  const f=await corpusFixture();const first=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  expect(first.status).toBe("indexed");expect(first.document).toMatchObject({documentHash:f.payload.expectedHash,sourceId:f.id,chunkCount:2});
+  expect(await uploadGovernedLiteratureDocument(f.ctx,f.payload)).toMatchObject({replayed:true,document:first.document});
+  expect(await inspectGovernedLiteratureDocument(f.ctx,{...f.request,sourceId:f.id,documentVersion:"v1"})).toEqual({status:"indexed",document:first.document});
+  const query={...f.request,documentIds:[first.document.documentId],query:"irrigation crop yield",limit:10};
+  const search=await queryGovernedLiteratureEvidence(f.ctx,query);
+  expect(search).toMatchObject({status:"Completed",method:"Deterministic lexical term overlap",externalCalls:0,chunkCount:2});
+  expect(search.results).toHaveLength(1);
+  const hit=search.results[0];expect(hit).toMatchObject({sourceId:f.id,documentHash:f.payload.expectedHash,documentVersion:"v1",sourceLocation:"paragraph:1",characterStart:0,score:1,verification:"Needs Review"});
+  expect(hit.text).toBe(f.content.split("\n\n")[0]);expect(hit.characterEnd).toBe(hit.text.length);expect(hit.page).toBeUndefined();
+  expect(await queryGovernedLiteratureEvidence(f.ctx,{...query,query:"quantum superconductivity"})).toMatchObject({status:"No Results",results:[]});
+  const review={...f.request,documentId:first.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Matches the experiment question"};
+  const disposition=await reviewGovernedLiteraturePassage(f.ctx,review);
+  expect(disposition.record).toMatchObject({exactPassage:hit.text,verification:"Needs Review",actorUid:"owner",sourceLocation:"paragraph:1"});
+  expect(await reviewGovernedLiteraturePassage(f.ctx,review)).toMatchObject({replayed:true,record:disposition.record});
+  await expect(reviewGovernedLiteraturePassage(f.ctx,{...review,decision:"Not relevant"})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+  expect(f.store.docs.get("projects/p1")?.evidenceRecords).toBeUndefined();
+});
+it("rejects arbitrary source, unlicensed bytes, wrong SHA, forged selection, private and cross-project access",async()=>{
+  const f=await corpusFixture();
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,confirmedRights:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,confirmedSourceMatch:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,expectedHash:"0".repeat(64)})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,filename:"paper.pdf"})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,sourceId:"forged"})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(uploadGovernedLiteratureDocument({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},f.payload)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  await expect(uploadGovernedLiteratureDocument({...f.ctx,projectId:"other"},f.payload)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  const indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  const query={...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:10};
+  await expect(queryGovernedLiteratureEvidence({...f.ctx,projectId:"other"},query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(queryGovernedLiteratureEvidence({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},query)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  const project=f.store.docs.get("projects/p1")!;f.store.docs.set("projects/p1",{...project,dataSensitivity:"Confidential"});
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+it("fails closed on forged receipt, source mutation, changed document bytes, and revoked consent",async()=>{
+  const f=await corpusFixture();const indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  const query={...f.request,documentIds:[indexed.document.documentId],query:"irrigation crop",limit:5};
+  const receiptPath=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literatureImports/${digest(f.op)}`;
+  const receipt=f.store.docs.get(receiptPath)!;f.store.docs.delete(receiptPath);
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  f.store.docs.set(receiptPath,{...receipt,resultDigest:"forged"});
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  f.store.docs.set(receiptPath,receipt);
+  const project=f.store.docs.get("projects/p1")!;
+  f.store.docs.set("projects/p1",{...project,sources:(project.sources as any[]).map(s=>({...s,doi:"10.1234/wrong"}))});
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  f.store.docs.set("projects/p1",project);
+  const changed=Buffer.from("Different content entirely");
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...f.payload,fileBase64:changed.toString("base64"),expectedHash:createHash("sha256").update(changed).digest("hex")})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw consent"});
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,f.payload)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+it("rejects tampered corpus bytes and closes approval race before persistence",async()=>{
+  const f=await corpusFixture();
+  let count=0;const original=f.store.transaction.bind(f.store);
+  f.store.transaction=async work=>{count++;if(count===2){const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literatureApprovals/${digest(f.op)}`;f.store.docs.set(path,{...f.store.docs.get(path)!,revokedAt:"2026-12-24"});}return original(work);};
+  await expect(uploadGovernedLiteratureDocument(f.ctx,f.payload)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect([...f.store.docs.keys()].filter(k=>k.includes("/literatureDocuments/"))).toEqual([]);
+  const g=await corpusFixture();const indexed=await uploadGovernedLiteratureDocument(g.ctx,g.payload);
+  const path=`workflowOrchestrationProjects/${digest(g.ctx.projectId)}/literatureDocuments/${indexed.document.documentId}`;
+  const raw=g.store.docs.get(path)!;const payload={...raw.payload as Record<string,unknown>,fileBase64:Buffer.from("tampered bytes").toString("base64")};
+  g.store.docs.set(path,{...raw,payload,payloadDigest:digest(payload)});
+  await expect(queryGovernedLiteratureEvidence(g.ctx,{...g.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:5})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });

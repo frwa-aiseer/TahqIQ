@@ -1,0 +1,44 @@
+import React from "react";
+import { cleanup,fireEvent,render,screen,waitFor } from "@testing-library/react";
+import { afterEach,expect,it,vi } from "vitest";
+import { GovernedEvidenceView } from "../components/views/GovernedEvidenceView";
+import { authenticatedProjectFetch } from "../lib/authenticatedFetch";
+import { webcrypto } from "node:crypto";
+vi.mock("../lib/authenticatedFetch",()=>({authenticatedProjectFetch:vi.fn()}));
+const mock=vi.mocked(authenticatedProjectFetch), projectId="p1",op="wf-op:"+"a".repeat(48),docId="doc-"+"a".repeat(48),hash="a".repeat(64);
+const response=(data:unknown,status=200)=>({ok:status===200,status,json:async()=>data}) as Response;
+const document={documentId:docId,sourceId:"source-1",sourceTitle:"Fixture study",documentHash:hash,documentVersion:"v1",filename:"sample.txt",chunkCount:2,warnings:[]};
+const hit={documentId:docId,sourceId:"source-1",sourceTitle:"Fixture study",chunkId:"chunk-"+"a".repeat(24),documentHash:hash,documentVersion:"v1",sourceLocation:"paragraph:1",characterStart:0,characterEnd:21,parserId:"text",parserVersion:"1",text:"Irrigation crop yield",score:1,verification:"Needs Review"};
+function view(enabled=true){return <GovernedEvidenceView projectId={projectId} proposalOperationId={op} enabled={enabled} sources={[{id:"source-1",title:"Fixture study"}]} />;}
+afterEach(()=>{cleanup();mock.mockReset();vi.unstubAllGlobals();});
+it("blocks disabled authorization and requires rights plus exact source acknowledgement for upload",async()=>{
+ const {rerender}=render(view(false));expect(screen.queryByRole("button",{name:"Index lawful text"})).toBeNull();rerender(view());
+ const upload=screen.getByRole("button",{name:"Index lawful text"});expect(upload).toBeDisabled();
+ fireEvent.change(screen.getByLabelText("Imported source"),{target:{value:"source-1"}});
+ const bytes=new TextEncoder().encode("Irrigation crop yield");const file=new File([bytes],"sample.txt",{type:"text/plain"});Object.defineProperty(file,"arrayBuffer",{value:async()=>bytes.buffer});
+ fireEvent.change(screen.getByLabelText("Lawful text file"),{target:{files:[file]}});
+ fireEvent.change(screen.getByLabelText("Rights basis"),{target:{value:"Author rights to manuscript"}});
+ fireEvent.click(screen.getByLabelText(/right to store/));expect(upload).toBeDisabled();fireEvent.click(screen.getByLabelText(/exact file matches/));expect(upload).toBeEnabled();
+ vi.stubGlobal("crypto",webcrypto);
+ const actualHash=Array.from(new Uint8Array(await webcrypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
+ mock.mockResolvedValueOnce(response({status:"indexed",document:{...document,documentHash:actualHash}}));fireEvent.click(upload);
+ await screen.findByText(/Indexed 2 traceable text chunks/);expect(JSON.parse(String(mock.mock.calls[0][2]?.body))).toMatchObject({sourceId:"source-1",expectedHash:actualHash,confirmedRights:true,confirmedSourceMatch:true});
+});
+it("shows exact lexical retrieval loci and explicit review, and clears stale hits on server failure",async()=>{
+ mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[hit],documents:[document],chunkCount:2})).mockResolvedValueOnce(response({status:"reviewed",record:{chunkId:hit.chunkId,documentHash:hash,verification:"Needs Review"}})).mockResolvedValueOnce(response({error:"Source approval revoked"},409));
+ render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+ await screen.findByText(hit.text);expect(screen.getByText(/paragraph:1, characters 0–21/)).toBeInTheDocument();expect(screen.getByRole("button",{name:"Relevant"})).toBeDisabled();
+ fireEvent.change(screen.getByLabelText(/Relevance rationale/),{target:{value:"Relevant experimental evidence"}});fireEvent.click(screen.getByRole("button",{name:"Relevant"}));await screen.findByText(/Relevance recorded: Relevant/);
+ fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));await screen.findByRole("alert");expect(screen.getByRole("alert")).toHaveTextContent("Source approval revoked");expect(screen.queryByText(hit.text)).toBeNull();
+});
+it("shows no-result truthfully; no review control is fabricated",async()=>{
+ mock.mockResolvedValueOnce(response({status:"No Results",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[],documents:[document],chunkCount:2}));render(view());
+ fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Quantum simulation"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+ await screen.findByText(/No matching passages/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
+});
+
+it("recovers an indexed version via source and version without file upload",async()=>{
+  mock.mockResolvedValueOnce(response({status:"indexed",document}));render(view());
+  fireEvent.change(screen.getByLabelText("Imported source"),{target:{value:"source-1"}});fireEvent.click(screen.getByRole("button",{name:"Recover indexed version"}));
+  await screen.findByText(/Recovered saved indexed version/);expect(JSON.parse(String(mock.mock.calls[0][2]?.body))).toEqual({proposalOperationId:op,sourceId:"source-1",documentVersion:"v1"});expect(screen.getByLabelText(/Indexed document IDs/)).toHaveValue(docId);
+});

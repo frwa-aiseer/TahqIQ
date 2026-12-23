@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
+import { routeDocumentIngestion } from "../lib/documentIngestionRouter";
+import { createFullTextChunks, traceChunkToDocumentLocation } from "../lib/fullTextChunks";
+import { retrieveEvidence } from "../lib/evidenceRetrievalService";
 import { normalizeDoi } from "../lib/metadataProviders";
 import { normalizeArxivId } from "../lib/specialistDiscoveryProviders";
 import { approveSearchStrategyProposal, type SearchStrategyProposal } from "../lib/searchStrategyAgent";
 import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } from "../lib/literatureRetrievalAgent";
-import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution } from "../types";
+import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
 import type { AiGateway, OpenRouterTrustBinding } from "./aiGateway";
@@ -239,6 +243,109 @@ export async function importReviewedLiterature(ctx: Context, body: unknown, now 
     tx.create(`projects/${ctx.projectId}/versions/${transitionId}`,{id:transitionId,version:version+1,timestamp,createdByUid:ctx.actor.uid,createdByEmail:ctx.actor.email!,summary:"Governed unverified literature metadata import",titleSnapshot:project.title || "",sectionCountSnapshot:project.sections?.length || 0});
     tx.create(importPath(ctx,op),receipt as unknown as Record<string,unknown>);
     return {status:"imported",receipt,replayed:false,projectVersion:version+1};
+  });
+}
+
+const MAX_DOCUMENT_BYTES=48*1024;
+const SHA256=/^[a-f0-9]{64}$/;
+const docIdPattern=/^doc-[a-f0-9]{48}$/;
+const boundedId=(value:unknown):value is string=>typeof value==="string" && !!value.trim() && value.length<=300;
+const hashBytes=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
+function documentPath(ctx:Context,id:string){return `${root(ctx.projectId)}/literatureDocuments/${id}`;}
+type CorpusDocument={documentId:string;projectId:string;proposalOperationId:string;sourceId:string;returnedSourceId:string;sourceTitle:string;sourceDigest:string;receiptDigest:string;actorUid:string;actorEmail:string;rightsBasis:string;documentVersion:string;documentHash:string;fileBase64:string;job:DocumentIngestionJob;chunks:FullTextChunk[];warnings:string[];createdAt:string;};
+async function requireImportedSource(ctx:Context,tx:WorkflowTransaction,op:string,sourceId:string){
+  const {project:raw}=await verifyApproval(ctx,tx,op);
+  const project=raw as unknown as ProjectState;
+  const retrieval=await readRetrievalRun(ctx,tx,op), review=await tx.get(reviewPath(ctx,op)), receipt=await tx.get(importPath(ctx,op));
+  if(!retrieval?.result || !retrieval.resultDigest || retrieval.result.status==="Failed" || !obj(review) || !obj(receipt) || receipt.projectId!==ctx.projectId || receipt.proposalOperationId!==op || receipt.actorUid!==ctx.actor.uid || receipt.actorEmail!==ctx.actor.email || receipt.retrievalOperationId!==retrieval.operationId || receipt.resultDigest!==retrieval.resultDigest || receipt.dispositionDigest!==digest(review) || review.actorUid!==ctx.actor.uid || review.actorEmail!==ctx.actor.email || review.projectId!==ctx.projectId || review.retrievalOperationId!==retrieval.operationId || review.resultDigest!==retrieval.resultDigest || !Array.isArray(review.selectedSourceIds) || !Array.isArray(receipt.addedSourceIds) || !Array.isArray(receipt.matched) || !boundedId(receipt.transitionId) || String(receipt.transitionId).includes("/"))return error("Immutable owner import receipt and current approval required.");
+  const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${receipt.transitionId}`);
+  if(!obj(audit) || audit.id!==receipt.transitionId || audit.projectId!==ctx.projectId || audit.actorUid!==ctx.actor.uid || audit.actorEmail!==ctx.actor.email || audit.entityId!==op || audit.transitionType!=="LITERATURE_METADATA_IMPORTED" || audit.trustedServerCreated!==true || audit.immutable!==true || audit.beforeHash!==receipt.beforeHash || audit.afterHash!==receipt.afterHash)return error("Import audit provenance is invalid.");
+  const seal=project.trustedTransitionIntegrity;
+  if(!seal || seal.trustedServerCreated!==true || !Number.isSafeInteger(receipt.revision) || seal.revision<Number(receipt.revision) || !seal.lastTransitionId || seal.lastTransitionId.includes("/"))return error("Current trusted seal is unavailable.");
+  const sealAudit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${seal.lastTransitionId}`);
+  if(!obj(sealAudit) || sealAudit.projectId!==ctx.projectId || sealAudit.id!==seal.lastTransitionId || sealAudit.trustedServerCreated!==true || sealAudit.immutable!==true || sealAudit.afterHash!==seal.digest)return error("Trusted seal audit is invalid.");
+  const sources=(project.sources || []).filter(s=>s.id===sourceId);
+  if(sources.length!==1 || sources[0].isDemo || sources[0].isSynthetic || sources[0].state==="Retracted" || sources[0].retractionWarning)return error("Current source missing, synthetic, ambiguous or retracted.");
+  const mapped=receipt.addedSourceIds.includes(sourceId)?[sourceId]:receipt.matched.filter(m=>obj(m)&&m.existingSourceId===sourceId).map(m=>m.returnedSourceId);
+  const records=retrieval.result.records.filter(r=>mapped.includes(r.sourceId)&&(review.selectedSourceIds as unknown[]).includes(r.sourceId));
+  if(records.length!==1)return error("Exact reviewed source mapping required.");
+  const original=sourceFromRecord(records[0],retrieval.operationId);
+  // New and matched sources must still correspond to the immutable provider identity;
+  // the actual current title is not accepted as citation provenance.
+  if(!exactSourceMatch(sources[0],original))return error("Current source no longer matches reviewed provider identity.");
+  return {record:records[0],receiptDigest:digest(receipt),sourceDigest:digest(records[0])};
+}
+function documentSummary(doc:CorpusDocument){return {documentId:doc.documentId,projectId:doc.projectId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,documentHash:doc.documentHash,documentVersion:doc.documentVersion,filename:doc.job.filename,chunkCount:doc.chunks.length,parser:doc.job.parserProvenance,rightsBasis:doc.rightsBasis,createdAt:doc.createdAt,warnings:doc.warnings};}
+export async function uploadGovernedLiteratureDocument(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalOperationId","sourceId","documentVersion","filename","fileBase64","expectedHash","rightsBasis","confirmedRights","confirmedSourceMatch"]) || !boundedId(body.sourceId) || typeof body.documentVersion!=="string" || !/^[a-zA-Z0-9._-]{1,60}$/.test(body.documentVersion) || typeof body.filename!=="string" || !/^[^\/\\\x00-\x1f]{1,120}\.(txt|md)$/i.test(body.filename) || typeof body.fileBase64!=="string" || body.fileBase64.length>Math.ceil(MAX_DOCUMENT_BYTES/3)*4 || typeof body.expectedHash!=="string" || !SHA256.test(body.expectedHash) || !text(body.rightsBasis) || body.confirmedRights!==true || body.confirmedSourceMatch!==true)return error("Provide a supported TXT/Markdown file (48 KiB max), SHA-256, source/version and explicit rights/source confirmation.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),sourceId=body.sourceId as string,version=body.documentVersion as string,base64=body.fileBase64 as string;
+  const bytes=Buffer.from(base64,"base64");
+  if(!bytes.length || bytes.length>MAX_DOCUMENT_BYTES || bytes.toString("base64")!==base64 || hashBytes(bytes)!==body.expectedHash)return error("File bytes or SHA-256 do not match.","INVALID_OPERATION_REQUEST");
+  let decoded:string;try{decoded=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return error("Valid UTF-8 text required.","INVALID_OPERATION_REQUEST");}
+  if(!decoded.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(decoded))return error("Nonempty UTF-8 text, not binary data, required.","INVALID_OPERATION_REQUEST");
+  const store=requireStore(ctx),timestamp=now(),documentId=`doc-${digest({op,sourceId,version}).slice(0,48)}`;
+  const initial=await store.transaction(tx=>requireImportedSource(ctx,tx,op,sourceId));
+  const job=await routeDocumentIngestion({projectId:ctx.projectId,filename:body.filename,mimeType:body.filename.toLowerCase().endsWith(".md")?"text/markdown":"text/plain",content:bytes,createdByUid:ctx.actor.uid,artifactId:documentId}, {},()=>timestamp);
+  if(job.status!=="Parsed" || job.sha256!==body.expectedHash || job.extractedBlocks.length>256)return error("Text parsing failed or exceeded bounded section count.");
+  const chunked=await createFullTextChunks({job,sourceId,documentVersion:version},()=>timestamp);
+  if(!chunked.chunks.length || chunked.chunks.length>256 || chunked.chunks.some(chunk=>!traceChunkToDocumentLocation(chunk,job)))return error("No traceable bounded text chunks available.");
+  const doc:CorpusDocument=JSON.parse(JSON.stringify({documentId,projectId:ctx.projectId,proposalOperationId:op,sourceId,returnedSourceId:initial.record.sourceId,sourceTitle:initial.record.title,sourceDigest:initial.sourceDigest,receiptDigest:initial.receiptDigest,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,rightsBasis:String(body.rightsBasis).trim(),documentVersion:version,documentHash:job.sha256,fileBase64:base64,job,chunks:chunked.chunks,warnings:[...job.warnings,...chunked.warnings],createdAt:timestamp}));
+  if(Buffer.byteLength(JSON.stringify(doc))>600_000)return error("Document/chunk storage limit exceeded.");
+  return store.transaction(async tx=>{
+    const latest=await requireImportedSource(ctx,tx,op,sourceId);
+    if(latest.receiptDigest!==initial.receiptDigest || latest.sourceDigest!==initial.sourceDigest)return error("Source receipt changed before storage.");
+    const prior=await tx.get(documentPath(ctx,documentId));
+    if(prior!==null){
+      const existing=await validatedDocument(ctx,tx,op,documentId,prior);
+      if(existing.documentHash!==doc.documentHash || existing.rightsBasis!==doc.rightsBasis || existing.job.filename!==doc.job.filename)return error("This immutable version exists with different bytes or rights; use a new version.","OPERATION_IDENTITY_CONFLICT");
+      return {status:"indexed",document:documentSummary(existing),replayed:true};
+    }
+    tx.create(documentPath(ctx,documentId),{payload:doc,payloadDigest:digest(doc),immutable:true});
+    return {status:"indexed",document:documentSummary(doc),replayed:false};
+  });
+}
+async function validatedDocument(ctx:Context,tx:WorkflowTransaction,op:string,id:string,raw:unknown):Promise<CorpusDocument>{
+  if(!obj(raw) || raw.immutable!==true || !obj(raw.payload) || raw.payloadDigest!==digest(raw.payload))return error("Document integrity check failed.");
+  const doc=raw.payload as unknown as CorpusDocument;
+  if(doc.documentId!==id || doc.projectId!==ctx.projectId || doc.proposalOperationId!==op || doc.actorUid!==ctx.actor.uid || doc.actorEmail!==ctx.actor.email || !text(doc.rightsBasis) || !SHA256.test(doc.documentHash) || hashBytes(Buffer.from(doc.fileBase64,"base64"))!==doc.documentHash || doc.job.projectId!==ctx.projectId || doc.job.sha256!==doc.documentHash || doc.job.artifactId!==id || doc.job.status!=="Parsed" || !Array.isArray(doc.chunks) || doc.chunks.length<1 || doc.chunks.length>256 || doc.chunks.some(c=>c.projectId!==ctx.projectId || c.sourceId!==doc.sourceId || c.documentVersion!==doc.documentVersion || c.documentHash!==doc.documentHash || !traceChunkToDocumentLocation(c,doc.job)))return error("Document/chunk provenance invalid.");
+  const binding=await requireImportedSource(ctx,tx,op,doc.sourceId);
+  if(doc.receiptDigest!==binding.receiptDigest || doc.sourceDigest!==binding.sourceDigest || doc.returnedSourceId!==binding.record.sourceId)return error("Document source receipt no longer matches.");
+  return doc;
+}
+export async function inspectGovernedLiteratureDocument(ctx:Context,body:unknown){
+  if(!exact(body,["proposalOperationId","sourceId","documentVersion"]) || !boundedId(body.sourceId) || typeof body.documentVersion!=="string" || !/^[a-zA-Z0-9._-]{1,60}$/.test(body.documentVersion))return error("Exact source and indexed version required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),id=`doc-${digest({op,sourceId:body.sourceId,version:body.documentVersion}).slice(0,48)}`;
+  return requireStore(ctx).transaction(async tx=>{
+    const doc=await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id)));
+    if(doc.sourceId!==body.sourceId || doc.documentVersion!==body.documentVersion)return error("Document source/version mismatch.");
+    return {status:"indexed",document:documentSummary(doc)};
+  });
+}
+export async function queryGovernedLiteratureEvidence(ctx:Context,body:unknown){
+  if(!exact(body,["proposalOperationId","documentIds","query","limit"]) || !Array.isArray(body.documentIds) || body.documentIds.length<1 || body.documentIds.length>8 || !body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id)) || new Set(body.documentIds).size!==body.documentIds.length || !text(body.query) || !Number.isSafeInteger(body.limit) || Number(body.limit)<1 || Number(body.limit)>10)return error("Provide up to eight indexed document IDs, query, and 1–10 result limit.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId);
+  return requireStore(ctx).transaction(async tx=>{
+    const documents:CorpusDocument[]=[];
+    for(const id of body.documentIds as string[])documents.push(await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id))));
+    const chunks=documents.flatMap(doc=>doc.chunks);
+    const results=retrieveEvidence(body.query as string,chunks,[],{projectId:ctx.projectId},Number(body.limit)).map(hit=>{
+      const doc=documents.find(d=>d.chunks.some(c=>c.chunkId===hit.chunkId))!,chunk=doc.chunks.find(c=>c.chunkId===hit.chunkId)!;
+      return {...hit,documentId:doc.documentId,sourceTitle:doc.sourceTitle,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,verification:"Needs Review"};
+    });
+    return {status:results.length?"Completed":"No Results",method:"Deterministic lexical term overlap",projectId:ctx.projectId,documents:documents.map(documentSummary),results,chunkCount:chunks.length,externalCalls:0};
+  });
+}
+export async function reviewGovernedLiteraturePassage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalOperationId","documentId","chunkId","decision","rationale"]) || typeof body.documentId!=="string" || !docIdPattern.test(body.documentId) || typeof body.chunkId!=="string" || !/^chunk-[a-f0-9]{24}$/.test(body.chunkId) || !["Relevant","Not relevant"].includes(String(body.decision)) || !text(body.rationale))return error("Explicit passage relevance review and rationale required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),documentId=body.documentId as string;
+  return requireStore(ctx).transaction(async tx=>{
+    const doc=await validatedDocument(ctx,tx,op,documentId,await tx.get(documentPath(ctx,documentId)));
+    const chunk=doc.chunks.find(c=>c.chunkId===body.chunkId);if(!chunk)return error("Passage is not in the exact indexed document.");
+    const path=`${root(ctx.projectId)}/literaturePassageReviews/${digest({documentId,chunkId:chunk.chunkId})}`;
+    const prior=await tx.get(path);
+    const record={projectId:ctx.projectId,proposalOperationId:op,documentId,sourceId:doc.sourceId,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,exactPassage:chunk.text,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,receiptDigest:doc.receiptDigest,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,decision:body.decision,rationale:String(body.rationale).trim(),reviewedAt:now(),verification:"Needs Review",immutable:true};
+    if(prior!==null){if(!obj(prior) || digest({...prior,reviewedAt:record.reviewedAt})!==digest(record))return error("Conflicting immutable passage review.","OPERATION_IDENTITY_CONFLICT");return {status:"reviewed",record:prior,replayed:true};}
+    tx.create(path,record);return {status:"reviewed",record,replayed:false};
   });
 }
 
