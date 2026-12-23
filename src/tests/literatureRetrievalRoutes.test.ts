@@ -620,3 +620,80 @@ it("R05b literature critique records current structural gaps and later stale evi
  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent"});
  const stale=await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(stale).toMatchObject({replayed:false,critique:{checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Blocked"})])}});
 });
+
+import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
+import {proposeAnalysis,approveAnalysis,executeAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,reviewResultDraft} from "../server/governedAnalysisRoutes";
+import {BOOTSTRAP_METHOD} from "../lib/governedStatistics";
+const outletInput={title:"Synthetic fixture outlet",type:"Journal",publisher:"Fixture publisher",sourceUrl:"https://www.nature.com/nature/for-authors",sourceDate:"2026-01-01",requiredSections:["Introduction","Results","Methods"],requirements:{articleType:"Synthetic test only",manuscriptWordLimit:10,abstractWordLimit:null,referenceStyle:null,aiPolicy:null,ethics:null,dataSharing:null,apc:null},confirmedReviewedSource:true,rationale:"Synthetic fixture metadata; no actual guideline verified."};
+async function publicationFixture(includeResults=true){
+ const f=await approvedDraftFixture(),d=await f.create();await reviewGovernedDraft(f.ctx,draftDecision(d));
+ const selections=[{sectionId:"intro",kind:"Literature",draftId:d.draft.id,draftDigest:d.draftDigest}];
+ let analysisId:string|undefined;
+ if(includeResults){
+  const p=f.store.docs.get("projects/p1")!;p.analysisPlans=[{id:"plan-results",title:"Synthetic fixture resampling",statisticalMethod:BOOTSTRAP_METHOD,bootstrapSimulation:{seed:7,replicates:100},outcomeVariable:"score",predictorVariables:["group"],significanceThreshold:.05,missingDataStrategy:"Complete cases",status:"Draft"}];
+  const a=await proposeAnalysis(f.ctx,{planId:"plan-results",filename:"fixture.csv",csv:"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B",dataKind:"Synthetic",confirmedDeidentified:true,rationale:"Synthetic fixture arbitrary score units"});
+  analysisId=a.id;await approveAnalysis(f.ctx,{id:a.id,datasetHash:a.datasetHash,planHash:a.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed fixture data"});
+  const executed=await executeAnalysis(f.ctx,{id:a.id});await reviewAnalysis(f.ctx,{id:a.id,resultHash:executed.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Reviewed exact numerical fixture"});
+  const w=await proposeResultWording(f.ctx,{analysisId:a.id}),approval=await approveResultWording(f.ctx,{analysisId:a.id,wordingDigest:w.wordingDigest,resultHash:executed.resultHash,confirmedExactWording:true,confirmedOriginAndLimits:true,rationale:"Reviewed synthetic origin and resampling limits"});
+  const aid=String((approval.approval as Record<string,unknown>).approvalId),r=await createResultDraft(f.ctx,{draftKey:"result-publication-fixture",sectionId:"results",approvalIds:[aid],parentDraftId:null,confirmedExactAssembly:true,expectedVersion:6,expectedRevision:5});
+  await reviewResultDraft(f.ctx,{draftId:r.draft.id,draftDigest:r.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Reviewed exact synthetic draft provenance",expectedVersion:6,expectedRevision:5});selections.push({sectionId:"results",kind:"Results",draftId:r.draft.id,draftDigest:r.draftDigest});
+ }
+ const profile=await savePublicationOutlet(f.ctx,outletInput);
+ const request={packageKey:"review-package-fixture",selections,profileId:profile.profile.id,confirmedDraftOnly:true,expectedVersion:6,expectedRevision:5};
+ return {...f,d,analysisId,profile,packageRequest:request,createPackage:()=>createPublicationPackage(f.ctx,request)};
+}
+function packageDecision(pkg:{package:{id:string};packageDigest:string},decision="Reviewed"){return {packageId:pkg.package.id,packageDigest:pkg.packageDigest,confirmedExactPackage:true,confirmedNotReady:true,decision,rationale:"Reviewed exact draft package and blockers; not publication ready.",expectedVersion:6,expectedRevision:5};}
+it("R06 builds reviewed literature+Results package, explicit blockers, safe markup and exact downloadable file hashes",async()=>{
+ const f=await publicationFixture(),before=structuredClone(f.store.docs.get("projects/p1"));
+ expect(f.profile.profile).toMatchObject({verifiedSource:false,authorConfirmed:true,sourceStatus:"Researcher-reported source; not independently verified"});
+ expect(f.profile.profile.requirements.every(r=>r.state==="Unverified"||r.state==="Unavailable")).toBe(true);
+ expect(await inspectPublicationOutlet(f.ctx,{profileId:f.profile.profile.id})).toMatchObject({profile:f.profile.profile});
+ const heads=await listPublicationSections(f.ctx,{});expect(heads.sections).toMatchObject([{sectionId:"intro",head:{kind:"Literature"}},{sectionId:"results",head:{kind:"Results"}},{sectionId:"discussion",head:null}]);
+ const pkg=await f.createPackage(),m=pkg.package.manifest;expect(m.publicationReady).toBe(false);expect(m.selectedSections).toHaveLength(2);expect(m.selectedSections[0].citations).toMatchObject([{doi:"10.1234/example",label:"S1"}]);
+ expect(m.selectedSections[1].evidenceLinks).toMatchObject([{label:"A1",dataKind:"Synthetic",rawReplicateCount:100,rawReplicateDigest:expect.any(String)}]);
+ expect(m.blockers.map(b=>b.key)).toEqual(expect.arrayContaining(["missing-section-discussion","outlet-unverified","reported-word-limit","synthetic-results","final-publication"]));expect(m.blockers.some(b=>b.detail.includes("Methods"))).toBe(true);
+ const sortedJson=(value:any):any=>Array.isArray(value)?value.map(sortedJson):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,sortedJson(value[k])])):value;
+ const markdown=pkg.package.markdown,manifest=JSON.stringify(sortedJson(m),null,2);expect(markdown).toContain("REVIEW PACKAGE ONLY");expect(markdown).toContain("DOI: 10.1234/example");expect(markdown).toContain("Synthetic input fixture only");expect(markdown).toContain("not additional collected observations");
+ expect(manifest).not.toContain("exactPassage");expect(manifest).not.toContain("fileBase64");expect(manifest).not.toContain("replicateDifferences");expect(manifest).not.toContain("score,group");expect(manifest).not.toContain(f.content.split("\n\n")[0]);expect(markdown).not.toContain("score,group");
+ expect(pkg.package.manifestSha256).toBe(createHash("sha256").update(manifest).digest("hex"));expect(pkg.package.manuscriptSha256).toBe(createHash("sha256").update(markdown).digest("hex"));expect(m.manuscriptSha256).toBe(pkg.package.manuscriptSha256);
+ expect(await f.createPackage()).toMatchObject({replayed:true});
+ const reordered=(v:any):any=>Array.isArray(v)?v.map(reordered):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).reverse().map(k=>[k,reordered(v[k])])):v;
+ const pkgPath=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/publicationPackages/${pkg.package.id}`;f.store.docs.set(pkgPath,reordered(f.store.docs.get(pkgPath)));
+ expect(await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).toMatchObject({current:true});
+ await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/reviewed/);
+ await expect(reviewPublicationPackage(f.ctx,{...packageDecision(pkg),confirmedNotReady:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ const review=await reviewPublicationPackage(f.ctx,packageDecision(pkg));expect(review.review).toMatchObject({publicationReady:false,decision:"Reviewed"});expect(await reviewPublicationPackage(f.ctx,packageDecision(pkg))).toMatchObject({replayed:true});
+ const exported=await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(exported.publicationReady).toBe(false);expect(exported.files.map(x=>x.filename)).toEqual(["manuscript-REVIEW-ONLY.md","manifest-REVIEW-ONLY.json"]);for(const file of exported.files)expect(createHash("sha256").update(file.content).digest("hex")).toBe(file.sha256);expect(JSON.parse(exported.files[1].content)).toEqual(m);expect(f.store.docs.get("projects/p1")).toEqual(before);
+});
+it("R06 refuses fake profile verification fields, placeholder source URL, wrong role/project, and unknown/null requirements remain held",async()=>{
+ const f=await publicationFixture(false);
+ await expect(savePublicationOutlet(f.ctx,{...outletInput,verifiedSource:true})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(savePublicationOutlet(f.ctx,{...outletInput,sourceUrl:"https://example.org/fake"})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(savePublicationOutlet(f.ctx,{...outletInput,sourceUrl:"https://user:pass@nature.com/"})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(createPublicationPackage({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},f.packageRequest)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await expect(createPublicationPackage({...f.ctx,projectId:"other"},f.packageRequest)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await expect(createPublicationPackage(f.ctx,{...f.packageRequest,selections:[{...f.packageRequest.selections[0],draftDigest:"0".repeat(64)}]})).rejects.toThrow(/latest reviewed/);
+ await expect(createPublicationPackage(f.ctx,{...f.packageRequest,manuscript:"Fabricated"})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ const noOutlet=await createPublicationPackage(f.ctx,{...f.packageRequest,profileId:null});expect(noOutlet.package.manifest.blockers.some(b=>b.key==="outlet-missing")).toBe(true);
+});
+it("R06 replaced latest head and unreviewed new head cannot export or package older drafts; historical only",async()=>{
+ const f=await publicationFixture(false),pkg=await f.createPackage();await reviewPublicationPackage(f.ctx,packageDecision(pkg));
+ const newer=await createGovernedDraft(f.ctx,{...f.request,draftKey:"new-latest-revision",parentDraftId:f.d.draft.id});expect(newer.draft.id).not.toBe(f.d.draft.id);
+ expect(await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).toMatchObject({current:false,package:{id:pkg.package.id}});expect((await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).package).not.toHaveProperty("markdown");
+ await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/latest reviewed/);
+ await expect(createPublicationPackage(f.ctx,{...f.packageRequest,packageKey:"older-package"})).rejects.toThrow(/latest reviewed/);
+ await expect(createPublicationPackage(f.ctx,{...f.packageRequest,packageKey:"unreviewed-package",selections:[{sectionId:"intro",kind:"Literature",draftId:newer.draft.id,draftDigest:newer.draftDigest}]})).rejects.toThrow(/latest reviewed/);
+});
+it("R06 stale revoked source, contradiction and revoked analysis prevent package current review/export",async()=>{
+ const f=await publicationFixture(false),p=await f.createPackage();await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent"});
+ expect((await inspectPublicationPackage(f.ctx,{packageId:p.package.id})).current).toBe(false);await expect(reviewPublicationPackage(f.ctx,packageDecision(p))).rejects.toThrow(/revoked/);expect(await reviewPublicationPackage(f.ctx,packageDecision(p,"Hold"))).toMatchObject({review:{decision:"Hold",publicationReady:false}});
+ const g=await publicationFixture(false),q=await g.createPackage();await reviewPublicationPackage(g.ctx,packageDecision(q));await proposeGovernedClaim(g.ctx,{...g.claimBody,proposalKey:"contradict-publication",expectedVersion:6,expectedRevision:5,evidenceLinks:[{...g.claimBody.evidenceLinks[0],relationship:"Contradicts"}]});await expect(exportPublicationPackage(g.ctx,{packageId:q.package.id,packageDigest:q.packageDigest})).rejects.toThrow(/contradiction/);
+ const h=await publicationFixture(),r=await h.createPackage();await reviewPublicationPackage(h.ctx,packageDecision(r));(h.store.docs.get("projects/p1")!.analysisPlans as any[])[0].outcomeVariable="changed";await expect(exportPublicationPackage(h.ctx,{packageId:r.package.id,packageDigest:r.packageDigest})).rejects.toThrow(/changed/);
+ const i=await publicationFixture(),s=await i.createPackage();await reviewPublicationPackage(i.ctx,packageDecision(s));await revokeAnalysis(i.ctx,{id:i.analysisId!,rationale:"Withdraw synthetic input approval"});await expect(exportPublicationPackage(i.ctx,{packageId:s.package.id,packageDigest:s.packageDigest})).rejects.toThrow(/nonrevoked/);
+});
+
+it("R06 legacy draft without authoritative latest head is never assumed current for packaging",async()=>{
+ const f=await publicationFixture(false),headPath=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/manuscriptDraftHeads/${digest("intro")}`;
+ f.store.docs.delete(headPath);expect((await listPublicationSections(f.ctx,{})).sections.find(s=>s.sectionId==="intro")?.head).toBeNull();
+ await expect(f.createPackage()).rejects.toThrow(/latest reviewed/);
+});

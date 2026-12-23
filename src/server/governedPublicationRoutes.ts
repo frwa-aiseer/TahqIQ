@@ -1,0 +1,204 @@
+import {createHash} from "node:crypto";
+import type {ProjectState,ManuscriptSection,VersionedRequirementRecord,OutletRequirementField} from "../types";
+import {OUTLET_REQUIREMENT_FIELDS,OUTLET_REQUIREMENT_LABELS,validateOutletRequirement} from "../lib/outletRequirements";
+import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
+import {assertTrustedBootstrap,validateTrustedTransitionIntegrity} from "./trustedTransitions";
+import {publicationRoot,readPublicationDraftHead} from "./publicationDraftHeads";
+import {resolvePublicationLiteratureDraft} from "./literatureRetrievalRoutes";
+import {resolvePublicationResultDraft} from "./governedAnalysisRoutes";
+type Context={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
+const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"UNAUTHORIZED_SCOPE"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"OPERATION_IDENTITY_CONFLICT"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
+const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+const exact=(v:unknown,keys:string[]):v is Record<string,unknown>=>obj(v)&&Object.keys(v).sort().join("|")===[...keys].sort().join("|");
+const bounded=(v:unknown,n=200)=>typeof v==="string"&&v.trim().length>0&&v.length<=n;
+const rationale=(v:unknown)=>bounded(v,2000)&&String(v).trim().length>=8;
+// Firestore maps may reorder keys on readback. Hash a deterministic sorted JSON encoding,
+ // not insertion order of a deserialized map.
+const sortJson=(v:unknown):unknown=>Array.isArray(v)?v.map(sortJson):obj(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sortJson(v[k])])):v;
+const manifestJson=(v:unknown)=>JSON.stringify(sortJson(v),null,2);
+const sha=(v:string)=>createHash("sha256").update(v,"utf8").digest("hex");
+const shaPattern=/^[a-f0-9]{64}$/;
+const outletPattern=/^outletreview-[a-f0-9]{48}$/;
+const packagePattern=/^reviewpackage-[a-f0-9]{48}$/;
+const requireStore=(ctx:Context)=>ctx.store??fail("Durable publication store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
+const root=(ctx:Context)=>publicationRoot(ctx.projectId);
+const outletPath=(ctx:Context,id:string)=>root(ctx)+"/publicationOutletProfiles/"+id;
+const packagePath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackages/"+id;
+const packageReviewPath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackageReviews/"+id;
+const normalize=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
+const version="review-package-markdown-manifest-v1";
+async function project(ctx:Context,tx:WorkflowTransaction){
+ const raw=await tx.get("projects/"+ctx.projectId);
+ if(!obj(raw)||raw.id!==ctx.projectId||ctx.actor.role!=="Owner"||raw.ownerUid!==ctx.actor.uid||!obj(raw.members)||raw.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email)return fail("Current authenticated project owner required.","UNAUTHORIZED_SCOPE");
+ const p=raw as unknown as ProjectState;
+ if(p.isDemoProject||p.submissionState==="Submission Ready"||!validateTrustedTransitionIntegrity(p).valid)return fail("Current non-demo draft project with valid integrity required.");
+ try{assertTrustedBootstrap(p);}catch{return fail("Legacy privileged state lacks trusted transition history.");}
+ if(!Array.isArray(p.sections)||p.sections.length>24||new Set(p.sections.map(s=>s.id)).size!==p.sections.length||p.sections.some(s=>!bounded(s.id)||!bounded(s.title)||!Number.isFinite(s.order)))return fail("Bounded, uniquely identified saved manuscript sections required.");
+ return p;
+}
+function requireRevision(p:ProjectState,b:Record<string,unknown>){
+ if(!Number.isSafeInteger(b.expectedVersion)||Number(b.expectedVersion)<1||!Number.isSafeInteger(b.expectedRevision)||Number(b.expectedRevision)<0||Number(b.expectedVersion)!==(p.version||1)||Number(b.expectedRevision)!==(p.trustedTransitionIntegrity?.revision||0))return fail("Project version/revision changed. Reload before proceeding.","OPERATION_IDENTITY_CONFLICT");
+}
+function validSourceUrl(v:unknown){
+ if(typeof v!=="string"||v.length>1000)return false;
+ try{const url=new URL(v),host=url.hostname.toLowerCase();return url.protocol==="https:"&&!url.username&&!url.password&&!url.search&&host.includes(".")&&!/^\d+(?:\.\d+)*$/.test(host)&&!host.includes(":")&&!["localhost","example.com","example.org","example.net"].some(h=>host===h||host.endsWith("."+h))&&!/\.(local|invalid|test|internal)$/.test(host);}catch{return false;}
+}
+function validDate(v:unknown,now:string){
+ if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
+ const parsed=Date.parse(v+"T00:00:00Z");return Number.isFinite(parsed)&&new Date(parsed).toISOString().slice(0,10)===v&&v<=now.slice(0,10)&&v>="1900-01-01";
+}
+const coreFields:OutletRequirementField[]=["articleType","manuscriptWordLimit","abstractWordLimit","referenceStyle","aiPolicy","ethics","dataSharing","apc"];
+type Profile={id:string;projectId:string;actorUid:string;actorEmail:string;title:string;type:"Journal"|"Conference";publisher:string;sourceUrl:string;sourceDate:string;requiredSections:string[]|null;requirements:VersionedRequirementRecord[];rationale:string;createdAt:string;sourceStatus:"Researcher-reported source; not independently verified";verifiedSource:false;authorConfirmed:true;version:1};
+function profileIdentity(p:Omit<Profile,"id"|"createdAt"|"requirements"|"version">&{values:Record<string,unknown>}){
+ return "outletreview-"+digest(p).slice(0,48);
+}
+export async function savePublicationOutlet(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ const timestamp=now();
+ if(!exact(body,["title","type","publisher","sourceUrl","sourceDate","requiredSections","requirements","confirmedReviewedSource","rationale"])||!bounded(body.title)||!["Journal","Conference"].includes(String(body.type))||!bounded(body.publisher)||!validSourceUrl(body.sourceUrl)||!validDate(body.sourceDate,timestamp)||!(body.requiredSections===null||Array.isArray(body.requiredSections)&&body.requiredSections.length>=1&&body.requiredSections.length<=20&&body.requiredSections.every(s=>bounded(s,100))&&new Set(body.requiredSections.map(s=>normalize(String(s)))).size===body.requiredSections.length)||!exact(body.requirements,coreFields)||body.confirmedReviewedSource!==true||!rationale(body.rationale))return fail("Author-reviewed outlet, public HTTPS source URL without query, source date, explicit requirements (null if unknown), and rationale required.","INVALID_OPERATION_REQUEST");
+ const values=body.requirements as Record<string,unknown>;
+ for(const field of coreFields){const v=values[field];if(v===null)continue;if(field==="manuscriptWordLimit"||field==="abstractWordLimit"){if(!Number.isSafeInteger(v)||Number(v)<1||Number(v)>100000)return fail("Invalid bounded word limit.","INVALID_OPERATION_REQUEST");}else if(!bounded(v,1000))return fail("Enter bounded requirement text or null if unknown.","INVALID_OPERATION_REQUEST");}
+ return requireStore(ctx).transaction(async tx=>{
+ await project(ctx,tx);
+ const scope={projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,title:String(body.title).trim(),type:body.type as Profile["type"],publisher:String(body.publisher).trim(),sourceUrl:String(body.sourceUrl),sourceDate:String(body.sourceDate),requiredSections:body.requiredSections===null?null:(body.requiredSections as string[]).map(s=>s.trim()),rationale:String(body.rationale).trim(),sourceStatus:"Researcher-reported source; not independently verified" as const,verifiedSource:false as const,authorConfirmed:true as const};
+ const id=profileIdentity({...scope,values}),path=outletPath(ctx,id),prior=await tx.get(path);
+ if(prior!==null){const existing=readProfile(ctx,prior,id);return {status:"saved",profile:existing,profileDigest:digest(existing),replayed:true};}
+ const requirements:VersionedRequirementRecord[]=coreFields.map(field=>({id:id+"-"+field,field,value:values[field] as VersionedRequirementRecord["value"],state:values[field]===null?"Unavailable":"Unverified",sourceProvider:"Researcher-reported official guideline (not retrieved by server)",sourceUrl:scope.sourceUrl,retrievedAt:scope.sourceDate,confidence:"Low",humanConfirmed:true,confirmedByUid:ctx.actor.uid,confirmedByEmail:ctx.actor.email!,confirmedAt:timestamp,version:1,history:[]}));
+ if(requirements.some(r=>!validateOutletRequirement(r).valid))return fail("Outlet requirement record failed validation.");
+ const profile:Profile={...scope,id,createdAt:timestamp,version:1,requirements};tx.create(path,{profile,profileDigest:digest(profile),immutable:true});
+ return {status:"saved",profile,profileDigest:digest(profile),replayed:false};
+ });
+}
+function readProfile(ctx:Context,raw:unknown,id:string){
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.profile)||raw.profileDigest!==digest(raw.profile))return fail("Immutable outlet profile missing or corrupted.");
+ const p=raw.profile as unknown as Profile;
+ if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.verifiedSource!==false||p.authorConfirmed!==true||p.sourceStatus!=="Researcher-reported source; not independently verified"||p.version!==1||!validSourceUrl(p.sourceUrl)||!Array.isArray(p.requirements)||p.requirements.length!==coreFields.length||p.requirements.some(r=>!coreFields.includes(r.field)||!validateOutletRequirement(r).valid||r.state==="Verified"||r.sourceUrl!==p.sourceUrl||r.retrievedAt!==p.sourceDate||r.confirmedByUid!==ctx.actor.uid||r.confirmedByEmail!==ctx.actor.email))return fail("Outlet profile provenance invalid.");
+ const {id:_,createdAt:__,requirements,version:___,...scope}=p,values=Object.fromEntries(requirements.map(r=>[r.field,r.value]));
+ if(profileIdentity({...scope,values})!==id)return fail("Outlet profile identity mismatch.");
+ return p;
+}
+export async function inspectPublicationOutlet(ctx:Context,body:unknown){
+ if(!exact(body,["profileId"])||typeof body.profileId!=="string"||!outletPattern.test(body.profileId))return fail("Exact outlet profile ID required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{await project(ctx,tx);const profile=readProfile(ctx,await tx.get(outletPath(ctx,body.profileId as string)),body.profileId as string);return {status:"ok",profile,profileDigest:digest(profile)};});
+}
+export async function listPublicationSections(ctx:Context,body:unknown){
+ if(!exact(body,[]))return fail("No client section data accepted.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx);
+ const sections=[];for(const s of [...p.sections].sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id))){
+  const head=await readPublicationDraftHead(ctx,tx,s.id);
+  sections.push({sectionId:s.id,title:s.title,order:s.order,head,availability:head?"Latest draft recorded; review and current evidence checked on assembly":"No provable latest draft. Create a new reviewed draft or revision."});
+ }
+ return {status:"ok",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,sections};
+ });
+}
+type Selection={sectionId:string;kind:"Literature"|"Results";draftId:string;draftDigest:string};
+type Blocker={key:string;status:"Hold"|"Needs review";detail:string;action:string};
+type SafeSection={sectionId:string;title:string;order:number;kind:Selection["kind"];draftId:string;draftDigest:string;reviewDigest:string;textSha256:string;wordCount:number;citations:unknown[];evidenceLinks:unknown[];limitations:string[]};
+function md(s:string){
+ // Escaping preserves rendered wording but prevents raw HTML, Markdown links or embedded instructions.
+ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/[\\`*_\[\]{}#|!]/g,"\\$&").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,"�");
+}
+const wordCount=(s:string)=>s.trim()?s.trim().split(/\s+/).length:0;
+const safeEvidence=(e:any)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentId:e.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:e.chunkId,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest,...(e.page?{page:e.page}:{}),...(e.section?{section:e.section}:{})});
+async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,selections:Selection[],profileId:string|null,timestamp:string){
+ const profile=profileId?readProfile(ctx,await tx.get(outletPath(ctx,profileId)),profileId):null;
+ const ordered=[...selections].sort((a,b)=>(p.sections.find(s=>s.id===a.sectionId)?.order||0)-(p.sections.find(s=>s.id===b.sectionId)?.order||0)||a.sectionId.localeCompare(b.sectionId));
+ const sections:SafeSection[]=[],markdownSections:string[]=[];
+ for(const selection of ordered){
+  const s=p.sections.find(x=>x.id===selection.sectionId);
+  if(!s)return fail("Selected section no longer exists.");
+  if(selection.kind==="Literature"){
+   const {draft:d,draftDigest,reviewDigest}=await resolvePublicationLiteratureDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp);
+   if(d.sectionId!==s.id)return fail("Selected literature draft belongs to a different section.");
+   const citations=d.citations.map(c=>({...c})),evidenceLinks=d.spans.map(span=>({sentenceId:span.sentenceId,start:span.start,end:span.end,claimId:span.claimId,claimDigest:span.claimDigest,claimProposalId:span.claimProposalId,citationLabels:span.citationLabels,directEvidence:span.directEvidence.map(safeEvidence),contextEvidence:span.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}));
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations});
+   markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped literature citations\n\n`+d.citations.map(c=>`- ${md("["+c.label+"]")} ${md(c.authors.join(", "))} (${c.year??"year unavailable"}). ${md(c.title)}. ${md(c.venue)}. DOI: ${md(c.doi)}`).join("\n")+"\n\n");
+  }else{
+   const {draft:d,draftDigest,reviewDigest}=await resolvePublicationResultDraft(ctx,tx,selection.draftId,selection.draftDigest);
+   if(d.sectionId!==s.id)return fail("Selected Results draft belongs to a different section.");
+   const evidenceLinks=d.links.map(l=>({label:l.label,approvalId:l.approvalId,approvalDigest:l.approvalDigest,analysisId:l.analysisId,wordingDigest:l.wordingDigest,datasetHash:l.datasetHash,planHash:l.planHash,resultHash:l.resultHash,algorithmVersion:l.algorithmVersion,dataKind:l.dataKind,rawReplicateDigest:l.rawReplicateDigest,rawReplicateCount:l.rawReplicateCount,start:l.start,end:l.end,sentenceSpans:l.sentenceSpans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,analysisId:s.analysisId,resultHash:s.resultHash}))}));
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations});
+   markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped analysis evidence (not literature citations)\n\n`+d.links.map(l=>`- ${md("["+l.label+"]")} ${md(l.wording.method)} · ${md(l.dataKind)} · exact result SHA-256: ${l.resultHash} · algorithm: ${md(l.algorithmVersion)}`).join("\n")+"\n\n");
+  }
+ }
+ const selectedIds=new Set(sections.map(s=>s.sectionId)),coverage=[...p.sections].sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id)).map(s=>({sectionId:s.id,title:s.title,order:s.order,status:selectedIds.has(s.id)?"Current reviewed draft selected":"Missing selected current reviewed draft"}));
+ const blockers:Blocker[]=[{key:"final-publication",status:"Hold",detail:"Final manuscript, author/ethics, outlet compliance and publication approval have not been independently established.",action:"Review all requirements and obtain explicit final human approval outside this draft-only package."}];
+ for(const c of coverage.filter(c=>!selectedIds.has(c.sectionId)))blockers.push({key:"missing-section-"+c.sectionId,status:"Hold",detail:c.title+" has no selected current reviewed draft.",action:"Prepare, review and select the latest evidence-grounded draft."});
+ const totalWords=sections.reduce((sum,s)=>sum+s.wordCount,0),abstract=sections.find(s=>normalize(s.title)==="abstract")?.wordCount??null;
+ if(!profile)blockers.push({key:"outlet-missing",status:"Hold",detail:"No manually reviewed outlet profile selected.",action:"Record actual official guideline source URL/date and author-reviewed requirements."});
+ else{
+  blockers.push({key:"outlet-unverified",status:"Hold",detail:"Outlet and requirements are researcher reported; no live official retrieval or independent verification performed.",action:"Verify every requirement against the official current guidelines before submission."});
+  if(profile.requiredSections===null)blockers.push({key:"required-sections-unknown",status:"Hold",detail:"Outlet-specific required sections unknown.",action:"Check official guidelines; do not infer sections."});
+  else for(const name of profile.requiredSections.filter(name=>!sections.some(s=>normalize(s.title)===normalize(name))))blockers.push({key:"outlet-section-"+digest(name).slice(0,12),status:"Hold",detail:"Reported required section not included: "+name,action:"Prepare/review the required section or resolve official applicability."});
+  const records=new Map(profile.requirements.map(r=>[r.field,r]));for(const field of OUTLET_REQUIREMENT_FIELDS.filter(f=>profile.type==="Conference"||!f.startsWith("conference"))){
+   const r=records.get(field);if(!r||r.value===null)blockers.push({key:"requirement-"+field,status:"Needs review",detail:OUTLET_REQUIREMENT_LABELS[field]+" not captured or unknown.",action:"Check official source; record exact requirement or confirmed not applicable."});
+  }
+  const limit=records.get("manuscriptWordLimit")?.value,abstractLimit=records.get("abstractWordLimit")?.value;
+  if(typeof limit==="number"&&totalWords>limit)blockers.push({key:"reported-word-limit",status:"Hold",detail:`Selected draft count ${totalWords} exceeds researcher-reported limit ${limit}.`,action:"Verify counting method and official limit; revise reviewed sections."});
+  if(typeof abstractLimit==="number"&&abstract!==null&&abstract>abstractLimit)blockers.push({key:"reported-abstract-limit",status:"Hold",detail:`Selected abstract count ${abstract} exceeds researcher-reported limit ${abstractLimit}.`,action:"Verify abstract requirements and revise."});
+ }
+ if(p.ethicsInfo?.approvalRequired)blockers.push({key:"ethics-review",status:"Needs review",detail:"Project records ethics approval requirement; independent applicability and documentation have not been established.",action:"Review protocol identifiers, consent and actual official ethics requirements."});
+ blockers.push({key:"citation-format",status:"Needs review",detail:"Section-local citation labels are traceable, not outlet-specific final citation formatting.",action:"Verify exact outlet style and reference requirements before final submission."});
+ if(sections.some(s=>s.kind==="Results"&&s.evidenceLinks.some((l:any)=>l.dataKind==="Synthetic")))blockers.push({key:"synthetic-results",status:"Hold",detail:"Package includes synthetic input result blocks; no empirical measurements are claimed.",action:"Use actual lawfully reviewed research data for empirical publication, or explicitly label a simulation study."});
+ const title=p.title||"Untitled research project";
+ const markdown=`# ${md(title)}\n\n> REVIEW PACKAGE ONLY — incomplete, needs human review. NOT publication-ready or authorized for submission.\n\nCitation labels [S#] and analysis labels [A#] are scoped to each section. Markdown syntax is escaped; original reviewed text hashes are in the manifest.\n\n`+markdownSections.join("\n")+"## Readiness blockers\n\n"+blockers.map(b=>`- ${md(b.status+": "+b.detail)} — ${md(b.action)}`).join("\n")+"\n";
+ const outlet=profile?{id:profile.id,title:profile.title,publisher:profile.publisher,type:profile.type,sourceUrl:profile.sourceUrl,sourceDate:profile.sourceDate,sourceStatus:profile.sourceStatus,verifiedSource:false,authorConfirmed:true,requiredSections:profile.requiredSections,requirements:profile.requirements.map(r=>({field:r.field,value:r.value,state:r.state,sourceUrl:r.sourceUrl,retrievedAt:r.retrievedAt})),profileDigest:digest(profile)}:null;
+ const manifest={schemaVersion:1,algorithmVersion:version,projectId:ctx.projectId,title,publicationReady:false,status:"Incomplete review package — not for submission",outlet,coverage,selectedSections:sections,totalSelectedWordCount:totalWords,wordCountMethod:"Whitespace-separated word-like tokens; preliminary, not jurisdiction/outlet compliance",blockers,manuscriptSha256:sha(markdown),privacy:"No raw CSV, bootstrap replicate arrays, original document bytes, exact source passages or private researcher review rationales included. Only reviewed draft wording and linked hashes/metadata.",limitations:["Section-local reference labels, not exact outlet citation formatting; no journal rank, acceptance claim, provider verification or submission.","All selected drafts revalidated at assembly and export; missing sections remain explicit."]};
+ if(Buffer.byteLength(JSON.stringify(manifest),"utf8")+Buffer.byteLength(markdown,"utf8")>750000)return fail("Review package exceeds bounded storage. Select fewer reviewed sections.");
+ return {manifest,markdown,manifestSha256:sha(manifestJson(manifest)),manuscriptSha256:manifest.manuscriptSha256};
+}
+type Package={id:string;projectId:string;actorUid:string;actorEmail:string;selections:Selection[];profileId:string|null;projectVersion:number;projectRevision:number;createdAt:string;requestDigest:string;algorithmVersion:string;state:"Draft review package";manifest:Awaited<ReturnType<typeof buildPackage>>["manifest"];markdown:string;manifestSha256:string;manuscriptSha256:string};
+function readPackage(ctx:Context,raw:unknown,id:string){
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.package)||raw.packageDigest!==digest(raw.package))return fail("Immutable review package missing or corrupted.");
+ const p=raw.package as unknown as Package;
+ if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.algorithmVersion!==version||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
+ return p;
+}
+async function validatePackageCurrent(ctx:Context,tx:WorkflowTransaction,p:ProjectState,pkg:Package,timestamp:string){
+ const current=await buildPackage(ctx,tx,p,pkg.selections,pkg.profileId,timestamp);
+ if(digest(current)!==digest({manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256}))return fail("Review package inputs, section coverage or requirements changed; create a new package.");
+ return current;
+}
+async function readPackageReview(ctx:Context,tx:WorkflowTransaction,pkg:Package){
+ const r=await tx.get(packageReviewPath(ctx,pkg.id));if(r===null)return null;
+ if(!obj(r)||r.packageId!==pkg.id||r.projectId!==ctx.projectId||r.actorUid!==ctx.actor.uid||r.actorEmail!==ctx.actor.email||r.packageDigest!==digest(pkg)||r.manuscriptSha256!==pkg.manuscriptSha256||r.manifestSha256!==pkg.manifestSha256||r.publicationReady!==false||r.immutable!==true||!["Reviewed","Hold","Reject"].includes(String(r.decision)))return fail("Immutable package review provenance invalid.");
+ return r;
+}
+export async function createPublicationPackage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["packageKey","selections","profileId","confirmedDraftOnly","expectedVersion","expectedRevision"])||typeof body.packageKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.packageKey)||!Array.isArray(body.selections)||body.selections.length<1||body.selections.length>12||body.selections.some(s=>!exact(s,["sectionId","kind","draftId","draftDigest"])||!bounded(s.sectionId)||!["Literature","Results"].includes(String(s.kind))||typeof s.draftId!=="string"||! /^(draft|resultdraft)-[a-f0-9]{48}$/.test(s.draftId)||typeof s.draftDigest!=="string"||!shaPattern.test(s.draftDigest))||new Set(body.selections.map(s=>(s as Selection).sectionId)).size!==body.selections.length||!(body.profileId===null||typeof body.profileId==="string"&&outletPattern.test(body.profileId))||body.confirmedDraftOnly!==true)return fail("Select 1–12 distinct latest draft receipts and explicit draft-only confirmation.","INVALID_OPERATION_REQUEST");
+ const id="reviewpackage-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.packageKey}).slice(0,48),timestamp=now(),requestDigest=digest({selections:body.selections,profileId:body.profileId});
+ return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),path=packagePath(ctx,id),old=await tx.get(path);
+ if(old!==null){const pkg=readPackage(ctx,old,id);if(pkg.requestDigest!==requestDigest)return fail("Package key conflicts with saved input selection.","OPERATION_IDENTITY_CONFLICT");await validatePackageCurrent(ctx,tx,p,pkg,timestamp);return {status:"packaged",package:pkg,packageDigest:digest(pkg),replayed:true};}
+ requireRevision(p,body);const content=await buildPackage(ctx,tx,p,body.selections as Selection[],body.profileId as string|null,timestamp);
+ const pkg:Package={...content,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,selections:body.selections as Selection[],profileId:body.profileId as string|null,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,createdAt:timestamp,requestDigest,algorithmVersion:version,state:"Draft review package"};
+ tx.create(path,{package:pkg,packageDigest:digest(pkg),immutable:true});return {status:"packaged",package:pkg,packageDigest:digest(pkg),replayed:false};
+ });
+}
+export async function inspectPublicationPackage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["packageId"])||typeof body.packageId!=="string"||!packagePattern.test(body.packageId))return fail("Exact review package ID required.","INVALID_OPERATION_REQUEST");
+ const id=body.packageId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
+ try{await validatePackageCurrent(ctx,tx,p,pkg,now());return {status:"ok",current:true,package:pkg,packageDigest:digest(pkg),review};}catch{return {status:"ok",current:false,package:{id:pkg.id,state:pkg.state,selections:pkg.selections,profileId:pkg.profileId},packageDigest:digest(pkg),review,reason:"Selected drafts or exact evidence/coverage no longer current. Content and export blocked."};}
+ });
+}
+export async function reviewPublicationPackage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["packageId","packageDigest","confirmedExactPackage","confirmedNotReady","decision","rationale","expectedVersion","expectedRevision"])||typeof body.packageId!=="string"||!packagePattern.test(body.packageId)||typeof body.packageDigest!=="string"||!shaPattern.test(body.packageDigest)||body.confirmedExactPackage!==true||body.confirmedNotReady!==true||!["Reviewed","Hold","Reject"].includes(String(body.decision))||!rationale(body.rationale))return fail("Separate exact package review and explicit not-ready confirmation required.","INVALID_OPERATION_REQUEST");
+ const id=body.packageId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),prior=await readPackageReview(ctx,tx,pkg);
+ if(body.packageDigest!==digest(pkg))return fail("Exact package digest mismatch.");
+ if(body.decision==="Reviewed")await validatePackageCurrent(ctx,tx,p,pkg,now());
+ const reason=String(body.rationale).trim();if(prior){if(prior.decision!==body.decision||prior.rationale!==reason)return fail("Immutable package review already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"reviewed",review:prior,replayed:true};}
+ requireRevision(p,body);const review={packageId:id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,packageDigest:digest(pkg),manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256,decision:body.decision,rationale:reason,reviewedAt:now(),immutable:true,publicationReady:false};
+ tx.create(packageReviewPath(ctx,id),review);return {status:"reviewed",review,replayed:false};
+ });
+}
+export async function exportPublicationPackage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["packageId","packageDigest"])||typeof body.packageId!=="string"||!packagePattern.test(body.packageId)||typeof body.packageDigest!=="string"||!shaPattern.test(body.packageDigest))return fail("Exact reviewed package ID and digest required.","INVALID_OPERATION_REQUEST");
+ const id=body.packageId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
+ if(body.packageDigest!==digest(pkg)||review?.decision!=="Reviewed")return fail("Separately reviewed exact draft package required.");
+ await validatePackageCurrent(ctx,tx,p,pkg,now());
+ return {status:"review-package-export",publicationReady:false,files:[{filename:"manuscript-REVIEW-ONLY.md",mime:"text/markdown;charset=utf-8",content:pkg.markdown,sha256:pkg.manuscriptSha256},{filename:"manifest-REVIEW-ONLY.json",mime:"application/json;charset=utf-8",content:manifestJson(pkg.manifest),sha256:pkg.manifestSha256}],reviewDigest:digest(review)};
+ });
+}

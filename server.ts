@@ -1,3 +1,4 @@
+import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "./src/server/governedPublicationRoutes";
 import {proposeAnalysis,approveAnalysis,executeAnalysis,inspectAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,inspectResultDraft,reviewResultDraft,exportResultDraft,critiqueResultDraft,inspectResultWordingApproval} from "./src/server/governedAnalysisRoutes";
 import express from "express";
 import path from "path";
@@ -657,6 +658,14 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
         const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);
         res.json(result);
       }catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed local analysis failed safely."});}
+    });
+  }
+
+  for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage})){
+    app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
+      const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+      try{const firestore=(auth.projectRef as any).firestore;const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);res.json(result);}
+      catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed publication review failed safely."});}
     });
   }
 

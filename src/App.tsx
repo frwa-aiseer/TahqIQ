@@ -1,3 +1,4 @@
+import {GovernedPublicationView} from "./components/views/GovernedPublicationView";
 import {GovernedResultsDraftView} from "./components/views/GovernedResultsDraftView";
 import {GovernedWritingView} from "./components/views/GovernedWritingView";
 import {GovernedAnalysisView} from "./components/views/GovernedAnalysisView";
@@ -489,7 +490,7 @@ function MainAppContent() {
                 onUpdateProject={(updatedPartial) =>
                   setProject((prev) => ({ ...prev, ...updatedPartial }))
                 }
-              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><p className="rounded-xl bg-amber-50 p-3 text-sm">Final manuscript packages and external peer review remain unavailable until publication gates are complete. Export only current researcher-reviewed literature or Results drafts.</p><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/></div>}</div>
+              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><p className="rounded-xl bg-amber-50 p-3 text-sm">Publication review packages can be prepared from current reviewed drafts. Final submission and external peer review remain gated.</p><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/><GovernedPublicationView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0}/></div>}</div>
             )}
           </div>
         </main>

@@ -1,3 +1,4 @@
+import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, type RegistryCheck } from "./governedSourceRegistry";
 import { hasPdfMagic, localPdfParser, MAX_PDF_BYTES } from "./localPdfParser";
@@ -707,9 +708,11 @@ export async function createGovernedDraft(ctx:Context,body:unknown,now=()=>new D
   requireVersion(project,body);
   const parentId=body.parentDraftId as string|null;
   if(parentId){const parent=readDraft(ctx,await tx.get(draftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id)return error("Revision must reference an existing draft for the same section.");const review=await getDraftReview(ctx,tx,parent);if(!review)return error("Review or hold/reject the previous draft before producing a revision.");}
+  const previousHead=await readPublicationDraftHead(ctx,tx,body.sectionId as string);
   const assembled=await assembleDraft(ctx,tx,project,body.sectionId as string,body.claimIds as string[],timestamp);
   const d:DraftDocument={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,algorithmVersion:draftVersion,createdAt:timestamp,projectVersion:project.version||1,sealRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,requestDigest,state:"Draft only"};
   tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});
+  setPublicationDraftHead(ctx,tx,d.sectionId,"Literature",d.id,digest(d),d.createdAt,previousHead);
   return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
  });
 }
@@ -754,4 +757,13 @@ export async function critiqueGovernedDraft(ctx:Context,body:unknown,now=()=>new
   const checks=structuralDraftChecks("Literature",{sectionId:d.sectionId,text:current?d.text:"",limitations:d.limitations,current,provenanceCount:current?d.spans.length:0,unselectedClaims:unselected},p.sections||[]);
   return persistStructuralCritique(tx,root(ctx.projectId)+"/manuscriptCritiques",{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,draftId:d.id,draftDigest:digest(d),kind:"Literature",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity!.revision,checks},now());
  });
+}
+
+/** Server-only, same-transaction publication boundary. No browser-provided text or source objects. */
+export async function resolvePublicationLiteratureDraft(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,timestamp:string){
+ if(!draftPattern.test(id)||!SHA256.test(expectedDigest))return error("Exact literature draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ const p=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,id)),id),review=await getDraftReview(ctx,tx,d),head=await readPublicationDraftHead(ctx,tx,d.sectionId);
+ if(digest(d)!==expectedDigest||review?.decision!=="Reviewed"||head?.kind!=="Literature"||head.draftId!==d.id||head.draftDigest!==expectedDigest)return error("Current latest reviewed literature draft required; create a new reviewed revision if no latest pointer exists.");
+ await verifyDraftCurrent(ctx,tx,p,d,timestamp);
+ return {draft:d,draftDigest:expectedDigest,reviewDigest:digest(review),head};
 }

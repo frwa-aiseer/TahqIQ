@@ -158,3 +158,14 @@ describe("R05b exact Results wording and draft",()=>{
  await expect(exportResultDraft(g.ctx,{draftId:e.draft.id,draftDigest:e.draftDigest})).rejects.toThrow(/changed/);
  });
 });
+
+import {createPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
+it("R06 permits owner-only local private Results review package without exporting raw dataset or replicate arrays",async()=>{
+ const f=await resultDraftFixture(true,"Researcher-deidentified"),d=await f.create();await reviewResultDraft(f.ctx,resultDecision(d));
+ const project=f.store.docs.get("projects/p1");project.sections=project.sections.map((s:any,index:number)=>({...s,order:index+1}));
+ const p=await createPublicationPackage(f.ctx,{packageKey:"private-fixture-package",selections:[{sectionId:"results",kind:"Results",draftId:d.draft.id,draftDigest:d.draftDigest}],profileId:null,confirmedDraftOnly:true,expectedVersion:1,expectedRevision:0});
+ expect(p.package.manifest.publicationReady).toBe(false);expect(p.package.markdown).toContain("Researcher-deidentified supplied observations");expect(p.package.markdown).not.toContain(f.body.csv);expect(JSON.stringify(p.package.manifest)).not.toContain("replicateDifferences");
+ await reviewPublicationPackage(f.ctx,{packageId:p.package.id,packageDigest:p.packageDigest,confirmedExactPackage:true,confirmedNotReady:true,decision:"Reviewed",rationale:"Reviewed private fixture package locally",expectedVersion:1,expectedRevision:0});
+ const exported=await exportPublicationPackage(f.ctx,{packageId:p.package.id,packageDigest:p.packageDigest});expect(exported.files).toHaveLength(2);expect(JSON.stringify(exported)).not.toContain(f.body.csv);expect(JSON.stringify(exported)).not.toContain("replicateDifferences");
+ await expect(exportPublicationPackage({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},{packageId:p.package.id,packageDigest:p.packageDigest})).rejects.toThrow(/owner/);
+});

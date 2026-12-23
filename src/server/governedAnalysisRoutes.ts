@@ -1,3 +1,4 @@
+import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import {createHash} from "node:crypto";
 import Papa from "papaparse";
@@ -276,9 +277,10 @@ export async function createResultDraft(ctx:Context,body:unknown){
  expectedProjectVersion(p,body);
  const parentId=body.parentDraftId as string|null;
  if(parentId){const parent=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id||!await getResultDraftReview(ctx,tx,parent))return fail("Review the exact same-section parent draft before revising.");}
+ const previousHead=await readPublicationDraftHead(ctx,tx,body.sectionId as string);
  const assembled=await assembleResultDraft(ctx,tx,p,body.sectionId as string,body.approvalIds as string[]);
  const d:ResultDraft={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,version:resultDraftVersion,createdAt:new Date().toISOString(),projectVersion:Number(p.version||1),projectRevision:obj(p.trustedTransitionIntegrity)?Number(p.trustedTransitionIntegrity.revision||0):0,requestDigest,state:"Results draft only"};
- tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
+ tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});setPublicationDraftHead(ctx,tx,d.sectionId,"Results",d.id,digest(d),d.createdAt,previousHead);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
  });
 }
 export async function inspectResultDraft(ctx:Context,body:unknown){
@@ -324,4 +326,13 @@ export async function critiqueResultDraft(ctx:Context,body:unknown){
 export async function inspectResultWordingApproval(ctx:Context,body:unknown){
  if(!exact(body,["approvalId"])||typeof body.approvalId!=="string"||!resultApprovalIdPattern.test(body.approvalId))return fail("Exact wording approval ID required.","INVALID_OPERATION_REQUEST");
  return requireStore(ctx).transaction(async tx=>{const a=await approvedResultBinding(ctx,tx,body.approvalId as string);return {status:"approved-for-draft",approval:a.approval};});
+}
+
+/** Server-only, same-transaction publication boundary for exact local Results drafts. */
+export async function resolvePublicationResultDraft(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string){
+ if(!resultDraftIdPattern.test(id)||!shaPattern.test(expectedDigest))return fail("Exact Results draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ const p=await project(ctx,tx),d=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,id)),id),review=await getResultDraftReview(ctx,tx,d),head=await readPublicationDraftHead(ctx,tx,d.sectionId);
+ if(digest(d)!==expectedDigest||review?.decision!=="Reviewed"||head?.kind!=="Results"||head.draftId!==id||head.draftDigest!==expectedDigest)return fail("Current latest reviewed Results draft required; create a new reviewed revision if no latest pointer exists.");
+ await currentResultDraft(ctx,tx,p,d);
+ return {draft:d,draftDigest:expectedDigest,reviewDigest:digest(review),head};
 }
