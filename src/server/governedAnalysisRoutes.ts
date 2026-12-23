@@ -1,3 +1,4 @@
+import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import {createHash} from "node:crypto";
 import Papa from "papaparse";
 import type {AnalysisPlan,ProjectState} from "../types";
@@ -85,14 +86,7 @@ export async function approveAnalysis(ctx:Context,body:unknown){
 }
 function validApproval(v:unknown,r:Receipt){return obj(v)&&v.id===r.id&&v.projectId===r.projectId&&v.actorUid===r.actorUid&&v.actorEmail===r.actorEmail&&v.datasetHash===r.datasetHash&&v.planHash===r.planHash&&(r.version===LEGACY_VERSION||v.algorithmVersion===r.version)&&v.confirmedExactInputs===true&&v.confirmedAssumptions===true&&bounded(v.approvedAt)&&bounded(v.rationale,2000);}
 const noNonfinite=(v:unknown):boolean=>typeof v==="number"?Number.isFinite(v):Array.isArray(v)?v.every(noNonfinite):obj(v)?Object.values(v).every(noNonfinite):true;
-export async function executeAnalysis(ctx:Context,body:unknown){
- if(!exact(body,["id"]))return fail("Only receipt ID accepted.","INVALID_OPERATION_REQUEST");
- const id=idFrom(body.id);
- return requireStore(ctx).transaction(async tx=>{
- const {receipt:r}=await load(ctx,tx,id),base=receiptPath(ctx,id);
- const approval=await tx.get(base+"/decisions/approval"),revocation=await tx.get(base+"/decisions/revocation"),old=await tx.get(base+"/decisions/result");
- if(!validApproval(approval,r)||revocation)return fail("Current explicit approval required.");
- if(old){if(!obj(old)||old.resultHash!==digest(old.result))return fail("Stored output digest mismatch.");return {status:obj(old.result)&&old.result.status==="Failed"?"failed":"completed",id,result:old.result,resultHash:old.resultHash,replayed:true};}
+function calculateAnalysisResult(r:Receipt):Record<string,unknown>{
  const rows=parse(r.csv,r.plan),outcome=r.plan.outcomeVariable,group=r.plan.predictorVariables[0],labels=[...new Set(rows.map(row=>String(row[group])))].sort();
  const a=rows.filter(row=>String(row[group])===labels[0]).map(row=>Number(row[outcome])),b=rows.filter(row=>String(row[group])===labels[1]).map(row=>Number(row[outcome]));
  const common={datasetHash:r.datasetHash,planHash:r.planHash,engineVersion:r.version,dataKind:r.dataKind,rawObservationCount:rows.length,software:process.version,group1:labels[0],group2:labels[1]};
@@ -108,6 +102,17 @@ export async function executeAnalysis(ctx:Context,body:unknown){
  }
  if(!noNonfinite(result)||Buffer.byteLength(JSON.stringify(result),"utf8")>600_000)throw Error("Result outside bounded valid storage.");
  }catch(error){result={...common,status:"Failed",reason:error instanceof Error?error.message.slice(0,1000):"Local computation failed safely.",limitations:["No scientific finding or manuscript approval."]};}
+ return result;
+}
+export async function executeAnalysis(ctx:Context,body:unknown){
+ if(!exact(body,["id"]))return fail("Only receipt ID accepted.","INVALID_OPERATION_REQUEST");
+ const id=idFrom(body.id);
+ return requireStore(ctx).transaction(async tx=>{
+ const {receipt:r}=await load(ctx,tx,id),base=receiptPath(ctx,id);
+ const approval=await tx.get(base+"/decisions/approval"),revocation=await tx.get(base+"/decisions/revocation"),old=await tx.get(base+"/decisions/result");
+ if(!validApproval(approval,r)||revocation)return fail("Current explicit approval required.");
+ if(old){if(!obj(old)||old.resultHash!==digest(old.result))return fail("Stored output digest mismatch.");return {status:obj(old.result)&&old.result.status==="Failed"?"failed":"completed",id,result:old.result,resultHash:old.resultHash,replayed:true};}
+ const result=calculateAnalysisResult(r);
  const resultHash=digest(result);tx.create(base+"/decisions/result",{result,resultHash});return {status:result.status==="Completed"?"completed":"failed",id,result,resultHash,replayed:false};
  });
 }
@@ -139,4 +144,184 @@ export async function revokeAnalysis(ctx:Context,body:unknown){
  if(existing)return {status:"revoked",id};
  tx.create(base+"/decisions/revocation",{id,projectId:ctx.projectId,actorUid:ctx.actor.uid,revokedAt:new Date().toISOString(),rationale:body.rationale});return {status:"revoked",id};
  });
+}
+
+// R05b: exact result-to-manuscript evidence, independent of general project arrays.
+const resultDraftIdPattern=/^resultdraft-[a-f0-9]{48}$/;
+const resultApprovalIdPattern=/^resultapproval-[a-f0-9]{48}$/;
+const shaPattern=/^[a-f0-9]{64}$/;
+const analysisRoot=(ctx:Context)=>"workflowOrchestrationProjects/"+digest(ctx.projectId);
+const resultApprovalPath=(ctx:Context,id:string)=>analysisRoot(ctx)+"/resultManuscriptApprovals/"+id;
+const resultDraftPath=(ctx:Context,id:string)=>analysisRoot(ctx)+"/resultManuscriptDrafts/"+id;
+const resultDraftReviewPath=(ctx:Context,id:string)=>analysisRoot(ctx)+"/resultManuscriptDraftReviews/"+id;
+const resultWordingVersion="exact-results-wording-v1";
+const resultDraftVersion="exact-results-draft-v1";
+const numeric=(v:unknown,name:string):number=>typeof v==="number"&&Number.isFinite(v)?v:fail("Missing or invalid exact numerical result: "+name);
+const display=(x:number)=>String(x); // shortest round-trip numeric form; no invented precision or rounding.
+const requiredRationale=(v:unknown)=>typeof v==="string"&&v.trim().length>=8&&v.length<=2000;
+async function exactReviewedAnalysis(ctx:Context,tx:WorkflowTransaction,id:string){
+ const {receipt:r,p}=await load(ctx,tx,id),base=receiptPath(ctx,id);
+ const approval=await tx.get(base+"/decisions/approval"),revocation=await tx.get(base+"/decisions/revocation"),stored=await tx.get(base+"/decisions/result"),review=await tx.get(base+"/decisions/review");
+ if(!validApproval(approval,r)||revocation||!obj(stored)||!obj(stored.result)||stored.result.status!=="Completed"||stored.resultHash!==digest(stored.result)||!obj(review)||review.id!==id||review.projectId!==ctx.projectId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.resultHash!==stored.resultHash||review.decision!=="Reviewed"||review.manuscriptApproved!==false||!bounded(review.reviewedAt)||!bounded(review.rationale,2000))return fail("Exact current completed analysis, nonrevoked approval, and separate Reviewed decision required.");
+ // Independently reproduce numerical output including all raw replicate values and exact software/limits.
+ // No independent scientific replication is claimed: this is deterministic verification of the same data and seed.
+ const recalculated=calculateAnalysisResult(r);
+ if(recalculated.status!=="Completed"||digest(recalculated)!==stored.resultHash)return fail("Stored result differs from deterministic re-execution of the exact approved dataset, plan and algorithm.");
+ return {r,p,result:stored.result,resultHash:stored.resultHash as string,reviewDigest:digest(review),inputApprovalDigest:digest(approval)};
+}
+function exactResultWording(binding:Awaited<ReturnType<typeof exactReviewedAnalysis>>){
+ const {r,result}=binding;
+ if(!obj(result.numericResults)||!Array.isArray(result.limitations)||!result.limitations.every(x=>typeof x==="string")||result.dataKind!==r.dataKind||result.engineVersion!==r.version||result.datasetHash!==r.datasetHash||result.planHash!==r.planHash||!obj(result.parameters)||!bounded(result.group1,80)||!bounded(result.group2,80))return fail("Exact result metadata invalid.");
+ const n=result.numericResults,group1=String(result.group1),group2=String(result.group2);
+ const label=r.dataKind==="Synthetic"?"Synthetic input fixture only; no real observations or measured effect are claimed.":"Researcher-deidentified supplied observations; measurement provenance is researcher reported, not independently verified.";
+ const wording:string[]=[label];
+ if(r.version===WELCH_VERSION){
+  const mean1=numeric(n.mean1,"mean1"),mean2=numeric(n.mean2,"mean2"),n1=numeric(n.n1,"n1"),n2=numeric(n.n2,"n2"),diff=numeric(n.meanDifference,"meanDifference"),t=numeric(n.t,"t"),df=numeric(n.df,"df"),p=numeric(n.pValue,"pValue"),lo=numeric(n.ciLower,"ciLower"),hi=numeric(n.ciUpper,"ciUpper");
+  if(p<0||p>1||lo>hi||df<1||n1<2||n2<2)return fail("Invalid stored Welch numeric limits.");
+  wording.push(`For the supplied outcome ${r.plan.outcomeVariable}, group ${JSON.stringify(group1)} had n=${display(n1)} and mean=${display(mean1)}, and group ${JSON.stringify(group2)} had n=${display(n2)} and mean=${display(mean2)}.`);
+  wording.push(`The local Welch independent-samples comparison (first minus second group) returned mean difference=${display(diff)}, t=${display(t)}, degrees of freedom=${display(df)}, and ${p===0?"a two-sided p-value below numerical representation (underflow; not exact zero)":`two-sided p=${display(p)}`}. The recorded 95% Student-t interval was [${display(lo)}, ${display(hi)}].`);
+  wording.push("The interval and probability rely on Welch assumptions; no causal conclusion, independent replication, or verification of independence or distribution assumptions is claimed.");
+ }else if(r.version===BOOTSTRAP_VERSION){
+  if(!validateBootstrapSettings(r.plan.bootstrapSimulation)||!Array.isArray(result.replicateDifferences)||result.replicateDifferences.length!==r.plan.bootstrapSimulation.replicates||result.outputKind!=="Simulated resamples, not new observations"||result.pValues!==undefined)return fail("Exact bootstrap provenance invalid.");
+  const n1=numeric(n.group1Count,"group1Count"),n2=numeric(n.group2Count,"group2Count"),obs=numeric(n.observedDifference,"observedDifference"),sd=numeric(n.bootstrapStandardError,"bootstrapStandardError"),lo=numeric(n.percentileLower95,"percentileLower95"),hi=numeric(n.percentileUpper95,"percentileUpper95");
+  if(n1<2||n2<2||sd<=0||lo>hi)return fail("Invalid stored bootstrap bounds.");
+  wording.push(`The supplied inputs for outcome ${r.plan.outcomeVariable} contained ${display(n1)} values in group ${JSON.stringify(group1)} and ${display(n2)} values in group ${JSON.stringify(group2)}; the input mean difference (first minus second group) was ${display(obs)}.`);
+  wording.push(`The nonparametric independent-group bootstrap used seed ${r.plan.bootstrapSimulation.seed} and ${r.plan.bootstrapSimulation.replicates} simulated resamples. The recorded bootstrap standard error was ${display(sd)} and 95% R7 percentile interval [${display(lo)}, ${display(hi)}].`);
+  wording.push("Resampled estimates are simulated values, not additional collected observations. The percentile interval is an uncertainty estimate under the empirical resampling assumptions, not an exact coverage guarantee. No p-value, causal finding, or independent replication is claimed.");
+ }else return fail("Unsupported historical analysis algorithm.");
+ return {text:wording.join("\n\n"),wordingVersion:resultWordingVersion,dataKind:r.dataKind,method:String(result.method),algorithmVersion:r.version,datasetHash:r.datasetHash,planHash:r.planHash,resultHash:binding.resultHash,inputApprovalDigest:binding.inputApprovalDigest,reviewDigest:binding.reviewDigest,analysisId:r.id,limitations:result.limitations as string[],outcomeVariable:r.plan.outcomeVariable,groupVariable:r.plan.predictorVariables[0],parameters:result.parameters,numericResults:result.numericResults,rawReplicateDigest:Array.isArray(result.replicateDifferences)?digest(result.replicateDifferences):null,rawReplicateCount:Array.isArray(result.replicateDifferences)?result.replicateDifferences.length:0};
+}
+export async function proposeResultWording(ctx:Context,body:unknown){
+ if(!exact(body,["analysisId"]))return fail("Only exact governed analysis ID is accepted.","INVALID_OPERATION_REQUEST");
+ const id=idFrom(body.analysisId);
+ return requireStore(ctx).transaction(async tx=>{
+ const binding=await exactReviewedAnalysis(ctx,tx,id),wording=exactResultWording(binding);
+ return {status:"proposed",wording,wordingDigest:digest(wording)};
+ });
+}
+export async function approveResultWording(ctx:Context,body:unknown){
+ if(!exact(body,["analysisId","wordingDigest","resultHash","confirmedExactWording","confirmedOriginAndLimits","rationale"])||typeof body.wordingDigest!=="string"||!shaPattern.test(body.wordingDigest)||typeof body.resultHash!=="string"||!shaPattern.test(body.resultHash)||body.confirmedExactWording!==true||body.confirmedOriginAndLimits!==true||!requiredRationale(body.rationale))return fail("Separate exact wording, data-origin and uncertainty review required.","INVALID_OPERATION_REQUEST");
+ const id=idFrom(body.analysisId);
+ return requireStore(ctx).transaction(async tx=>{
+ const binding=await exactReviewedAnalysis(ctx,tx,id),wording=exactResultWording(binding),wordingDigest=digest(wording);
+ if(body.wordingDigest!==wordingDigest||body.resultHash!==binding.resultHash)return fail("Exact wording or result hash mismatch.");
+ const approvalId="resultapproval-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,analysisId:id,wordingDigest}).slice(0,48),path=resultApprovalPath(ctx,approvalId),old=await tx.get(path),rationale=String(body.rationale).trim();
+ if(old!==null){if(!obj(old)||old.approvalDigest!==digest(old.approval)||!obj(old.approval)||old.approval.projectId!==ctx.projectId||old.approval.actorUid!==ctx.actor.uid||old.approval.actorEmail!==ctx.actor.email||old.approval.approvalId!==approvalId||old.approval.wordingDigest!==wordingDigest||old.approval.rationale!==rationale)return fail("Conflicting result wording approval.","OPERATION_IDENTITY_CONFLICT");return {status:"approved-for-draft",approval:old.approval,replayed:true};}
+ const approval={approvalId,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,analysisId:id,wording,wordingDigest,resultHash:binding.resultHash,rationale,approvedAt:new Date().toISOString(),confirmedExactWording:true,confirmedOriginAndLimits:true,immutable:true,manuscriptApproved:false};
+ tx.create(path,{approval,approvalDigest:digest(approval),immutable:true});return {status:"approved-for-draft",approval,replayed:false};
+ });
+}
+async function approvedResultBinding(ctx:Context,tx:WorkflowTransaction,id:string){
+ const raw=await tx.get(resultApprovalPath(ctx,id));
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.approval)||raw.approvalDigest!==digest(raw.approval))return fail("Exact immutable wording approval missing or corrupt.");
+ const a=raw.approval;
+ if(a.approvalId!==id||a.projectId!==ctx.projectId||a.actorUid!==ctx.actor.uid||a.actorEmail!==ctx.actor.email||a.confirmedExactWording!==true||a.confirmedOriginAndLimits!==true||a.manuscriptApproved!==false||a.immutable!==true||!requiredRationale(a.rationale)||!bounded(a.approvedAt)||typeof a.analysisId!=="string")return fail("Wording approval scope or attribution invalid.");
+ const binding=await exactReviewedAnalysis(ctx,tx,idFrom(a.analysisId)),wording=exactResultWording(binding),wordingDigest=digest(wording);
+ const expectedId="resultapproval-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,analysisId:a.analysisId,wordingDigest}).slice(0,48);
+ if(expectedId!==id||a.wordingDigest!==wordingDigest||digest(a.wording)!==wordingDigest||a.resultHash!==binding.resultHash)return fail("Current analysis result or approved wording changed.");
+ return {approval:a,wording,approvalDigest:raw.approvalDigest as string};
+}
+function resultSection(p:Record<string,unknown>,id:string){
+ const sections=Array.isArray(p.sections)?p.sections.filter(s=>s?.id===id):[];
+ if(sections.length!==1||!bounded(sections[0].title)||! /\bresults?\b/i.test(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return fail("Exact unlocked empirical Results section required.");
+ if(p.submissionState==="Submission Ready")return fail("Project is locked for submission.");
+ return sections[0];
+}
+function expectedProjectVersion(p:Record<string,unknown>,body:Record<string,unknown>){
+ const integrity=obj(p.trustedTransitionIntegrity)?p.trustedTransitionIntegrity:null;
+ if(!Number.isSafeInteger(body.expectedVersion)||Number(body.expectedVersion)<1||!Number.isSafeInteger(body.expectedRevision)||Number(body.expectedRevision)<0||Number(body.expectedVersion)!==(p.version||1)||Number(body.expectedRevision)!==(integrity?.revision||0))return fail("Project revision changed. Reload before proceeding.","OPERATION_IDENTITY_CONFLICT");
+}
+type ResultDraft={id:string;projectId:string;actorUid:string;actorEmail:string;sectionId:string;sectionTitle:string;sectionVersion:number;parentDraftId:string|null;approvalIds:string[];text:string;links:Array<{label:string;approvalId:string;approvalDigest:string;analysisId:string;wordingDigest:string;datasetHash:string;planHash:string;resultHash:string;algorithmVersion:string;dataKind:string;rawReplicateDigest:string|null;rawReplicateCount:number;start:number;end:number;exactText:string;sentenceSpans:Array<{sentenceId:string;start:number;end:number;text:string;analysisId:string;resultHash:string}>;wording:ReturnType<typeof exactResultWording>}>,limitations:string[];version:string;createdAt:string;projectVersion:number;projectRevision:number;requestDigest:string;state:"Results draft only"};
+async function assembleResultDraft(ctx:Context,tx:WorkflowTransaction,p:Record<string,unknown>,sectionId:string,approvalIds:string[]){
+ const section=resultSection(p,sectionId),links:ResultDraft["links"]=[],parts:string[]=[],seen=new Set<string>();
+ for(const id of approvalIds){
+  const approved=await approvedResultBinding(ctx,tx,id),w=approved.wording;
+  if(seen.has(w.analysisId))return fail("Duplicate analytical result cannot be counted twice.");
+  seen.add(w.analysisId);
+  const label="A"+(links.length+1),start=parts.join("\n\n").length+(parts.length?2:0),end=start+w.text.length;
+  const sentenceSpans=[...new Intl.Segmenter("en",{granularity:"sentence"}).segment(w.text)].filter(s=>s.segment.trim()).map(s=>({sentenceId:"resultsentence-"+digest({analysisId:w.analysisId,start:start+s.index,text:s.segment}).slice(0,48),start:start+s.index,end:start+s.index+s.segment.length,text:s.segment,analysisId:w.analysisId,resultHash:w.resultHash}));
+  links.push({label,approvalId:id,approvalDigest:approved.approvalDigest,analysisId:w.analysisId,wordingDigest:digest(w),datasetHash:w.datasetHash,planHash:w.planHash,resultHash:w.resultHash,algorithmVersion:w.algorithmVersion,dataKind:w.dataKind,rawReplicateDigest:w.rawReplicateDigest,rawReplicateCount:w.rawReplicateCount,start,end,exactText:w.text,sentenceSpans,wording:w});
+  parts.push(w.text+` [${label}]`);
+ }
+ const text=parts.join("\n\n");
+ if(links.some(l=>text.slice(l.start,l.end)!==l.exactText||!l.sentenceSpans.length||l.sentenceSpans.some(s=>text.slice(s.start,s.end)!==s.text)))return fail("Result evidence span mismatch.");
+ const limitations=["Internal analysis evidence labels [A#] refer to exact reviewed local result records, not literature citations or DOI records.","Input data and resampling origins are stated literally. Simulated resamples are not measured observations; no independent scientific replication or causal conclusion.","Only selected results are included. Methods, literature, ethics, representativeness, missing variables and final manuscript validation remain separately required."];
+ const result={sectionId,sectionTitle:String(section.title),sectionVersion:Number(section.version||1),approvalIds,text,links,limitations};
+ if(Buffer.byteLength(JSON.stringify(result),"utf8")>560000)return fail("Results draft exceeds bounded storage.");
+ return result;
+}
+function readResultDraft(ctx:Context,raw:unknown,id:string){
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.draft)||raw.draftDigest!==digest(raw.draft))return fail("Immutable Results draft missing or corrupted.");
+ const d=raw.draft as unknown as ResultDraft;
+ if(d.id!==id||d.projectId!==ctx.projectId||d.actorUid!==ctx.actor.uid||d.actorEmail!==ctx.actor.email||d.version!==resultDraftVersion||d.state!=="Results draft only")return fail("Results draft scope or version invalid.","UNAUTHORIZED_SCOPE");
+ return d;
+}
+async function currentResultDraft(ctx:Context,tx:WorkflowTransaction,p:Record<string,unknown>,d:ResultDraft){
+ const next=await assembleResultDraft(ctx,tx,p,d.sectionId,d.approvalIds),old={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,approvalIds:d.approvalIds,text:d.text,links:d.links,limitations:d.limitations};
+ if(digest(next)!==digest(old))return fail("Results draft provenance or section changed; revise before use.");
+ return next;
+}
+async function getResultDraftReview(ctx:Context,tx:WorkflowTransaction,d:ResultDraft){
+ const r=await tx.get(resultDraftReviewPath(ctx,d.id));
+ if(r===null)return null;
+ if(!obj(r)||r.projectId!==ctx.projectId||r.draftId!==d.id||r.draftDigest!==digest(d)||r.actorUid!==ctx.actor.uid||r.actorEmail!==ctx.actor.email||r.immutable!==true||r.manuscriptApproved!==false||r.publicationReady!==false||!["Reviewed","Hold","Reject"].includes(String(r.decision)))return fail("Results draft review provenance invalid.");
+ return r;
+}
+export async function createResultDraft(ctx:Context,body:unknown){
+ if(!exact(body,["draftKey","sectionId","approvalIds","parentDraftId","confirmedExactAssembly","expectedVersion","expectedRevision"])||typeof body.draftKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.draftKey)||!bounded(body.sectionId)||!Array.isArray(body.approvalIds)||body.approvalIds.length<1||body.approvalIds.length>4||body.approvalIds.some(id=>typeof id!=="string"||!resultApprovalIdPattern.test(id))||new Set(body.approvalIds).size!==body.approvalIds.length||!(body.parentDraftId===null||typeof body.parentDraftId==="string"&&resultDraftIdPattern.test(body.parentDraftId))||body.confirmedExactAssembly!==true)return fail("Exact Results section, 1–4 approved wording IDs, explicit confirmation and version required.","INVALID_OPERATION_REQUEST");
+ const id="resultdraft-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.draftKey}).slice(0,48),requestDigest=digest({sectionId:body.sectionId,approvalIds:body.approvalIds,parentDraftId:body.parentDraftId});
+ return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),path=resultDraftPath(ctx,id),old=await tx.get(path);
+ if(old!==null){const d=readResultDraft(ctx,old,id);if(d.requestDigest!==requestDigest)return fail("Draft key conflicts with saved exact inputs.","OPERATION_IDENTITY_CONFLICT");await currentResultDraft(ctx,tx,p,d);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:true};}
+ expectedProjectVersion(p,body);
+ const parentId=body.parentDraftId as string|null;
+ if(parentId){const parent=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id||!await getResultDraftReview(ctx,tx,parent))return fail("Review the exact same-section parent draft before revising.");}
+ const assembled=await assembleResultDraft(ctx,tx,p,body.sectionId as string,body.approvalIds as string[]);
+ const d:ResultDraft={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,version:resultDraftVersion,createdAt:new Date().toISOString(),projectVersion:Number(p.version||1),projectRevision:obj(p.trustedTransitionIntegrity)?Number(p.trustedTransitionIntegrity.revision||0):0,requestDigest,state:"Results draft only"};
+ tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
+ });
+}
+export async function inspectResultDraft(ctx:Context,body:unknown){
+ if(!exact(body,["draftId"])||typeof body.draftId!=="string"||!resultDraftIdPattern.test(body.draftId))return fail("Exact Results draft ID required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),d=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,id)),id),review=await getResultDraftReview(ctx,tx,d);
+ try{await currentResultDraft(ctx,tx,p,d);return {status:"ok",current:true,draft:d,draftDigest:digest(d),review};}catch{return {status:"ok",current:false,draft:{id:d.id,sectionId:d.sectionId,sectionTitle:d.sectionTitle,approvalIds:d.approvalIds,parentDraftId:d.parentDraftId,state:d.state},draftDigest:digest(d),review,reason:"Results evidence, input plan, review or approval no longer current."};}
+ });
+}
+export async function reviewResultDraft(ctx:Context,body:unknown){
+ if(!exact(body,["draftId","draftDigest","confirmedExactDraft","decision","rationale","expectedVersion","expectedRevision"])||typeof body.draftId!=="string"||!resultDraftIdPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!shaPattern.test(body.draftDigest)||body.confirmedExactDraft!==true||!["Reviewed","Hold","Reject"].includes(String(body.decision))||!requiredRationale(body.rationale))return fail("Explicit separate result draft review and rationale required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),d=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,id)),id),old=await getResultDraftReview(ctx,tx,d);
+ if(body.draftDigest!==digest(d))return fail("Exact result draft digest mismatch.");
+ if(body.decision==="Reviewed")await currentResultDraft(ctx,tx,p,d);
+ const rationale=String(body.rationale).trim();
+ if(old){if(old.decision!==body.decision||old.rationale!==rationale)return fail("Immutable Results draft review already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"reviewed",review:old,replayed:true};}
+ expectedProjectVersion(p,body);
+ const review={draftId:id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,draftDigest:digest(d),decision:body.decision,rationale,reviewedAt:new Date().toISOString(),immutable:true,manuscriptApproved:false,publicationReady:false};
+ tx.create(resultDraftReviewPath(ctx,id),review);return {status:"reviewed",review,replayed:false};
+ });
+}
+export async function exportResultDraft(ctx:Context,body:unknown){
+ if(!exact(body,["draftId","draftDigest"])||typeof body.draftId!=="string"||!resultDraftIdPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!shaPattern.test(body.draftDigest))return fail("Exact Results draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),d=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,id)),id),review=await getResultDraftReview(ctx,tx,d);
+ if(body.draftDigest!==digest(d)||review?.decision!=="Reviewed")return fail("Exact separately reviewed Results draft required.");
+ await currentResultDraft(ctx,tx,p,d);
+ return {status:"draft-export",export:{format:"Reviewed Results draft only — not publication ready",draft:d,draftDigest:digest(d),review,exportedAt:new Date().toISOString()}};
+ });
+}
+
+export async function critiqueResultDraft(ctx:Context,body:unknown){
+ if(!exact(body,["draftId","draftDigest"])||typeof body.draftId!=="string"||!resultDraftIdPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!shaPattern.test(body.draftDigest))return fail("Exact Results draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
+ const p=await project(ctx,tx),d=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,id)),id);
+ if(body.draftDigest!==digest(d))return fail("Draft digest mismatch.");
+ let current=true;try{await currentResultDraft(ctx,tx,p,d);}catch{current=false;}
+ const checks=structuralDraftChecks("Results",{sectionId:d.sectionId,text:current?d.text:"",limitations:d.limitations,current,provenanceCount:current?d.links.length:0,analysisCount:d.links.length,syntheticCount:d.links.filter(l=>l.dataKind==="Synthetic").length,bootstrapCount:d.links.filter(l=>l.algorithmVersion===BOOTSTRAP_VERSION).length},Array.isArray(p.sections)?p.sections:[]);
+ return persistStructuralCritique(tx,analysisRoot(ctx)+"/manuscriptCritiques",{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,draftId:d.id,draftDigest:digest(d),kind:"Results",projectVersion:Number(p.version||1),projectRevision:obj(p.trustedTransitionIntegrity)?Number(p.trustedTransitionIntegrity.revision||0):0,checks},new Date().toISOString());
+ });
+}
+export async function inspectResultWordingApproval(ctx:Context,body:unknown){
+ if(!exact(body,["approvalId"])||typeof body.approvalId!=="string"||!resultApprovalIdPattern.test(body.approvalId))return fail("Exact wording approval ID required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{const a=await approvedResultBinding(ctx,tx,body.approvalId as string);return {status:"approved-for-draft",approval:a.approval};});
 }

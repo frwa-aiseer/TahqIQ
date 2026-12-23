@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -611,4 +611,12 @@ it("R05a immutable draft digest and claim disposition cannot be forged",async()=
  const raw=f.store.docs.get(path)!;f.store.docs.set(path,{...raw,draft:{...raw.draft as object,text:"Forged content"}});
  await expect(inspectGovernedDraft(f.ctx,{draftId:d.draft.id})).rejects.toThrow(/corrupt/);
  const g=await approvedDraftFixture();g.store.docs.delete(`workflowOrchestrationProjects/${digest(g.ctx.projectId)}/claimDispositions/${g.p.proposal.proposalId}`);await expect(g.create()).rejects.toThrow(/disposition/);
+});
+
+it("R05b literature critique records current structural gaps and later stale evidence without scientific acceptance",async()=>{
+ const f=await approvedDraftFixture(),d=await f.create();
+ const c=await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(c).toMatchObject({critique:{publicationReady:false,checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Pass"}),expect.objectContaining({key:"manuscript-coverage",status:"Needs action"})])}});
+ expect(await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).toMatchObject({replayed:true});
+ await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent"});
+ const stale=await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(stale).toMatchObject({replayed:false,critique:{checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Blocked"})])}});
 });

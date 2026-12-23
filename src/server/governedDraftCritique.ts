@@ -1,0 +1,25 @@
+import {digestWorkflowPayload as digest,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
+export type CritiqueCheck={key:string;status:"Pass"|"Needs action"|"Blocked";observation:string;revisionAction:string};
+type Section={id:string;title:string;status?:string;targetWordLimit?:number;content?:string};
+export function structuralDraftChecks(kind:"Literature"|"Results",draft:{sectionId:string;text:string;limitations:string[];current:boolean;provenanceCount:number;unselectedClaims?:number;syntheticCount?:number;bootstrapCount?:number;analysisCount?:number},sections:Section[]):CritiqueCheck[]{
+ const actual=sections.find(s=>s.id===draft.sectionId),words=draft.text.trim()?draft.text.trim().split(/\s+/).length:0;
+ const checks:CritiqueCheck[]=[
+ {key:"current-evidence",status:draft.current?"Pass":"Blocked",observation:draft.current?"Exact current stored inputs and provenance revalidated.":"Current input/claim/registry/plan evidence no longer matches the stored draft.",revisionAction:draft.current?"Preserve all approved evidence links.":"Inspect current source or analysis approval; obtain updated reviewed evidence and create a separate draft."},
+ {key:"provenance",status:draft.current&&draft.provenanceCount>0?"Pass":"Blocked",observation:draft.current?`${draft.provenanceCount} linked ${kind==="Literature"?"exact sentence span(s)":"exact analysis evidence block(s)"} recorded.`:"Historical draft is not usable as current evidence.",revisionAction:"Keep exact source/passage or analysis hashes with every included block."},
+ {key:"limitations",status:draft.limitations.length>0?"Needs action":"Blocked",observation:draft.limitations.length>0?"Method and evidence limitations are recorded, but require researcher interpretation.":"Missing explicit limitations.",revisionAction:"Review assumptions, representativeness, limitations and scope; do not overstate the conclusion."},
+ {key:"section-scope",status:actual?"Needs action":"Blocked",observation:actual?`${actual.title}: assembled ${words} word-like tokens; completeness is not established.`:"Exact section missing.",revisionAction:"Check section purpose and all missing evidence before a final manuscript review."}
+ ];
+ if(actual&&typeof actual.targetWordLimit==="number"&&actual.targetWordLimit>0&&words>actual.targetWordLimit)checks.push({key:"word-limit",status:"Needs action",observation:`Draft exceeds saved target of ${actual.targetWordLimit} word-like tokens.`,revisionAction:"Select a narrower approved claim/result set or revise approved wording; never truncate evidence silently."});
+ const others=sections.filter(s=>s.id!==draft.sectionId&&!s.content?.trim());
+ if(others.length)checks.push({key:"manuscript-coverage",status:"Needs action",observation:`${others.length} other persisted section(s) have no promoted manuscript text: ${others.map(s=>s.title).slice(0,12).join(", ")}.`,revisionAction:"Prepare and review each required section; private draft history is not evidence of full manuscript completion."});
+ if(kind==="Literature"&&(draft.unselectedClaims||0)>0)checks.push({key:"unselected-claims",status:"Needs action",observation:`${draft.unselectedClaims} other project claim(s) in this section are not selected (may be unsupported or stale).`,revisionAction:"Assess relevance, support and contradictions; approve new exact claims or document exclusion before revising."});
+ if(kind==="Results")checks.push({key:"result-origin",status:"Needs action",observation:`${draft.analysisCount||0} analysis block(s); ${draft.syntheticCount||0} synthetic-input block(s), ${draft.bootstrapCount||0} bootstrap simulation block(s). Resampled values are not measurements.`,revisionAction:"Preserve explicit data-origin labels and uncertainty method. Check design assumptions and avoid claiming causal or independently replicated findings."});
+ return checks;
+}
+export async function persistStructuralCritique(tx:WorkflowTransaction,pathPrefix:string,scope:{projectId:string;actorUid:string;actorEmail:string;draftId:string;draftDigest:string;kind:"Literature"|"Results";projectVersion:number;projectRevision:number;checks:CritiqueCheck[]},now:string){
+ const identity=digest(scope),id="critique-"+identity.slice(0,48),path=pathPrefix+"/"+id,existing=await tx.get(path);
+ if(existing&&typeof existing==="object"&&"critique" in existing&&"critiqueDigest" in existing&&existing.critiqueDigest===digest(existing.critique)&&"identity" in existing&&existing.identity===identity)return {status:"critiqued",critique:existing.critique,critiqueDigest:existing.critiqueDigest,replayed:true};
+ if(existing!==null)throw Error("Stored critique identity mismatch.");
+ const critique={...scope,id,createdAt:now,method:"Deterministic structural integrity checklist; not external peer review or scientific acceptance",immutable:true,publicationReady:false};
+ const critiqueDigest=digest(critique);tx.create(path,{critique,critiqueDigest,identity,immutable:true});return {status:"critiqued",critique,critiqueDigest,replayed:false};
+}

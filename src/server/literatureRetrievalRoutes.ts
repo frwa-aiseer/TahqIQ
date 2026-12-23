@@ -1,3 +1,4 @@
+import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, type RegistryCheck } from "./governedSourceRegistry";
 import { hasPdfMagic, localPdfParser, MAX_PDF_BYTES } from "./localPdfParser";
 import { createHash } from "node:crypto";
@@ -740,5 +741,17 @@ export async function exportGovernedDraft(ctx:Context,body:unknown,now=()=>new D
  const review=await getDraftReview(ctx,tx,d);if(review?.decision!=="Reviewed")return error("Explicit researcher review of the draft required before export.");
  await verifyDraftCurrent(ctx,tx,project,d,now());
  return {status:"draft-export",export:{format:"Reviewed draft only — not manuscript approved or publication ready",draft:d,draftDigest:digest(d),review,exportedAt:now()}};
+ });
+}
+
+export async function critiqueGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftId","draftDigest"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!SHA256.test(body.draftDigest))return error("Exact draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{
+  const p=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,body.draftId as string)),body.draftId as string);
+  if(body.draftDigest!==digest(d))return error("Draft digest mismatch.");
+  let current=true;try{await verifyDraftCurrent(ctx,tx,p,d,now());}catch{current=false;}
+  const unselected=(p.claims||[]).filter(c=>sectionName(c.manuscriptSection)===sectionName(d.sectionTitle)&&!d.claimIds.includes(c.id)).length;
+  const checks=structuralDraftChecks("Literature",{sectionId:d.sectionId,text:current?d.text:"",limitations:d.limitations,current,provenanceCount:current?d.spans.length:0,unselectedClaims:unselected},p.sections||[]);
+  return persistStructuralCritique(tx,root(ctx.projectId)+"/manuscriptCritiques",{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,draftId:d.id,draftDigest:digest(d),kind:"Literature",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity!.revision,checks},now());
  });
 }

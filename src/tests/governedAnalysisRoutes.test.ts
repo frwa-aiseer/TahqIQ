@@ -96,3 +96,65 @@ describe("Governed seeded simulation and versioned historical results",()=>{
  expect(inspected.current).toBe(false);expect(inspected.approval).toMatchObject({id});expect(inspected.stored).toMatchObject({result:output});expect(f.store.docs).toEqual(before);await expect(executeAnalysis(f.ctx,{id})).rejects.toThrow(/legacy algorithm/);
  });
 });
+
+import {proposeResultWording,approveResultWording,inspectResultWordingApproval,createResultDraft,inspectResultDraft,reviewResultDraft,exportResultDraft,critiqueResultDraft} from "../server/governedAnalysisRoutes";
+async function resultFixture(bootstrap=false,kind="Synthetic"){
+ const f=fixture(),p=f.store.docs.get("projects/p1");p.version=1;p.sections=[{id:"results",title:"Results",version:1,status:"Drafting",state:"Draft",content:"",targetWordLimit:50},{id:"methods",title:"Methods",version:1,status:"Not started",content:""}];
+ if(bootstrap){p.analysisPlans[0].statisticalMethod=BOOTSTRAP_METHOD;p.analysisPlans[0].bootstrapSimulation={seed:12345,replicates:100};}
+ const proposal=await proposeAnalysis(f.ctx,{...f.body,dataKind:kind});
+ await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed input"});
+ const result=await executeAnalysis(f.ctx,{id:proposal.id});
+ const review=()=>reviewAnalysis(f.ctx,{id:proposal.id,resultHash:result.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Checked exact result and assumptions"});
+ const wording=()=>proposeResultWording(f.ctx,{analysisId:proposal.id});
+ const approveWording=async()=>{const w=await wording();return approveResultWording(f.ctx,{analysisId:proposal.id,wordingDigest:w.wordingDigest,resultHash:result.resultHash,confirmedExactWording:true,confirmedOriginAndLimits:true,rationale:"Checked exact literal wording and data origin limits"});};
+ return {...f,proposal,result,review,wording,approveWording};
+}
+async function resultDraftFixture(bootstrap=false,kind="Synthetic"){
+ const f=await resultFixture(bootstrap,kind);await f.review();const approved=await f.approveWording(),approvalId=String((approved.approval as Record<string,unknown>).approvalId);
+ const request={draftKey:"result-draft-fixture",sectionId:"results",approvalIds:[approvalId],parentDraftId:null,confirmedExactAssembly:true,expectedVersion:1,expectedRevision:0};
+ return {...f,approved,approvalId,request,create:()=>createResultDraft(f.ctx,request)};
+}
+function resultDecision(d:{draft:{id:string};draftDigest:string},decision="Reviewed"){return {draftId:d.draft.id,draftDigest:d.draftDigest,confirmedExactDraft:true,decision,rationale:"Independently reviewed exact wording, numerical evidence and limitations.",expectedVersion:1,expectedRevision:0};}
+describe("R05b exact Results wording and draft",()=>{
+ it("requires independent result review, separate exact wording approval, then literal draft, critique and reviewed export",async()=>{
+ const f=await resultFixture();await expect(f.wording()).rejects.toThrow(/Reviewed decision/);await f.review();
+ const w=await f.wording();expect(w.wording.text).toContain("Synthetic input fixture only");expect(w.wording.text).toContain("n=3 and mean=2");expect(w.wording.text).toContain("two-sided p=");expect(w.wording.text).toContain("no causal conclusion");
+ await expect(approveResultWording(f.ctx,{analysisId:f.proposal.id,wordingDigest:"0".repeat(64),resultHash:f.result.resultHash,confirmedExactWording:true,confirmedOriginAndLimits:true,rationale:"Checking wrong hash"})).rejects.toThrow(/hash mismatch/);
+ const a=await f.approveWording(),aid=String((a.approval as any).approvalId);expect(a.approval).toMatchObject({manuscriptApproved:false,wordingDigest:w.wordingDigest});
+ expect(await f.approveWording()).toMatchObject({replayed:true});expect(await inspectResultWordingApproval(f.ctx,{approvalId:aid})).toMatchObject({approval:a.approval});
+ const before=structuredClone(f.store.docs.get("projects/p1")),request={draftKey:"result-draft-1",sectionId:"results",approvalIds:[aid],parentDraftId:null,confirmedExactAssembly:true,expectedVersion:1,expectedRevision:0};
+ const d=await createResultDraft(f.ctx,request);expect(d.draft.text).toBe(w.wording.text+" [A1]");expect(d.draft.links[0]).toMatchObject({resultHash:f.result.resultHash,datasetHash:f.proposal.datasetHash,planHash:f.proposal.planHash,rawReplicateCount:0});
+ expect(d.draft.text.slice(d.draft.links[0].start,d.draft.links[0].end)).toBe(w.wording.text);expect(d.draft.links[0].sentenceSpans.length).toBeGreaterThan(1);for(const span of d.draft.links[0].sentenceSpans)expect(d.draft.text.slice(span.start,span.end)).toBe(span.text);expect((await createResultDraft(f.ctx,request)).replayed).toBe(true);
+ const critique=await critiqueResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(critique).toMatchObject({critique:{publicationReady:false,method:expect.stringMatching(/not external peer review/),checks:expect.arrayContaining([expect.objectContaining({key:"word-limit"}),expect.objectContaining({key:"manuscript-coverage"}),expect.objectContaining({key:"result-origin"})])}});
+ expect((await critiqueResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).replayed).toBe(true);
+ await expect(exportResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/reviewed/);
+ await expect(createResultDraft(f.ctx,{...request,draftKey:"new-revision",parentDraftId:d.draft.id})).rejects.toThrow(/Review/);
+ const reviewed=await reviewResultDraft(f.ctx,resultDecision(d));expect(reviewed.review).toMatchObject({decision:"Reviewed",manuscriptApproved:false,publicationReady:false});
+ expect(await exportResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).toMatchObject({export:{draft:d.draft,format:expect.stringMatching(/not publication ready/)}});
+ const revised=await createResultDraft(f.ctx,{...request,draftKey:"new-revision",parentDraftId:d.draft.id});expect(revised.draft.parentDraftId).toBe(d.draft.id);expect(f.store.docs.get("projects/p1")).toEqual(before);
+ });
+ it("bootstrap reports simulated values and deidentified input without fabricated p-values or measurements",async()=>{
+ const f=await resultDraftFixture(true,"Researcher-deidentified"),d=await f.create(),link=d.draft.links[0];
+ expect(d.draft.text).toContain("Researcher-deidentified supplied observations");expect(d.draft.text).toContain("seed 12345 and 100 simulated resamples");expect(d.draft.text).toContain("not additional collected observations");expect(d.draft.text).toContain("No p-value");expect(d.draft.text).not.toContain("two-sided p=");
+ expect(link.rawReplicateCount).toBe(100);expect(link.rawReplicateDigest).toBe(digest((f.result.result as any).replicateDifferences));expect(link.algorithmVersion).toBe(BOOTSTRAP_VERSION);
+ });
+ it("rejects tampered recomputed hash, invalid result scope, forged wording and wrong section",async()=>{
+ const f=await resultDraftFixture();await expect(createResultDraft(f.ctx,{...f.request,sectionId:"methods"})).rejects.toThrow(/Results section/);
+ await expect(createResultDraft(f.ctx,{...f.request,approvalIds:["resultapproval-"+"0".repeat(48)]})).rejects.toThrow(/approval/);
+ await expect(createResultDraft({...f.ctx,projectId:"other"},f.request)).rejects.toThrow(/owner/);
+ await expect(createResultDraft(f.ctx,{...f.request,text:"Fake p-value"})).rejects.toThrow(/exact Results section/i);
+ // Even a correspondingly recomputed stored hash and forged review fails against deterministic computation.
+ const base=[...f.store.docs.keys()].find(k=>k.endsWith(f.proposal.id))!,stored=f.store.docs.get(base+"/decisions/result"),review=f.store.docs.get(base+"/decisions/review");
+ stored.result.numericResults.pValue=.9;stored.resultHash=digest(stored.result);review.resultHash=stored.resultHash;
+ await expect(f.wording()).rejects.toThrow(/deterministic re-execution/);
+ });
+ it("revocation or changed plan after draft blocks review/export, gives actionable stale critique and no stale content",async()=>{
+ const f=await resultDraftFixture(),d=await f.create();await revokeAnalysis(f.ctx,{id:f.proposal.id,rationale:"Withdraw source approval"});
+ const inspected=await inspectResultDraft(f.ctx,{draftId:d.draft.id});expect(inspected.current).toBe(false);expect(inspected.draft).not.toHaveProperty("text");
+ const critique=await critiqueResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(critique).toMatchObject({critique:{checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Blocked"})])}});
+ await expect(reviewResultDraft(f.ctx,resultDecision(d))).rejects.toThrow(/nonrevoked/);
+ expect(await reviewResultDraft(f.ctx,resultDecision(d,"Hold"))).toMatchObject({review:{decision:"Hold"}});
+ const g=await resultDraftFixture(),e=await g.create();await reviewResultDraft(g.ctx,resultDecision(e));g.store.docs.get("projects/p1").analysisPlans[0].outcomeVariable="changed";
+ await expect(exportResultDraft(g.ctx,{draftId:e.draft.id,draftDigest:e.draftDigest})).rejects.toThrow(/changed/);
+ });
+});

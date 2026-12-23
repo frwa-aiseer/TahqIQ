@@ -1,3 +1,4 @@
+import {GovernedResultsDraftView} from "./components/views/GovernedResultsDraftView";
 import {GovernedWritingView} from "./components/views/GovernedWritingView";
 import {GovernedAnalysisView} from "./components/views/GovernedAnalysisView";
 import React, { useState, useEffect } from "react";
@@ -384,7 +385,7 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/></div>
             )}
 
             {activeStep === 5 && (
@@ -438,7 +439,7 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>}{project.isDemoProject&&<RevisionWorkspaceView comments={project.reviewerComments || []} />}</div>
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/></div>}{project.isDemoProject&&<RevisionWorkspaceView comments={project.reviewerComments || []} />}</div>
             )}
 
             {activeStep === 8 && (
@@ -457,7 +458,7 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/></div>
             )}
 
             {activeStep === 9 && (
@@ -488,7 +489,7 @@ function MainAppContent() {
                 onUpdateProject={(updatedPartial) =>
                   setProject((prev) => ({ ...prev, ...updatedPartial }))
                 }
-              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><p className="rounded-xl bg-amber-50 p-3 text-sm">Final manuscript packages and automated peer review remain unavailable until governed review and publication gates are complete. Export only a currently verified researcher-reviewed draft.</p><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>}</div>
+              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><p className="rounded-xl bg-amber-50 p-3 text-sm">Final manuscript packages and external peer review remain unavailable until publication gates are complete. Export only current researcher-reviewed literature or Results drafts.</p><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/><GovernedResultsDraftView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]}/></div>}</div>
             )}
           </div>
         </main>
