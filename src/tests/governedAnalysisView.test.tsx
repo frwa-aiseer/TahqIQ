@@ -1,0 +1,31 @@
+import React from "react";
+import {cleanup,fireEvent,render,screen} from "@testing-library/react";
+import {afterEach,it,expect,vi} from "vitest";
+import {GovernedAnalysisView} from "../components/views/GovernedAnalysisView";
+import {authenticatedProjectFetch} from "../lib/authenticatedFetch";
+import type {AnalysisPlan} from "../types";
+vi.mock("../lib/authenticatedFetch",()=>({authenticatedProjectFetch:vi.fn()}));
+const mock=vi.mocked(authenticatedProjectFetch),id="analysis-"+"a".repeat(48),plan={id:"p",title:"Welch fixture",statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]} as AnalysisPlan;
+const proposal={id,plan,datasetHash:"a".repeat(64),planHash:"b".repeat(64),filename:"fixture.csv",rowCount:6,dataKind:"Synthetic",rationale:"Arbitrary score units"};
+const response=(data:unknown,status=200)=>({ok:status===200,status,json:async()=>data}) as Response;
+function view(actorUid="owner"){return <GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid={actorUid} saved plans={[plan]}/>;}
+afterEach(()=>{cleanup();mock.mockReset();});
+async function inspect(){fireEvent.change(screen.getByLabelText("Recover saved analysis ID"),{target:{value:id}});fireEvent.click(screen.getByRole("button",{name:"Inspect saved analysis"}));await screen.findByText("Immutable input receipt");}
+it("owner inspects, explicitly approves, executes, reviews; no manuscript approval",async()=>{
+ mock.mockResolvedValueOnce(response({status:"ok",id,proposal,approval:null,stored:null,review:null})).mockResolvedValueOnce(response({status:"approved",id,approval:{id}})).mockResolvedValueOnce(response({status:"completed",id,resultHash:"hash",result:{status:"Completed",value:3}})).mockResolvedValueOnce(response({status:"reviewed",id,review:{decision:"Reviewed"}}));
+ render(view());await inspect();expect(screen.queryByText("Execute local test")).toBeNull();expect(screen.getByRole("button",{name:"Approve exact inputs"})).toBeDisabled();fireEvent.click(screen.getByLabelText(/I reviewed exact saved dataset/));fireEvent.click(screen.getByLabelText(/I assessed independent groups/));fireEvent.change(screen.getByLabelText("Approval rationale"),{target:{value:"Reviewed assumptions"}});fireEvent.click(screen.getByRole("button",{name:"Approve exact inputs"}));await screen.findByText("Execute local test");fireEvent.click(screen.getByRole("button",{name:"Execute local test"}));await screen.findByText("Completed — not manuscript approved");expect(screen.getByRole("button",{name:"Record review"})).toBeDisabled();fireEvent.click(screen.getByLabelText(/I reviewed exact numeric results/));fireEvent.change(screen.getByLabelText("Independent review rationale"),{target:{value:"I checked numerical results"}});fireEvent.click(screen.getByText("Record review"));await screen.findByText("Review: Reviewed. No manuscript approval.");expect(JSON.parse(String(mock.mock.calls[2][2]?.body))).toEqual({id});
+});
+it("nonowner blocked and failed run cannot be reviewed",async()=>{
+ const {rerender}=render(view("other"));expect(screen.queryByText("Inspect saved analysis")).toBeNull();rerender(view());
+ mock.mockResolvedValueOnce(response({status:"ok",id,proposal,approval:{id},stored:null,review:null})).mockResolvedValueOnce(response({status:"failed",id,resultHash:"hash",result:{status:"Failed",reason:"Variance undefined"}}));
+ await inspect();fireEvent.click(screen.getByText("Execute local test"));await screen.findByText("Failed — not manuscript approved");expect(screen.queryByText("Record review")).toBeNull();
+});
+it("server error has no fallback result",async()=>{
+ render(view());mock.mockResolvedValueOnce(response({error:"Plan changed"},409));fireEvent.change(screen.getByLabelText("Recover saved analysis ID"),{target:{value:id}});fireEvent.click(screen.getByText("Inspect saved analysis"));expect(await screen.findByRole("alert")).toHaveTextContent("Plan changed");expect(screen.queryByText("Execute local test")).toBeNull();
+});
+it("can add an explicitly draft plan when project has no existing plans",()=>{
+ const onDraftPlan=vi.fn();
+ render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"New study comparison"}});fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"score"}});fireEvent.change(screen.getByLabelText("Group column"),{target:{value:"group"}});fireEvent.click(screen.getByText("Save draft plan"));
+ expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",isPreregistered:false,statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]}));expect(mock).not.toHaveBeenCalled();
+});

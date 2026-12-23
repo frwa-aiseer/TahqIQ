@@ -156,27 +156,9 @@ export function applyTrustedTransition(
   } else if (request.transitionType === "CLAIM_VERIFIED") {
     throw new Error("Claim verification requires trusted server-audited claim linkage; client evidence flags cannot authorize it.");
   } else if (request.transitionType === "DATASET_APPROVED") {
-    entityType = "Dataset";
-    const dataset = project.datasets.find((item) => item.id === request.entityId);
-    if (!dataset) throw new Error("Dataset does not exist.");
-    if (!['Requires Review', 'Approved for Analysis'].includes(dataset.state || "") || !dataset.isAnonymizedConfirmed) throw new Error("Dataset approval/lock requires Requires Review or Approved for Analysis state and anonymization confirmation.");
-    fromState = dataset.state;
-    toState = dataset.state === "Approved for Analysis" ? "Locked" : "Approved for Analysis";
-    updated.datasets = project.datasets.map((item) => item.id === dataset.id ? { ...item, state: toState as "Approved for Analysis" | "Locked" } : item);
+    throw new Error("Dataset approval requires immutable governed dataset receipt; legacy flags cannot authorize it.");
   } else if (request.transitionType === "ANALYSIS_APPROVED_FOR_MANUSCRIPT") {
-    entityType = "Analysis";
-    const output = project.analysisOutputs.find((item) => item.id === request.entityId);
-    if (!output) throw new Error("Analysis output does not exist.");
-    const dataset = project.datasets.find((item) => item.fileHash === output.datasetHash && (item.state === "Approved for Analysis" || item.state === "Locked"));
-    const plan = project.analysisPlans.find((item) => item.id === (output.planId || output.analysisPlanId));
-    if (output.state !== "Researcher Reviewed" || output.executionStatus !== "Completed" || output.isResearcherSupplied === true || output.trustedServerCreated !== true || !output.datasetHash || !(output.planId || output.analysisPlanId) || !dataset || !plan || !isResearcherApprovedAnalysisPlan(plan)) {
-      throw new Error("Analysis approval requires a completed server execution against an approved dataset and researcher-approved plan.");
-    }
-    fromState = output.state;
-    toState = "Approved for Manuscript";
-    updated.analysisOutputs = project.analysisOutputs.map((item) => item.id === output.id ? { ...item, state: "Approved for Manuscript", researcherApproval: { actor: { uid: actor.uid, email: actor.email }, timestamp, rationale: request.rationale, outputId: output.id, datasetHash: output.datasetHash!, planId: output.planId || output.analysisPlanId } } : item);
-    updated.figures = project.figures.map((item) => item.analysisRunId === output.id ? { ...item, isApproved: true } : item);
-    updated.tables = project.tables.map((item) => item.analysisRunId === output.id ? { ...item, isApproved: true } : item);
+    throw new Error("Manuscript analysis approval requires a governed result and separate future manuscript linkage; legacy flags cannot authorize it.");
   } else if (request.transitionType === "MANUSCRIPT_LOCKED") {
     entityType = "ManuscriptSection";
     const section = project.sections.find((item) => item.id === request.entityId);

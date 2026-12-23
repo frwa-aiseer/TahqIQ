@@ -42,11 +42,7 @@ describe("trusted sensitive transitions", () => {
   it("approves then irreversibly locks an anonymized reviewed dataset", () => {
     const project = baseProject();
     project.datasets = [{ id: "dataset-1", filename: "data.csv", fileHash: "hash", uploadDate: "2026-01-01", recordCount: 0, variableCount: 0, variables: [], missingnessPercent: 0, isAnonymizedConfirmed: true, state: "Requires Review" }];
-    const approved = applyTrustedTransition(project, request("DATASET_APPROVED", "dataset-1"), actor, "2026-01-02", "transition-dataset-1").project;
-    expect(approved.datasets[0].state).toBe("Approved for Analysis");
-    const locked = applyTrustedTransition(approved, request("DATASET_APPROVED", "dataset-1", 1), actor, "2026-01-03", "transition-dataset-2").project;
-    expect(locked.datasets[0].state).toBe("Locked");
-    expect(() => applyTrustedTransition(locked, request("DATASET_APPROVED", "dataset-1", 2), actor)).toThrow(/requires Requires Review or Approved/);
+    expect(()=>applyTrustedTransition(project,request("DATASET_APPROVED","dataset-1"),actor)).toThrow(/immutable governed dataset receipt/);
   });
 
   it("creates attributable analysis approval and locks only approved manuscript sections", () => {
@@ -55,10 +51,7 @@ describe("trusted sensitive transitions", () => {
     project.analysisPlans = [{ id: "plan-1", title: "Approved plan", researchQuestionId: "question-1", outcomeVariable: "score", predictorVariables: ["group"], statisticalMethod: "independent-t", assumptions: [], effectSizeMeasure: "Cohen's d", significanceThreshold: 0.05, missingDataStrategy: "Complete cases", status: "Approved", state: "Approved", isPreregistered: false }];
     project.analysisOutputs = [{ id: "output-1", analysisPlanId: "plan-1", planId: "plan-1", datasetHash: "dataset-hash", executionTimestamp: "2026-01-01", softwareEnvironment: "TehqIQ Execution Engine", summaryText: "", numericResults: {}, pValues: [], effectSizes: [], assumptionChecks: [], isReproduced: true, reproducibilityHash: "hash", executionStatus: "Completed", trustedServerCreated: true, state: "Researcher Reviewed" }];
     project = seal(project, 0);
-    const analysis = applyTrustedTransition(project, request("ANALYSIS_APPROVED_FOR_MANUSCRIPT", "output-1"), actor).project;
-    expect(analysis.analysisOutputs[0]).toMatchObject({ state: "Approved for Manuscript", researcherApproval: { actor: { uid: actor.uid }, datasetHash: "dataset-hash", planId: "plan-1" } });
-    const forged = { ...analysis, analysisOutputs: analysis.analysisOutputs.map((output) => ({ ...output, numericResults: { forged: 1 } })) };
-    expect(validateTrustedTransitionIntegrity(forged).valid).toBe(false);
+    expect(()=>applyTrustedTransition(project,request("ANALYSIS_APPROVED_FOR_MANUSCRIPT","output-1"),actor)).toThrow(/governed result/);
     const sectionProject = baseProject(); sectionProject.sections = [{ ...sectionProject.sections[0], state: "Approved", status: "Approved" }];
     expect(applyTrustedTransition(sectionProject, request("MANUSCRIPT_LOCKED", sectionProject.sections[0].id), actor).project.sections[0].state).toBe("Locked");
   });

@@ -1,3 +1,4 @@
+import {GovernedAnalysisView} from "./components/views/GovernedAnalysisView";
 import React, { useState, useEffect } from "react";
 import { ProjectState, SourceRecord, CSLStyleOption, ManuscriptSection, ResearchCanvas, ResearchQuestionItem, ClaimItem, TargetOutlet, SearchExecution, SearchExecutionSource } from "./types";
 import { createEmptyProject, createDemoProject, canAddRecordToProject } from "./data/demoProject";
@@ -394,7 +395,7 @@ function MainAppContent() {
                   onUpdateProject={(updatedProject) => setProject(updatedProject)}
                   currentUserUid={user?.uid}
                 />
-                <DataLabView
+                {project.isDemoProject ? <DataLabView
                   datasets={project.datasets || []}
                   plans={project.analysisPlans || []}
                   outputs={project.analysisOutputs || []}
@@ -403,12 +404,12 @@ function MainAppContent() {
                   onRunAnalysis={handleRunAnalysis}
                   project={project}
                   onUpdateProject={(updatedProject) => setProject(updatedProject)}
-                />
+                /> : <div key={project.id+":"+(user?.uid||"anonymous")}><GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/></div>}
               </div>
             )}
 
             {activeStep === 6 && (
-              <DataLabView
+              project.isDemoProject ? <DataLabView
                 datasets={project.datasets || []}
                 plans={project.analysisPlans || []}
                 outputs={project.analysisOutputs || []}
@@ -417,7 +418,7 @@ function MainAppContent() {
                 onRunAnalysis={handleRunAnalysis}
                 project={project}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
-              />
+              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/></div>
             )}
 
             {activeStep === 7 && (

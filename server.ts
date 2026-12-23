@@ -1,3 +1,4 @@
+import {proposeAnalysis,approveAnalysis,executeAnalysis,inspectAnalysis,reviewAnalysis,revokeAnalysis} from "./src/server/governedAnalysisRoutes";
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
@@ -253,7 +254,7 @@ async function startServer() {
       const auth = req.projectAuth!;
       const validation = validateTrustedTransitionRequest(req.body, auth.role);
       if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
-      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source and passage review; trusted claim linkage remains pending. Client verification flags cannot authorize this transition."});
+      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim or analysis review. Legacy client flags cannot authorize privileged transitions or submission."});
       const projectRef = auth.projectRef as any;
       const transitionRef = projectRef.collection("stateTransitions").doc();
       const { adminDb } = getTrustedFirebaseAdmin();
@@ -364,7 +365,7 @@ Notice: TehqIQ assists researchers but does not replace subject expertise, ethic
       if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
       const { sectionTitle, canvas, sources, claims, analysisOutputs, targetWordCount, focusStyle } = requestValidation.value;
       const titleLower = (sectionTitle || "").toLowerCase();
-      if ((sources||[]).length || (claims||[]).length) return res.status(409).json({status:"failed",error:"Literature-backed drafting is pending trusted claim linkage. Client-supplied verified flags cannot authorize source or claim content."});
+      if ((sources||[]).length || (claims||[]).length || (analysisOutputs||[]).length) return res.status(409).json({status:"failed",error:"Evidence and analysis-backed drafting requires server-resolved approved provenance. Client-supplied flags cannot authorize source, claim or analysis content."});
 
       // Rule 9: Results section blocked without approved analysis outputs
       if (titleLower.includes("result")) {
@@ -441,6 +442,7 @@ Approved Analysis Outputs: ${JSON.stringify((analysisOutputs || []).filter((out:
       const requestValidation = validatePeerReviewRequest(req.body);
       if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
       const { sections, sources, analysisOutputs, reviewerRole } = requestValidation.value;
+      if ((analysisOutputs||[]).length) return res.status(409).json({status:"failed",error:"Analysis-backed peer review requires server-resolved governed outputs. Client analysis payloads are blocked."});
 
       const systemInstruction = `You are a peer reviewer specialized as: ${reviewerRole}.
 Provide 1 to 2 schema-validated, critical, constructive reviewer comments on the manuscript text and empirical data.
@@ -773,93 +775,18 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   });
 
 
-  // 5. Statistical Analysis Execution Endpoint (Phase 5 Secure Server Execution)
-  app.post("/api/analysis/execute", protectedProjectRoute(PROJECT_WRITER_ROLES, 25 * 1024 * 1024), async (req, res) => {
-    try {
-      const requestValidation = validateAnalysisRequest(req.body);
-      if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
-      const { dataset, plan, options } = requestValidation.value;
-
-      const selectedMethod = resolveAnalysisMethod(plan.statisticalMethod);
-      if (!selectedMethod || selectedMethod.availability !== "Enabled") {
-        return res.status(422).json({
-          status: "failed",
-          executionStatus: "Failed",
-          error: selectedMethod
-            ? `Analysis method '${plan.statisticalMethod}' is ${selectedMethod.availability.toLowerCase()}: ${selectedMethod.availabilityReason}`
-            : `Analysis method '${plan.statisticalMethod}' is not configured. Researcher input required.`,
-        });
-      }
-
-      // Check external Python Cloud Run Service Interface
-      if (process.env.ANALYSIS_SERVICE_URL) {
-        try {
-          const serviceResponse = await fetch(process.env.ANALYSIS_SERVICE_URL + "/execute", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dataset, plan, options }),
-          });
-          const result = await serviceResponse.json();
-          const responseValidation = validateExternalAnalysisResponse(result);
-          if (!responseValidation.valid) {
-            console.error("External analysis response validation failed:", responseValidation.errors);
-          } else {
-            const externalOutput = responseValidation.value.output as Record<string, unknown>;
-            return res.json({
-              ...responseValidation.value,
-              output: { ...externalOutput, trustedServerCreated: true },
-            });
-          }
-        } catch (serviceErr: any) {
-          console.error("Cloud Run Analysis Service Error:", serviceErr);
-          // Fall through to native statistical engine execution
-        }
-      }
-
-      // Execute real statistical analysis from raw dataset records
-      const output = executeRegisteredAnalysisMethod(plan.statisticalMethod, {
-        dataset,
-        plan,
-        outcomeVariable: options?.outcomeVariable || plan.outcomeVariable,
-        conditionVariable: options?.conditionVariable || (plan.predictorVariables && plan.predictorVariables[0]),
-        participantIdVariable: options?.participantIdVariable || "id",
-        periodVariable: options?.periodVariable,
-        sequenceVariable: options?.sequenceVariable,
-        alpha: options?.alpha || plan.significanceThreshold || 0.05,
-        isResearcherSuppliedLog: options?.isResearcherSuppliedLog || false,
-      });
-
-      if (output.executionStatus === "Failed") {
-        return res.status(400).json({
-          status: "failed",
-          executionStatus: "Failed",
-          output,
-          error: output.summaryText,
-        });
-      }
-
-      // Generate associated figures and tables using stored analysis output numbers ONLY
-      const { figures, tables } = generateAnalysisFiguresAndTables(output, dataset, plan);
-
-      res.json({
-        status: "completed",
-        executionStatus: "Completed",
-        output: { ...output, trustedServerCreated: true },
-        figures,
-        tables,
-        datasetHash: output.datasetHash,
-        planId: output.planId,
-        reproducibilityHash: output.reproducibilityHash,
-      });
-    } catch (error: any) {
-      console.error("Analysis Execution Error:", error);
-      res.status(500).json({
-        status: "failed",
-        executionStatus: "Failed",
-        error: "Statistical analysis execution failed safely.",
-      });
-    }
-  });
+  // Legacy client-payload execution is disabled: no raw data reaches an external service.
+  app.post("/api/analysis/execute", protectedProjectRoute(PROJECT_WRITER_ROLES, 25 * 1024 * 1024), (_req, res) => res.status(409).json({status:"failed",error:"Use governed local statistical execution with an exact persisted dataset and plan."}));
+  for(const [name,action] of Object.entries({propose:proposeAnalysis,approve:approveAnalysis,execute:executeAnalysis,inspect:inspectAnalysis,review:reviewAnalysis,revoke:revokeAnalysis})){
+    app.post("/api/projects/:projectId/analysis/"+name,protectedProjectRoute(["Owner"],128*1024,true),async(request,res)=>{
+      const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+      try{
+        const firestore=(auth.projectRef as any).firestore;
+        const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);
+        res.json(result);
+      }catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed local analysis failed safely."});}
+    });
+  }
 
   app.use("/api", safeApiErrorHandler);
 
