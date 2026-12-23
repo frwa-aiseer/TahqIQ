@@ -81,6 +81,7 @@ export interface DurableWorkflowRun {
   leaseToken: string | null;
   leaseExpiresAt: number | null;
   inputArtifactKeys: string[];
+  prerequisiteArtifactId?: string | null;
   outputStorage: string;
   outputStatus: "AI Suggested" | "Needs Researcher Review";
   /** Human-in-the-loop governance: orchestration runs never self-approve or chain another agent. */
@@ -100,6 +101,47 @@ export interface DurableWorkflowRun {
   auditTrail: WorkflowAuditEntry[];
 }
 
+export interface SanitizedWorkflowAuditEntry {
+  type: WorkflowAuditEventType;
+  at: string;
+  actorUid: string;
+  actorRole: ProjectRole;
+  attempt: number;
+  reason: string;
+  failureCode?: string;
+}
+
+/** Client-safe operational projection: omits leaseToken, workerId, requestDigest, and raw outputPayload. */
+export interface SanitizedWorkflowRunView {
+  operationId: string;
+  projectId: string;
+  actorUid: string;
+  actorRole: ProjectRole;
+  agentId: AgentId;
+  workflowKind: WorkflowKind;
+  stage: WorkflowStage;
+  state: DurableWorkflowRunState;
+  attempt: number;
+  maxAttempts: number;
+  leaseActive: boolean;
+  leaseExpiresAt: number | null;
+  inputArtifactKeys: string[];
+  outputStorage: string;
+  outputStatus: "AI Suggested" | "Needs Researcher Review";
+  approvalRequired: true;
+  approvalState: "Pending Researcher Review";
+  approvedByUid: null;
+  automaticNextAgent: null;
+  outputArtifactId: string | null;
+  failureCode: string | null;
+  failureReason: string | null;
+  cancellationReason: string | null;
+  cancelledByUid: string | null;
+  createdAt: string;
+  updatedAt: string;
+  auditTrail: SanitizedWorkflowAuditEntry[];
+}
+
 export interface WorkflowActorContext {
   uid: string;
   role: ProjectRole;
@@ -115,6 +157,7 @@ export interface WorkflowClaimRequest {
   artifacts: readonly WorkflowArtifact[];
   idempotencyKey: string;
   payloadDigest: string;
+  prerequisiteArtifactId?: string;
   workerId: string;
   maxAttempts?: number;
   leaseTtlMs?: number;
@@ -128,10 +171,33 @@ export interface WorkflowResumeRequest {
   stage: WorkflowStage;
   agentId: AgentId;
   artifacts: readonly WorkflowArtifact[];
+  payloadDigest?: string;
   operationId: string;
   workerId: string;
   reason: string;
   leaseTtlMs?: number;
+}
+
+export interface WorkflowQueueResumeRequest {
+  projectId: string;
+  actor: WorkflowActorContext;
+  project: Record<string, unknown>;
+  operationId: string;
+  reason: string;
+  /** Server-side prerequisite verifier invoked inside the authoritative resume path. */
+  verifyPrerequisites: (run: DurableWorkflowRun) => {
+    workflowKind: WorkflowKind;
+    stage: WorkflowStage;
+    artifacts: readonly WorkflowArtifact[];
+    payloadDigest?: string;
+  };
+}
+
+export interface WorkflowStatusRequest {
+  projectId: string;
+  actor: WorkflowActorContext;
+  project: Record<string, unknown>;
+  operationId: string;
 }
 
 export interface WorkflowCancelRequest {
@@ -175,9 +241,11 @@ export type WorkflowOrchestrationErrorCode =
   | "RUN_CANCELLED"
   | "RUN_FAILED_REQUIRES_RESUME"
   | "RUN_ALREADY_COMPLETED"
+  | "RUN_ALREADY_PENDING"
   | "MAX_RETRIES_EXCEEDED"
   | "COMPLETION_CONFLICT"
-  | "SELF_APPROVAL_PROHIBITED";
+  | "SELF_APPROVAL_PROHIBITED"
+  | "DURABLE_ORCHESTRATION_NOT_CONFIGURED";
 
 export class WorkflowOrchestrationError extends Error {
   constructor(
@@ -194,7 +262,53 @@ export type WorkflowClaimOutcome =
   | { outcome: "replayed"; run: DurableWorkflowRun; plan: WorkflowDispatchPlan };
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+const OPERATION_ID_PATTERN = /^wf-op:[a-f0-9]{48}$/;
 const DEFAULT_LEASE_TTL_MS = 60_000;
+
+export function isValidWorkflowOperationId(value: unknown): value is string {
+  return typeof value === "string" && OPERATION_ID_PATTERN.test(value);
+}
+
+/** Strip internal lease tokens, worker IDs, digests, and raw output payloads before returning to clients. */
+export function sanitizeWorkflowRunForClient(run: DurableWorkflowRun, nowMs = Date.now()): SanitizedWorkflowRunView {
+  return {
+    operationId: run.operationId,
+    projectId: run.projectId,
+    actorUid: run.actorUid,
+    actorRole: run.actorRole,
+    agentId: run.agentId,
+    workflowKind: run.workflowKind,
+    stage: run.stage,
+    state: run.state,
+    attempt: run.attempt,
+    maxAttempts: run.maxAttempts,
+    leaseActive: run.state === "Claimed" && run.leaseExpiresAt !== null && nowMs < run.leaseExpiresAt,
+    leaseExpiresAt: run.state === "Claimed" ? run.leaseExpiresAt : null,
+    inputArtifactKeys: [...run.inputArtifactKeys],
+    outputStorage: run.outputStorage,
+    outputStatus: run.outputStatus,
+    approvalRequired: true,
+    approvalState: "Pending Researcher Review",
+    approvedByUid: null,
+    automaticNextAgent: null,
+    outputArtifactId: run.outputArtifactId,
+    failureCode: run.failureCode,
+    failureReason: run.failureReason,
+    cancellationReason: run.cancellationReason,
+    cancelledByUid: run.cancelledByUid,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    auditTrail: run.auditTrail.map(({ type, at, actorUid, actorRole, attempt, reason, failureCode }) => ({
+      type,
+      at,
+      actorUid,
+      actorRole,
+      attempt,
+      reason,
+      ...(failureCode ? { failureCode } : {}),
+    })),
+  };
+}
 const MIN_LEASE_TTL_MS = 1_000;
 const MAX_LEASE_TTL_MS = 3_600_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -412,6 +526,7 @@ export class DurableWorkflowExecutor {
           leaseToken,
           leaseExpiresAt: now + leaseTtlMs,
           inputArtifactKeys: [...plan.inputArtifactKeys],
+          prerequisiteArtifactId: request.prerequisiteArtifactId ?? null,
           outputStorage: plan.outputStorage,
           outputStatus: plan.outputStatus,
           approvalRequired: true,
@@ -461,6 +576,37 @@ export class DurableWorkflowExecutor {
       }
       if (existing.state === "Failed") {
         throw new WorkflowOrchestrationError("Workflow run previously failed; use explicit audited resume to retry.", "RUN_FAILED_REQUIRES_RESUME");
+      }
+      if (existing.state === "Pending") {
+        if (existing.attempt >= existing.maxAttempts) {
+          throw new WorkflowOrchestrationError("Maximum workflow retry attempts reached.", "MAX_RETRIES_EXCEEDED");
+        }
+        const nextAttempt = existing.attempt + 1;
+        const reclaimedFromPending: DurableWorkflowRun = {
+          ...existing,
+          state: "Claimed",
+          attempt: nextAttempt,
+          workerId: request.workerId,
+          leaseToken,
+          leaseExpiresAt: now + leaseTtlMs,
+          failureCode: null,
+          failureReason: null,
+          updatedAt: nowIso,
+          auditTrail: [
+            ...existing.auditTrail,
+            {
+              type: "CLAIMED",
+              at: nowIso,
+              actorUid: request.actor.uid,
+              actorRole: persistedRole,
+              attempt: nextAttempt,
+              workerId: request.workerId,
+              reason: "Atomically claimed explicitly resumed run.",
+            },
+          ],
+        };
+        tx.set(path, reclaimedFromPending as unknown as Record<string, unknown>);
+        return { outcome: "claimed" as const, run: reclaimedFromPending, plan, leaseToken };
       }
       if (existing.state === "Claimed") {
         if (existing.leaseExpiresAt !== null && now < existing.leaseExpiresAt) {
@@ -604,7 +750,8 @@ export class DurableWorkflowExecutor {
       throw new WorkflowOrchestrationError("Invalid workflow failure parameters.", "INVALID_OPERATION_REQUEST");
     }
     const path = runPath(request.projectId, request.operationId);
-    const nowIso = new Date(this.nowMs()).toISOString();
+    const now = this.nowMs();
+    const nowIso = new Date(now).toISOString();
 
     return this.store.transaction(async (tx) => {
       const existingRaw = await tx.get(path);
@@ -619,6 +766,9 @@ export class DurableWorkflowExecutor {
       }
       if (existing.state !== "Claimed" || existing.leaseToken !== request.leaseToken || existing.workerId !== request.workerId) {
         throw new WorkflowOrchestrationError("Lease token or worker identity does not match active claim.", "LEASE_MISMATCH");
+      }
+      if (existing.leaseExpiresAt === null || now >= existing.leaseExpiresAt) {
+        throw new WorkflowOrchestrationError("Workflow lease expired before failure could be recorded.", "LEASE_EXPIRED");
       }
 
       const failed: DurableWorkflowRun = {
@@ -680,6 +830,20 @@ export class DurableWorkflowExecutor {
       const existing = assertValidStoredRun(existingRaw);
       if (existing.projectId !== request.projectId || existing.actorUid !== request.actor.uid || existing.agentId !== request.agentId) {
         throw new WorkflowOrchestrationError("Resume scope or actor mismatch.", "UNAUTHORIZED_SCOPE");
+      }
+      if (request.payloadDigest !== undefined) {
+        const expectedDigest = sha256({
+          projectId: request.projectId,
+          actorUid: request.actor.uid,
+          workflowKind: request.workflowKind,
+          stage: request.stage,
+          agentId: request.agentId,
+          artifacts: [...request.artifacts].sort((a, b) => a.key.localeCompare(b.key)),
+          payloadDigest: request.payloadDigest,
+        });
+        if (existing.requestDigest !== expectedDigest) {
+          throw new WorkflowOrchestrationError("Persisted prerequisites or payload changed since original claim; start a new operation.", "OPERATION_IDENTITY_CONFLICT");
+        }
       }
       if (existing.state === "Completed") {
         throw new WorkflowOrchestrationError("Completed workflow run cannot be resumed.", "RUN_ALREADY_COMPLETED");
@@ -769,6 +933,114 @@ export class DurableWorkflowExecutor {
       };
       tx.set(path, cancelled as unknown as Record<string, unknown>);
       return cancelled;
+    });
+  }
+
+  /** Authenticated project-scoped run status inspection (never exposes lease tokens or raw payloads). */
+  async getRunStatus(request: WorkflowStatusRequest): Promise<SanitizedWorkflowRunView> {
+    verifyProjectAndActor(request.projectId, request.actor, request.project);
+    if (!isValidWorkflowOperationId(request.operationId)) {
+      throw new WorkflowOrchestrationError("operationId must be a valid workflow operation identifier.", "INVALID_OPERATION_REQUEST");
+    }
+    const path = runPath(request.projectId, request.operationId);
+    const now = this.nowMs();
+    return this.store.transaction(async (tx) => {
+      const existingRaw = await tx.get(path);
+      if (existingRaw === null) throw new WorkflowOrchestrationError("Workflow run not found.", "RUN_NOT_FOUND");
+      const existing = assertValidStoredRun(existingRaw);
+      if (existing.projectId !== request.projectId) {
+        throw new WorkflowOrchestrationError("Workflow run does not belong to this project.", "UNAUTHORIZED_SCOPE");
+      }
+      return sanitizeWorkflowRunForClient(existing, now);
+    });
+  }
+
+  /**
+   * Explicit audited HTTP resume: re-verifies persisted prerequisites and transitions a Failed or
+   * expired-Claimed run to Pending without making any provider call or leaking a lease token.
+   */
+  async queueResume(request: WorkflowQueueResumeRequest): Promise<SanitizedWorkflowRunView> {
+    const persistedRole = verifyProjectAndActor(request.projectId, request.actor, request.project);
+    if (!isValidWorkflowOperationId(request.operationId) || !isBounded(request.reason, 5, 500)) {
+      throw new WorkflowOrchestrationError("Resume requires a valid operationId and audited reason (5-500 chars).", "INVALID_OPERATION_REQUEST");
+    }
+    const path = runPath(request.projectId, request.operationId);
+    const now = this.nowMs();
+    const nowIso = new Date(now).toISOString();
+
+    return this.store.transaction(async (tx) => {
+      const existingRaw = await tx.get(path);
+      if (existingRaw === null) throw new WorkflowOrchestrationError("Workflow run not found.", "RUN_NOT_FOUND");
+      const existing = assertValidStoredRun(existingRaw);
+      if (existing.projectId !== request.projectId) {
+        throw new WorkflowOrchestrationError("Resume project scope mismatch.", "UNAUTHORIZED_SCOPE");
+      }
+      if (existing.actorUid !== request.actor.uid && persistedRole !== "Owner") {
+        throw new WorkflowOrchestrationError("Only the originating actor or project Owner can resume a workflow run.", "UNAUTHORIZED_SCOPE");
+      }
+      if (existing.state === "Completed") {
+        throw new WorkflowOrchestrationError("Completed workflow run cannot be resumed.", "RUN_ALREADY_COMPLETED");
+      }
+      if (existing.state === "Cancelled") {
+        throw new WorkflowOrchestrationError("Cancelled workflow run cannot be resumed.", "RUN_CANCELLED");
+      }
+      if (existing.state === "Pending") {
+        throw new WorkflowOrchestrationError("Workflow run is already queued for retry.", "RUN_ALREADY_PENDING");
+      }
+      if (existing.state === "Claimed" && existing.leaseExpiresAt !== null && now < existing.leaseExpiresAt) {
+        throw new WorkflowOrchestrationError("Workflow run still has an active lease.", "LEASE_ACTIVE");
+      }
+      if (existing.attempt >= existing.maxAttempts) {
+        throw new WorkflowOrchestrationError("Maximum workflow retry attempts reached.", "MAX_RETRIES_EXCEEDED");
+      }
+
+      const verified = request.verifyPrerequisites(existing);
+      this.planOrThrow({
+        projectId: request.projectId,
+        workflowKind: verified.workflowKind,
+        stage: verified.stage,
+        agentId: existing.agentId,
+        role: persistedRole,
+        artifacts: verified.artifacts,
+      });
+      if (verified.payloadDigest !== undefined) {
+        const expectedDigest = sha256({
+          projectId: existing.projectId,
+          actorUid: existing.actorUid,
+          workflowKind: verified.workflowKind,
+          stage: verified.stage,
+          agentId: existing.agentId,
+          artifacts: [...verified.artifacts].sort((a, b) => a.key.localeCompare(b.key)),
+          payloadDigest: verified.payloadDigest,
+        });
+        if (existing.requestDigest !== expectedDigest) {
+          throw new WorkflowOrchestrationError("Persisted prerequisite content changed since original claim; start a new operation.", "OPERATION_IDENTITY_CONFLICT");
+        }
+      }
+
+      const queued: DurableWorkflowRun = {
+        ...existing,
+        state: "Pending",
+        workerId: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        failureCode: null,
+        failureReason: null,
+        updatedAt: nowIso,
+        auditTrail: [
+          ...existing.auditTrail,
+          {
+            type: "RESUMED",
+            at: nowIso,
+            actorUid: request.actor.uid,
+            actorRole: persistedRole,
+            attempt: existing.attempt,
+            reason: request.reason.trim(),
+          },
+        ],
+      };
+      tx.set(path, queued as unknown as Record<string, unknown>);
+      return sanitizeWorkflowRunForClient(queued, now);
     });
   }
 

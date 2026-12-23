@@ -305,6 +305,16 @@ export function parseAndValidateModelJson<T>(text: string | undefined, validator
   catch { return failure("Model returned invalid JSON."); }
 }
 
+export function validateWorkflowReasonRequest(value: unknown, actionLabel: string): ValidationResult<{ reason: string }> {
+  if (!object(value) || !hasOnlyKeys(value, ["reason"])) {
+    return failure(`${actionLabel} request must contain only a bounded reason.`);
+  }
+  if (!boundedString(value.reason, 5, 500)) {
+    return failure(`${actionLabel} reason must be 5 to 500 characters.`);
+  }
+  return success({ reason: value.reason.trim() });
+}
+
 export function validateExternalAnalysisResponse(value: unknown): ValidationResult<Record<string, unknown>> {
   if (!object(value) || value.status !== "completed" || value.executionStatus !== "Completed" || !object(value.output) ||
       !Array.isArray(value.figures) || !Array.isArray(value.tables) || !boundedString(value.datasetHash, 1, 500) ||

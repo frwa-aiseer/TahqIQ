@@ -7,6 +7,7 @@ import { validateSearchStrategyRouteRequest, type SearchStrategyRouteRequest } f
 import {
   digestWorkflowPayload,
   resolveSearchWorkflowKind,
+  WorkflowOrchestrationError,
   type DurableWorkflowExecutor,
   type DurableWorkflowRunState,
 } from "./durableWorkflowOrchestrator";
@@ -399,6 +400,8 @@ export async function executeSearchStrategyServerRoute(params: {
   maxOutputTokens?: number;
   getGateway: (verifyOpenRouterInput?: OpenRouterTrustBinding["verifyInput"]) => Promise<AiGateway>;
   orchestrationExecutor?: DurableWorkflowExecutor;
+  /** When true (production server route), fails closed if no durable orchestration store is configured. */
+  requireOrchestration?: boolean;
   workerId?: string;
   now?: () => string;
 }): Promise<SearchStrategyServerRouteResult> {
@@ -534,6 +537,13 @@ export async function executeSearchStrategyServerRoute(params: {
     ? { openRouterEligible: true, sensitivity: classification.sensitivity, operationId: classification.operationId }
     : { openRouterEligible: false, sensitivity, reasonCode: (classification as OpenRouterSafeClassificationDenied).reasonCode };
 
+  if (params.requireOrchestration && !params.orchestrationExecutor) {
+    throw new WorkflowOrchestrationError(
+      "Durable workflow orchestration store is Not Configured; refusing fail-open execution.",
+      "DURABLE_ORCHESTRATION_NOT_CONFIGURED",
+    );
+  }
+
   if (params.orchestrationExecutor) {
     const workflowKind = resolveSearchWorkflowKind(resolvedQuestion.studyType);
     const payloadDigest = digestWorkflowPayload({
@@ -559,6 +569,7 @@ export async function executeSearchStrategyServerRoute(params: {
         ],
         idempotencyKey: reqBody.idempotencyKey,
         payloadDigest,
+        prerequisiteArtifactId: resolvedQuestion.question.id,
         workerId: params.workerId || `tehqiq-server-${process.pid}`,
       },
       async () => {

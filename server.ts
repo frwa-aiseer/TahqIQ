@@ -49,6 +49,12 @@ import { AiBudgetGuard, InMemoryAiBudgetStore, parseAiBudgetPolicy, parseAiPrici
 import { DurableOpenRouterSpendGate, FirestoreAtomicSpendStore, parseOpenRouterSpendPolicy } from "./src/server/openRouterSpendGate";
 import { executeSearchStrategyServerRoute, SearchStrategyRouteValidationError } from "./src/server/openRouterInputClassifier";
 import { DurableWorkflowExecutor, FirestoreAtomicWorkflowStore, WorkflowOrchestrationError } from "./src/server/durableWorkflowOrchestrator";
+import {
+  handleCancelWorkflowRun,
+  handleGetWorkflowRunStatus,
+  handleResumeWorkflowRun,
+  workflowOrchestrationHttpStatus,
+} from "./src/server/workflowRunRoutes";
 
 dotenv.config();
 
@@ -612,13 +618,81 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
+  function getDurableWorkflowExecutor(req: AuthenticatedProjectRequest): DurableWorkflowExecutor | undefined {
+    const projectRef = req.projectAuth!.projectRef as any;
+    return projectRef.firestore?.runTransaction
+      ? new DurableWorkflowExecutor(new FirestoreAtomicWorkflowStore(projectRef.firestore))
+      : undefined;
+  }
+
+  function respondWorkflowOrchestrationError(res: express.Response, error: WorkflowOrchestrationError) {
+    return res.status(workflowOrchestrationHttpStatus(error.code)).json({
+      status: "failed",
+      error: error.message,
+      failureCode: error.code,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+
+  app.get("/api/projects/:projectId/workflow-runs/:operationId", protectedProjectRoute(ALL_PROJECT_ROLES, 16 * 1024), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    try {
+      const result = await handleGetWorkflowRunStatus({
+        projectId: req.projectAuth!.projectId,
+        actor: { uid: req.projectAuth!.actor.uid, role: req.projectAuth!.role },
+        project: req.projectAuth!.project,
+        operationId: req.params.operationId,
+        executor: getDurableWorkflowExecutor(req),
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      console.error("Workflow Run Status Error:", error);
+      res.status(500).json({ status: "failed", error: "Workflow run status lookup failed safely." });
+    }
+  });
+
+  app.post("/api/projects/:projectId/workflow-runs/:operationId/cancel", protectedProjectRoute(PROJECT_WRITER_ROLES, 16 * 1024), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    try {
+      const result = await handleCancelWorkflowRun({
+        projectId: req.projectAuth!.projectId,
+        actor: { uid: req.projectAuth!.actor.uid, role: req.projectAuth!.role },
+        project: req.projectAuth!.project,
+        operationId: req.params.operationId,
+        body: req.body,
+        executor: getDurableWorkflowExecutor(req),
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      console.error("Workflow Run Cancel Error:", error);
+      res.status(500).json({ status: "failed", error: "Workflow run cancellation failed safely." });
+    }
+  });
+
+  app.post("/api/projects/:projectId/workflow-runs/:operationId/resume", protectedProjectRoute(PROJECT_WRITER_ROLES, 16 * 1024), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    try {
+      const result = await handleResumeWorkflowRun({
+        projectId: req.projectAuth!.projectId,
+        actor: { uid: req.projectAuth!.actor.uid, role: req.projectAuth!.role },
+        project: req.projectAuth!.project,
+        operationId: req.params.operationId,
+        body: req.body,
+        executor: getDurableWorkflowExecutor(req),
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      console.error("Workflow Run Resume Error:", error);
+      res.status(500).json({ status: "failed", error: "Workflow run resume failed safely." });
+    }
+  });
+
   app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     try {
-      const projectRef = req.projectAuth!.projectRef as any;
-      const orchestrationExecutor = projectRef.firestore?.runTransaction
-        ? new DurableWorkflowExecutor(new FirestoreAtomicWorkflowStore(projectRef.firestore))
-        : undefined;
       const result = await executeSearchStrategyServerRoute({
         projectId: req.projectAuth!.projectId,
         actor: gatewayActor(req),
@@ -626,7 +700,8 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
         body: req.body,
         maxOutputTokens: Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096),
         getGateway: (verifyOpenRouterInput) => getAiGateway(req, verifyOpenRouterInput),
-        orchestrationExecutor,
+        orchestrationExecutor: getDurableWorkflowExecutor(req),
+        requireOrchestration: true,
       });
       res.json(result);
     } catch (error: any) {
@@ -637,16 +712,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
           ...(error.errors ? { errors: error.errors } : {}),
         });
       }
-      if (error instanceof WorkflowOrchestrationError) {
-        const forbidden = ["UNAUTHORIZED_SCOPE", "PROJECT_INTEGRITY_INVALID", "PREREQUISITES_BLOCKED", "SELF_APPROVAL_PROHIBITED"].includes(error.code);
-        const badRequest = error.code === "INVALID_OPERATION_REQUEST";
-        return res.status(badRequest ? 400 : forbidden ? 403 : 409).json({
-          status: "failed",
-          error: error.message,
-          failureCode: error.code,
-          ...(error.details ? { details: error.details } : {}),
-        });
-      }
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
       console.error("Search Strategy Agent Error:", error);
       gatewayFailure(res, error, "Search strategy proposal failed safely. No search was executed.");
     }
