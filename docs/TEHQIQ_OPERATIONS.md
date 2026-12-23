@@ -156,6 +156,8 @@ The rich parser and provenance-preserving transcription clients use their own co
 
 [embeddingProvider.ts](../src/lib/embeddingProvider.ts) records provider/model/config, document/chunk hashes, timestamps, and index versions. [evidenceRetrievalService.ts](../src/lib/evidenceRetrievalService.ts) still ranks lexical overlap from supplied chunks; configuring an embedding endpoint does not turn it into semantic/vector retrieval.
 
+**R03f authoritative verification:** `/source-check` transmits only the exact public DOI to Crossref after owner confirmation (10-second timeout, 256 KiB bounded response, no redirects). Result stores exact matched bibliographic fields, retrieved time, response SHA-256, and registry integrity status. Missing, adverse, unavailable, mismatched or incomplete relations hold approval; registry absence of an adverse relation is not universal clearance. `/source-approve` requires explicit identity review, latest completed check within 24h, current source receipt/approval/actor and revision; `/evidence-approve` requires current source approval, immutable relevant passage review, canonical document/chunk hashes, exact location and explicit researcher approval. Only approved EvidenceRecord is added with no claim linkage. Legacy v1 with unaudited verification flags cannot silently migrate. v2 source and evidence collections are read-only for direct clients; use the governed server actions. R04 trusted claim linkage and final publication approval are pending, so real literature-backed drafting/insertion and submission-ready export are explicitly blocked; Draft Review remains available. No live provider or production identity acceptance yet.
+
 ## 7. Tests and release gates
 
 Required local verification:

@@ -123,6 +123,10 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     await assertFails(setDoc(doc(firestore,"projects/forged-project"),{...project("owner-a",{"owner-a":"Owner"}),trustedTransitionIntegrity:{revision:1,digest:"forged",trustedServerCreated:true}}));
   });
 
+  it("prevents owners and coauthors from rewriting v2 sealed source/evidence fields while permitting ordinary edits",async()=>{
+    await environment.withSecurityRulesDisabled(async context=>{await updateDoc(doc(context.firestore(),"projects/project-a"),{trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"synthetic-seal",trustedServerCreated:true},sources:[{id:"s1",verificationState:"Verified"}],evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified"}]});});
+    for(const uid of ["owner-a","coauthor-a"]){const db=environment.authenticatedContext(uid).firestore(),ref=doc(db,"projects/project-a");await assertFails(updateDoc(ref,{sources:[{id:"s1",verificationState:"Verified",title:"forged"}]}));await assertFails(updateDoc(ref,{evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified",exactPassage:"forged"}]}));await assertSucceeds(updateDoc(ref,{title:"Ordinary edit"}));}
+  });
   it("denies all client access to durable orchestration and spend state", async () => {
     const paths = [
       "workflowOrchestrationProjects/project-hash/runs/operation-hash",
@@ -131,6 +135,10 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
       "workflowOrchestrationProjects/project-hash/literatureImports/operation-hash",
       "workflowOrchestrationProjects/project-hash/literatureDocuments/doc-hash",
       "workflowOrchestrationProjects/project-hash/literaturePassageReviews/review-hash",
+      "workflowOrchestrationProjects/project-hash/sourceRegistryChecks/check-hash",
+      "workflowOrchestrationProjects/project-hash/latestSourceRegistryChecks/source-hash",
+      "workflowOrchestrationProjects/project-hash/sourceRegistryApprovals/check-hash",
+      "workflowOrchestrationProjects/project-hash/passageEvidenceApprovals/evidence-hash",
       "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
     ];
     await environment.withSecurityRulesDisabled(async (context) => {

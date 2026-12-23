@@ -578,6 +578,7 @@ export interface TrustedStateTransitionRecord extends StateTransitionRecord {
 }
 
 export interface TrustedTransitionIntegrity {
+  schemaVersion?: 2;
   revision: number;
   digest: string;
   lastTransitionId: string;
@@ -720,6 +721,7 @@ export interface SourceRecord {
   fieldConflicts?: SourceFieldConflict[];
   preferredFieldSources?: Record<string, string>;
   verificationDate?: string;
+  governedVerification?: { checkId:string; transitionId:string; receiptDigest:string; sourceDigest:string; registryResponseHash:string; actorUid:string; approvedAt:string };
   retractionWarning?: boolean;
   correctionNotice?: string;
   integrityVerification?: SourceIntegrityVerification;
@@ -756,6 +758,7 @@ export interface EvidenceResearcherReview {
 export interface EvidenceRecord {
   evidenceId: string;
   sourceId: string;
+  governedProvenance?: { documentId:string; chunkHash:string; sourceLocation:string; characterStart:number; characterEnd:number; sourceCheckId:string; receiptDigest:string; transitionId:string };
   documentVersion: string;
   documentHash: string;
   exactPassage: string;

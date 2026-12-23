@@ -45,6 +45,9 @@ function sourceAllowedForProject(project: ProjectState, source: SourceRecord): b
  * into insertable evidence automatically.
  */
 export function getInsertableLiteratureEvidence(project: ProjectState): InsertableLiteratureEvidence[] {
+  // Governed evidence approval does not authorize claim linkage or manuscript text.
+  // Real-project insertion remains blocked until the dedicated audited claim gate.
+  if (!project.isDemoProject) return [];
   const sources = project.sources || [];
   const result: InsertableLiteratureEvidence[] = [];
   const seen = new Set<string>();

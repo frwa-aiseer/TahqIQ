@@ -1,3 +1,4 @@
+import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, type RegistryCheck } from "./governedSourceRegistry";
 import { hasPdfMagic, localPdfParser, MAX_PDF_BYTES } from "./localPdfParser";
 import { createHash } from "node:crypto";
 import { routeDocumentIngestion } from "../lib/documentIngestionRouter";
@@ -7,7 +8,7 @@ import { normalizeDoi } from "../lib/metadataProviders";
 import { normalizeArxivId } from "../lib/specialistDiscoveryProviders";
 import { approveSearchStrategyProposal, type SearchStrategyProposal } from "../lib/searchStrategyAgent";
 import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } from "../lib/literatureRetrievalAgent";
-import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk } from "../types";
+import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk, EvidenceRecord, TrustedTransitionIntegrity } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
 import type { AiGateway, OpenRouterTrustBinding } from "./aiGateway";
@@ -238,7 +239,7 @@ export async function importReviewedLiterature(ctx: Context, body: unknown, now 
     const updated={...project,sources,searchExecutions:[execution,...(project.searchExecutions || []).filter(e=>e.searchId!==execution.searchId)],version:version+1,updatedAt:timestamp};
     const afterHash=hashPrivilegedState(updated);
     const receipt:ImportReceipt={projectId:ctx.projectId,proposalOperationId:op,retrievalOperationId:retrieval.operationId,resultDigest:retrieval.resultDigest,dispositionDigest:digest(disposition),actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,importedAt:timestamp,transitionId,beforeHash,afterHash,revision:revision+1,projectVersion:version+1,addedSourceIds,matched};
-    const integrity={revision:revision+1,digest:afterHash,lastTransitionId:transitionId,updatedAt:timestamp,trustedServerCreated:true};
+    const integrity={...(project.trustedTransitionIntegrity?.schemaVersion===2?{schemaVersion:2 as const}:{}),revision:revision+1,digest:afterHash,lastTransitionId:transitionId,updatedAt:timestamp,trustedServerCreated:true};
     tx.set(`projects/${ctx.projectId}`,{...updated,trustedTransitionIntegrity:integrity});
     tx.create(`projects/${ctx.projectId}/stateTransitions/${transitionId}`,{id:transitionId,projectId:ctx.projectId,transitionType:"LITERATURE_METADATA_IMPORTED",entityType:"Source",entityId:op,fromState:"Reviewed",toState:"Imported Unverified",actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,timestamp,reason:disposition.rationale,evidenceRecordIds:[],trustedServerCreated:true,immutable:true,beforeHash,afterHash});
     tx.create(`projects/${ctx.projectId}/versions/${transitionId}`,{id:transitionId,version:version+1,timestamp,createdByUid:ctx.actor.uid,createdByEmail:ctx.actor.email!,summary:"Governed unverified literature metadata import",titleSnapshot:project.title || "",sectionCountSnapshot:project.sections?.length || 0});
@@ -274,7 +275,7 @@ async function requireImportedSource(ctx:Context,tx:WorkflowTransaction,op:strin
   // New and matched sources must still correspond to the immutable provider identity;
   // the actual current title is not accepted as citation provenance.
   if(!exactSourceMatch(sources[0],original))return error("Current source no longer matches reviewed provider identity.");
-  return {record:records[0],receiptDigest:digest(receipt),sourceDigest:digest(records[0])};
+  return {record:records[0],source:sources[0],project,receiptDigest:digest(receipt),sourceDigest:digest(records[0])};
 }
 function documentSummary(doc:CorpusDocument){return {documentId:doc.documentId,projectId:doc.projectId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,documentHash:doc.documentHash,documentVersion:doc.documentVersion,filename:doc.job.filename,format:doc.job.formatCategory,chunkCount:doc.chunks.length,parser:doc.job.parserProvenance,rightsBasis:doc.rightsBasis,createdAt:doc.createdAt,warnings:doc.warnings};}
 export async function uploadGovernedLiteratureDocument(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
@@ -365,6 +366,108 @@ export async function reviewGovernedLiteraturePassage(ctx:Context,body:unknown,n
       if(digest(comparable)!==digest(record))return error("Conflicting immutable passage review.","OPERATION_IDENTITY_CONFLICT");return {status:"reviewed",record:prior,replayed:true};
     }
     tx.create(path,record);return {status:"reviewed",record,replayed:false};
+  });
+}
+
+const CHECK_TTL_MS=24*60*60*1000;
+const sourceCheckPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/sourceRegistryChecks/${id}`;
+const sourceLatestPath=(ctx:Context,op:string,sourceId:string)=>`${root(ctx.projectId)}/latestSourceRegistryChecks/${digest({op,sourceId})}`;
+const sourceApprovalPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/sourceRegistryApprovals/${id}`;
+function checkIdValid(value:unknown):value is string{return typeof value==="string" && /^srcchk-[a-f0-9]{48}$/.test(value);}
+function revisions(body:Record<string,unknown>){return Number.isSafeInteger(body.expectedRevision)&&Number(body.expectedRevision)>=0&&Number.isSafeInteger(body.expectedVersion)&&Number(body.expectedVersion)>=1;}
+function requireVersion(project:ProjectState,body:Record<string,unknown>){if(project.submissionState==="Submission Ready" || (project.version||1)!==body.expectedVersion || (project.trustedTransitionIntegrity?.revision||0)!==body.expectedRevision)return error("Project version/revision changed or locked. Reload before approval.","OPERATION_IDENTITY_CONFLICT");}
+function checkIdentity(binding:Awaited<ReturnType<typeof requireImportedSource>>){
+  const expected=registryIdentity(binding.record),current=registryIdentity(binding.source);
+  if(!registryIdentityMatches(expected,current))return error("Exact current bibliographic identity must match the imported receipt and include DOI, title, authors, year and venue.");
+  return expected!;
+}
+export async function checkGovernedSourceRegistry(ctx:Context,body:unknown,fetchImpl:typeof fetch=fetch,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalOperationId","sourceId","checkKey","confirmedPublicRegistryLookup"])||!boundedId(body.sourceId)||typeof body.checkKey!=="string"||! /^(?:[a-zA-Z0-9_-]{8,100})$/.test(body.checkKey)||body.confirmedPublicRegistryLookup!==true)return error("Explicit public exact DOI lookup consent and operation key required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),sourceId=body.sourceId as string,id=`srcchk-${digest({op,sourceId,key:body.checkKey,actorUid:ctx.actor.uid}).slice(0,48)}`,store=requireStore(ctx);
+  const claimed=await store.transaction(async tx=>{
+    const binding=await requireImportedSource(ctx,tx,op,sourceId),identity=checkIdentity(binding),path=sourceCheckPath(ctx,id);
+    const old=await tx.get(path);
+    if(old!==null){
+      if(!obj(old)||old.projectId!==ctx.projectId||old.actorUid!==ctx.actor.uid||old.actorEmail!==ctx.actor.email||old.proposalOperationId!==op||old.sourceId!==sourceId||old.sourceDigest!==binding.sourceDigest||old.receiptDigest!==binding.receiptDigest||old.identityDigest!==digest(identity))return error("Registry check operation conflicts with current source.","OPERATION_IDENTITY_CONFLICT");
+      if(old.state!=="Completed"||!obj(old.result)||old.resultDigest!==digest(old.result))return error("Registry operation is incomplete; start a new explicitly authorized check.","OPERATION_IDENTITY_CONFLICT");
+      return {binding,identity,prior:old};
+    }
+    const record={projectId:ctx.projectId,proposalOperationId:op,sourceId,checkId:id,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,sourceDigest:binding.sourceDigest,receiptDigest:binding.receiptDigest,identityDigest:digest(identity),state:"Pending",createdAt:now()};
+    tx.create(path,record);tx.set(sourceLatestPath(ctx,op,sourceId),{checkId:id,actorUid:ctx.actor.uid,state:"Pending"});
+    return {binding,identity,prior:null};
+  });
+  if(claimed.prior)return {status:"checked",checkId:id,result:claimed.prior.result as unknown as RegistryCheck,replayed:true};
+  const result=JSON.parse(JSON.stringify(await checkCrossrefRegistry(claimed.identity,fetchImpl,now))) as RegistryCheck;
+  return store.transaction(async tx=>{
+    const binding=await requireImportedSource(ctx,tx,op,sourceId),current=checkIdentity(binding);
+    const path=sourceCheckPath(ctx,id),old=await tx.get(path),latest=await tx.get(sourceLatestPath(ctx,op,sourceId));
+    if(!obj(old)||old.state!=="Pending"||!obj(latest)||latest.checkId!==id||binding.sourceDigest!==claimed.binding.sourceDigest||binding.receiptDigest!==claimed.binding.receiptDigest||digest(current)!==digest(claimed.identity))return error("Registry check became stale before recording result.","OPERATION_IDENTITY_CONFLICT");
+    tx.set(path,{...old,state:"Completed",result,resultDigest:digest(result),completedAt:now()});tx.set(sourceLatestPath(ctx,op,sourceId),{checkId:id,actorUid:ctx.actor.uid,state:"Completed"});
+    return {status:"checked",checkId:id,result,replayed:false};
+  });
+}
+async function verifiedRegistryCheck(ctx:Context,tx:WorkflowTransaction,op:string,sourceId:string,id:string,binding:Awaited<ReturnType<typeof requireImportedSource>>,now:string){
+  const check=await tx.get(sourceCheckPath(ctx,id)),latest=await tx.get(sourceLatestPath(ctx,op,sourceId));
+  if(!obj(check)||check.state!=="Completed"||check.projectId!==ctx.projectId||check.checkId!==id||check.actorUid!==ctx.actor.uid||check.actorEmail!==ctx.actor.email||check.proposalOperationId!==op||check.sourceId!==sourceId||check.receiptDigest!==binding.receiptDigest||check.sourceDigest!==binding.sourceDigest||check.identityDigest!==digest(checkIdentity(binding))||!obj(check.result)||check.resultDigest!==digest(check.result)||!obj(latest)||latest.checkId!==id||latest.state!=="Completed")return error("Current attributable completed registry check required.");
+  const result=check.result as unknown as RegistryCheck,age=Date.parse(now)-Date.parse(result.retrievedAt);
+  if(result.status!=="Match"||!result.responseSha256||!SHA256.test(result.responseSha256)||result.integrity?.status!=="Clear"||!registryIdentityMatches(checkIdentity(binding),result.metadata||null)||!Number.isFinite(age)||age<0||age>CHECK_TTL_MS)return error("Registry check is stale, mismatched, or adverse. Source remains pending.");
+  return result;
+}
+function upgradeSeal(project:ProjectState,updated:ProjectState,id:string,timestamp:string):ProjectState{
+  const prior=project.trustedTransitionIntegrity;
+  if(!prior||!prior.trustedServerCreated)return error("Existing audited import seal required.");
+  if(prior.schemaVersion!==2 && ((project.sources||[]).some(s=>s.verificationState==="Verified"||s.state==="Metadata Verified")||(project.evidenceRecords||[]).some(e=>e.verification==="Researcher Verified"||e.researcherReview?.status==="Verified")||(project.claims||[]).some(c=>c.verificationStatus==="Verified"||c.state==="Verified")))return error("Legacy verified state lacks authoritative literature receipts; cannot silently migrate.");
+  const integrity:TrustedTransitionIntegrity={schemaVersion:2,revision:prior.revision+1,digest:"",lastTransitionId:id,updatedAt:timestamp,trustedServerCreated:true};
+  const sealed={...updated,version:(project.version||1)+1,updatedAt:timestamp,trustedTransitionIntegrity:integrity};
+  return {...sealed,trustedTransitionIntegrity:{...integrity,digest:hashPrivilegedState(sealed)}};
+}
+function persistGovernedTransition(ctx:Context,tx:WorkflowTransaction,project:ProjectState,sealed:ProjectState,id:string,entityId:string,kind:"GOVERNED_SOURCE_VERIFIED"|"GOVERNED_PASSAGE_VERIFIED",rationale:string){
+  const timestamp=sealed.updatedAt;
+  tx.set(`projects/${ctx.projectId}`,sealed as unknown as Record<string,unknown>);
+  tx.create(`projects/${ctx.projectId}/stateTransitions/${id}`,{id,projectId:ctx.projectId,transitionType:kind,entityType:kind==="GOVERNED_SOURCE_VERIFIED"?"Source":"Evidence",entityId,fromState:"Pending Review",toState:kind==="GOVERNED_SOURCE_VERIFIED"?"Metadata Verified":"Researcher Verified",actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,timestamp,reason:rationale,evidenceRecordIds:kind==="GOVERNED_PASSAGE_VERIFIED"?[entityId]:[],trustedServerCreated:true,immutable:true,beforeHash:hashPrivilegedState(project),afterHash:sealed.trustedTransitionIntegrity!.digest});
+  tx.create(`projects/${ctx.projectId}/versions/${id}`,{id,version:sealed.version!,timestamp,createdByUid:ctx.actor.uid,createdByEmail:ctx.actor.email!,summary:kind,titleSnapshot:project.title||"",sectionCountSnapshot:project.sections?.length||0});
+}
+export async function approveGovernedSourceRegistry(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalOperationId","sourceId","checkId","confirmedIdentity","rationale","expectedRevision","expectedVersion"])||!boundedId(body.sourceId)||!checkIdValid(body.checkId)||body.confirmedIdentity!==true||!text(body.rationale)||!revisions(body))return error("Explicit identity review, exact check and current revision/version required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),sourceId=body.sourceId as string,id=body.checkId as string,timestamp=now();
+  return requireStore(ctx).transaction(async tx=>{
+    const binding=await requireImportedSource(ctx,tx,op,sourceId),project=binding.project,result=await verifiedRegistryCheck(ctx,tx,op,sourceId,id,binding,timestamp);
+    const path=sourceApprovalPath(ctx,id),prior=await tx.get(path),transitionId=`source-verified-${digest(id).slice(0,48)}`;
+    if(prior!==null){if(!obj(prior)||prior.projectId!==ctx.projectId||prior.sourceId!==sourceId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||binding.source.governedVerification?.checkId!==id||binding.source.verificationState!=="Verified")return error("Conflicting source approval receipt.","OPERATION_IDENTITY_CONFLICT");await verifyGovernedSourceApproval(ctx,tx,op,sourceId,timestamp);return {status:"verified",receipt:prior,replayed:true,projectVersion:project.version||1};}
+    requireVersion(project,body);
+    const governedVerification={checkId:id,transitionId,receiptDigest:binding.receiptDigest,sourceDigest:binding.sourceDigest,registryResponseHash:result.responseSha256!,actorUid:ctx.actor.uid,approvedAt:timestamp};
+    const source:SourceRecord={...binding.source,state:"Metadata Verified",verificationState:"Verified",verificationDate:timestamp,integrityVerification:result.integrity,governedVerification};
+    const sealed=upgradeSeal(project,{...project,sources:project.sources.map(s=>s.id===sourceId?source:s)},transitionId,timestamp);
+    const receipt={projectId:ctx.projectId,proposalOperationId:op,sourceId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,checkId:id,transitionId,sourceDigest:binding.sourceDigest,receiptDigest:binding.receiptDigest,registryResponseHash:result.responseSha256!,rationale:String(body.rationale).trim(),approvedAt:timestamp};
+    persistGovernedTransition(ctx,tx,project,sealed,transitionId,sourceId,"GOVERNED_SOURCE_VERIFIED",receipt.rationale);tx.create(path,receipt);
+    return {status:"verified",receipt,replayed:false,projectVersion:sealed.version};
+  });
+}
+async function verifyGovernedSourceApproval(ctx:Context,tx:WorkflowTransaction,op:string,sourceId:string,now:string){
+  const binding=await requireImportedSource(ctx,tx,op,sourceId),s=binding.source,v=s.governedVerification;
+  if(binding.project.trustedTransitionIntegrity?.schemaVersion!==2||s.verificationState!=="Verified"||s.state!=="Metadata Verified"||!v||!checkIdValid(v.checkId)||v.actorUid!==ctx.actor.uid||v.receiptDigest!==binding.receiptDigest||v.sourceDigest!==binding.sourceDigest)return error("Source remains pending authoritative registry approval.");
+  const approved=await tx.get(sourceApprovalPath(ctx,v.checkId)),audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${v.transitionId}`);
+  const result=await verifiedRegistryCheck(ctx,tx,op,sourceId,v.checkId,binding,now);
+  if(!obj(approved)||approved.projectId!==ctx.projectId||approved.proposalOperationId!==op||approved.sourceId!==sourceId||approved.actorUid!==ctx.actor.uid||approved.actorEmail!==ctx.actor.email||approved.checkId!==v.checkId||approved.transitionId!==v.transitionId||approved.sourceDigest!==v.sourceDigest||approved.receiptDigest!==v.receiptDigest||approved.registryResponseHash!==v.registryResponseHash||result.responseSha256!==v.registryResponseHash||!obj(audit)||audit.projectId!==ctx.projectId||audit.actorUid!==ctx.actor.uid||audit.entityId!==sourceId||audit.transitionType!=="GOVERNED_SOURCE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Authoritative source approval audit is invalid.");
+  return {...binding,checkId:v.checkId};
+}
+export async function approveGovernedPassageEvidence(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+  if(!exact(body,["proposalOperationId","documentId","chunkId","expectedDocumentHash","expectedChunkHash","confirmedExactPassage","rationale","expectedRevision","expectedVersion"])||typeof body.documentId!=="string"||!docIdPattern.test(body.documentId)||typeof body.chunkId!=="string"||!/^chunk-[a-f0-9]{24}$/.test(body.chunkId)||typeof body.expectedDocumentHash!=="string"||!SHA256.test(body.expectedDocumentHash)||typeof body.expectedChunkHash!=="string"||!SHA256.test(body.expectedChunkHash)||body.confirmedExactPassage!==true||!text(body.rationale)||!revisions(body))return error("Explicit exact passage/hash review and current revision/version required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),documentId=body.documentId as string,timestamp=now();
+  return requireStore(ctx).transaction(async tx=>{
+    const doc=await validatedDocument(ctx,tx,op,documentId,await tx.get(documentPath(ctx,documentId))),chunk=doc.chunks.find(c=>c.chunkId===body.chunkId);
+    if(!chunk||body.expectedDocumentHash!==doc.documentHash||body.expectedChunkHash!==hashBytes(Buffer.from(chunk.text,"utf8")))return error("Exact indexed passage/document hash mismatch.");
+    const source=await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp),project=source.project;
+    const review=await tx.get(`${root(ctx.projectId)}/literaturePassageReviews/${digest({documentId,chunkId:chunk.chunkId})}`);
+    if(!obj(review)||review.projectId!==ctx.projectId||review.proposalOperationId!==op||review.documentId!==documentId||review.sourceId!==doc.sourceId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.decision!=="Relevant"||review.documentHash!==doc.documentHash||review.documentVersion!==doc.documentVersion||review.chunkId!==chunk.chunkId||review.exactPassage!==chunk.text||review.sourceLocation!==chunk.surroundingContext.sourceLocation||review.characterStart!==chunk.surroundingContext.characterStart||review.characterEnd!==chunk.surroundingContext.characterEnd||review.receiptDigest!==doc.receiptDigest||review.immutable!==true || (review.chunkHash!==undefined&&review.chunkHash!==body.expectedChunkHash))return error("Exact immutable positive relevance review required.");
+    const evidenceId=`evidence-${digest({projectId:ctx.projectId,documentId,chunkId:chunk.chunkId}).slice(0,48)}`,path=`${root(ctx.projectId)}/passageEvidenceApprovals/${evidenceId}`,prior=await tx.get(path),transitionId=`passage-verified-${digest(evidenceId).slice(0,48)}`;
+    if(prior!==null){const existing=(project.evidenceRecords||[]).find(e=>e.evidenceId===evidenceId);if(!obj(prior)||prior.projectId!==ctx.projectId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||!existing||prior.evidenceDigest!==digest(existing)||existing.verification!=="Researcher Verified")return error("Conflicting evidence approval receipt.","OPERATION_IDENTITY_CONFLICT");const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${transitionId}`);if(!obj(audit)||audit.projectId!==ctx.projectId||audit.entityId!==evidenceId||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit invalid.");return {status:"verified",evidence:existing,replayed:true,projectVersion:project.version||1};}
+    requireVersion(project,body);
+    if((project.evidenceRecords||[]).some(e=>e.evidenceId===evidenceId))return error("Existing evidence ID lacks immutable approval receipt.");
+    const evidence:EvidenceRecord=JSON.parse(JSON.stringify({evidenceId,sourceId:doc.sourceId,documentVersion:doc.documentVersion,documentHash:doc.documentHash,exactPassage:chunk.text,page:chunk.page!==undefined?String(chunk.page):undefined,section:chunk.section,paragraphOrChunkRef:chunk.chunkId,extractionMethod:"Researcher Selected",extractedBy:ctx.actor.uid,confidence:1,verification:"Researcher Verified",researcherReview:{status:"Verified",reviewedBy:ctx.actor.uid,reviewedAt:timestamp,notes:String(body.rationale).trim()},linkedClaimIds:[],createdAt:timestamp,updatedAt:timestamp,governedProvenance:{documentId,chunkHash:body.expectedChunkHash,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,sourceCheckId:source.checkId,receiptDigest:doc.receiptDigest,transitionId}}));
+    const sealed=upgradeSeal(project,{...project,evidenceRecords:[...(project.evidenceRecords||[]),evidence]},transitionId,timestamp);
+    persistGovernedTransition(ctx,tx,project,sealed,transitionId,evidenceId,"GOVERNED_PASSAGE_VERIFIED",String(body.rationale).trim());tx.create(path,{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalOperationId:op,documentId,evidenceId,sourceId:doc.sourceId,transitionId,evidenceDigest:digest(evidence),rationale:String(body.rationale).trim(),approvedAt:timestamp});
+    return {status:"verified",evidence,replayed:false,projectVersion:sealed.version};
   });
 }
 

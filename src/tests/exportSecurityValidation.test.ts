@@ -140,3 +140,7 @@ describe("TQ-VSC-090 export validation and submission gates", () => {
     blocker(exportFixture(), checkId, mutate);
   });
 });
+
+it("keeps real submission-ready export blocked even with client-forged source/evidence flags",()=>{
+  const project=exportFixture();expect(evaluateExportGateChecks(project,"Submission-Ready").find(g=>g.checkId==="gate-governed-claim-linkage")?.status).toBe("Blocker");
+});

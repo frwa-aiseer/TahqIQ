@@ -109,6 +109,8 @@ describe("TQ-VSC-004 safe literature and statistical insertion", () => {
       }],
     })];
 
+    expect(getInsertableLiteratureEvidence(project)).toEqual([]); // real project cannot trust client flags
+    project.isDemoProject=true;
     const evidence = getInsertableLiteratureEvidence(project);
     expect(evidence).toHaveLength(1);
     expect(evidence[0]).toMatchObject({

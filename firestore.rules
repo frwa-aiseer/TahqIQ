@@ -77,6 +77,8 @@ service cloud.firestore {
         request.resource.data.ownerUid == resource.data.ownerUid &&
         hasValidOwnerMembership(request.resource.data) &&
         trustedTransitionFieldsUnchanged() &&
+        (resource.data.get('trustedTransitionIntegrity', null) == null || resource.data.get('trustedTransitionIntegrity', {}).get('schemaVersion', 1) != 2 ||
+          (request.resource.data.get('sources', []) == resource.data.get('sources', []) && request.resource.data.get('evidenceRecords', []) == resource.data.get('evidenceRecords', []))) &&
         (isOwner(resource.data) || protectedMembershipFieldsUnchanged());
       
       allow delete: if isSignedIn() && isOwner(resource.data);

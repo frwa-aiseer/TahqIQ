@@ -1,9 +1,9 @@
 import { jsPDF } from "jspdf";
 import { createHash } from "node:crypto";
-import { hashPrivilegedState } from "../server/trustedTransitions";
+import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -373,4 +373,96 @@ it.skipIf(process.platform!=="linux" || process.arch!=="x64")("PDF upload author
   let count=0;const original=f.store.transaction.bind(f.store);f.store.transaction=async work=>{count++;if(count===2){const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literatureApprovals/${digest(f.op)}`;f.store.docs.set(path,{...f.store.docs.get(path)!,revokedAt:"2026-12-24"});}return original(work);};
   await expect(uploadGovernedLiteratureDocument(f.ctx,payload)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
   expect([...f.store.docs.keys()].filter(k=>k.includes("/literatureDocuments/"))).toEqual([]);
+});
+
+const registryRecord={DOI:"10.1234/example",title:["Synthetic provider response"],author:[{family:"Example",given:"A."}],published:{"date-parts":[[2024]]},"container-title":["Synthetic journal"],relation:{},"update-to":[]};
+const registryMock=(record:Record<string,unknown>=registryRecord)=>vi.fn(async()=>new Response(JSON.stringify({message:record}),{status:200}));
+function checkInput(f:Pick<Awaited<ReturnType<typeof corpusFixture>>,"request"|"id">,key="fixture-check-1"){return {...f.request,sourceId:f.id,checkKey:key,confirmedPublicRegistryLookup:true};}
+async function approvedRegistryFixture(){
+  const f=await corpusFixture(),mock=registryMock();
+  const checked=await checkGovernedSourceRegistry(f.ctx,checkInput(f),mock as unknown as typeof fetch);
+  expect((f.store.docs.get("projects/p1")?.sources as any[])[0].verificationState).toBe("Unverified");
+  const approve={...f.request,sourceId:f.id,checkId:checked.checkId,confirmedIdentity:true,rationale:"Reviewed exact immutable bibliographic identity",expectedVersion:2,expectedRevision:1};
+  const approved=await approveGovernedSourceRegistry(f.ctx,approve);
+  return {...f,mock,checked,approve,approved};
+}
+it("authoritative exact DOI registry plus explicit source and passage approval upgrades v2 seal atomically; no claims approved",async()=>{
+  const f=await approvedRegistryFixture();
+  expect(f.checked.result).toMatchObject({status:"Match",metadata:{doi:"10.1234/example"},integrity:{status:"Clear"},responseSha256:expect.stringMatching(/^[a-f0-9]{64}$/)});
+  expect(f.mock).toHaveBeenCalledWith("https://api.crossref.org/works/10.1234%2Fexample",expect.objectContaining({redirect:"error"}));
+  expect(await checkGovernedSourceRegistry(f.ctx,checkInput(f),f.mock as unknown as typeof fetch)).toMatchObject({replayed:true});expect(f.mock).toHaveBeenCalledTimes(1);
+  expect(await approveGovernedSourceRegistry(f.ctx,f.approve)).toMatchObject({replayed:true});
+  const sourceProject=f.store.docs.get("projects/p1") as unknown as ProjectState;
+  expect(sourceProject.sources[0]).toMatchObject({state:"Metadata Verified",verificationState:"Verified",governedVerification:{checkId:f.checked.checkId}});
+  expect(sourceProject.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:2});expect(validateTrustedTransitionIntegrity(sourceProject).valid).toBe(true);
+  const indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  const found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"irrigation crop yield",limit:5}),hit=found.results[0];
+  const approvePassage={...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,expectedDocumentHash:hit.documentHash,expectedChunkHash:hit.chunkHash,confirmedExactPassage:true,rationale:"Verified exact original text and location",expectedVersion:3,expectedRevision:2};
+  await expect(approveGovernedPassageEvidence(f.ctx,approvePassage)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await reviewGovernedLiteraturePassage(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Relevant exact text"});
+  const accepted=await approveGovernedPassageEvidence(f.ctx,approvePassage);
+  expect(accepted.evidence).toMatchObject({verification:"Researcher Verified",exactPassage:hit.text,linkedClaimIds:[],governedProvenance:{chunkHash:hit.chunkHash,sourceLocation:"paragraph:1"}});
+  expect(await approveGovernedPassageEvidence(f.ctx,approvePassage)).toMatchObject({replayed:true,evidence:accepted.evidence});
+  const project=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(project.claims).toEqual([]);expect(project.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(project).valid).toBe(true);
+  expect(validateTrustedTransitionIntegrity({...project,evidenceRecords:[{...project.evidenceRecords[0],exactPassage:"forged"}]}).valid).toBe(false);
+  expect(validateTrustedTransitionIntegrity({...project,sources:[{...project.sources[0],title:"forged"}]}).valid).toBe(false);
+  const next=applyTrustedTransition(project,{transitionType:"ETHICS_APPROVED",entityId:"ethics",rationale:"Reviewed exemption",expectedRevision:3,evidenceIds:[]},f.ctx.actor).project;expect(next.trustedTransitionIntegrity?.schemaVersion).toBe(2);expect(validateTrustedTransitionIntegrity(next).valid).toBe(true);
+});
+it.each([
+  [{...registryRecord,DOI:"10.1234/mismatch"},"Mismatch"],
+  [{...registryRecord,DOI:undefined},"Mismatch"],
+  [{...registryRecord,title:["Different title"]},"Mismatch"],
+  [{...registryRecord,relation:undefined},"Hold"],
+  [{...registryRecord,relation:{"is-retracted-by":[{id:"10.1234/retract"}]}},"Hold"],
+  [{...registryRecord,"update-to":[{type:"correction",DOI:"10.1234/corr"}]},"Hold"],
+] as const)("holds or rejects nonauthoritative registry response without source promotion",async(record,status)=>{
+  const f=await corpusFixture(),checked=await checkGovernedSourceRegistry(f.ctx,checkInput(f),registryMock(record) as unknown as typeof fetch);
+  expect(checked.result.status).toBe(status);
+  await expect(approveGovernedSourceRegistry(f.ctx,{...f.request,sourceId:f.id,checkId:checked.checkId,confirmedIdentity:true,rationale:"Review source",expectedVersion:2,expectedRevision:1})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect((f.store.docs.get("projects/p1")?.sources as any[])[0].verificationState).toBe("Unverified");
+});
+it("registry authorization, stale checks, adverse new check and revoked source approval fail closed",async()=>{
+  const f=await corpusFixture(),provider=registryMock();
+  await expect(checkGovernedSourceRegistry(f.ctx,{...checkInput(f),confirmedPublicRegistryLookup:false},provider as unknown as typeof fetch)).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(checkGovernedSourceRegistry({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},checkInput(f),provider as unknown as typeof fetch)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  await expect(checkGovernedSourceRegistry({...f.ctx,projectId:"elsewhere"},checkInput(f),provider as unknown as typeof fetch)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});expect(provider).not.toHaveBeenCalled();
+  const checked=await checkGovernedSourceRegistry(f.ctx,checkInput(f),provider as unknown as typeof fetch,()=>"2026-12-24T00:00:00Z");const approve={...f.request,sourceId:f.id,checkId:checked.checkId,confirmedIdentity:true,rationale:"Reviewed registry",expectedVersion:2,expectedRevision:1};
+  await expect(approveGovernedSourceRegistry(f.ctx,approve,()=>"2026-12-26T00:00:00Z")).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(approveGovernedSourceRegistry(f.ctx,{...approve,expectedVersion:999},()=>"2026-12-24T01:00:00Z")).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw consent"});
+  await expect(approveGovernedSourceRegistry(f.ctx,approve,()=>"2026-12-24T01:00:00Z")).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+it("blocks evidence approval after an adverse or unavailable newer registry check; forged quote/hash blocked",async()=>{
+  const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+  const hit=(await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:5})).results[0];
+  await reviewGovernedLiteraturePassage(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Relevant exact quote"});
+  const input={...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,expectedDocumentHash:hit.documentHash,expectedChunkHash:hit.chunkHash,confirmedExactPassage:true,rationale:"Checked exact original",expectedVersion:3,expectedRevision:2};
+  await expect(approveGovernedPassageEvidence(f.ctx,{...input,expectedChunkHash:"0".repeat(64)})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  const unavailable=vi.fn(async()=>new Response("unavailable",{status:503}));const newCheck=await checkGovernedSourceRegistry(f.ctx,checkInput(f,"fixture-new-check"),unavailable as unknown as typeof fetch);expect(newCheck.result.status).toBe("Unavailable");
+  await expect(approveGovernedPassageEvidence(f.ctx,input)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});expect(f.store.docs.get("projects/p1")?.evidenceRecords).toBeUndefined();
+});
+
+it("revocation between registry lookup and persistence leaves no completed check or source approval",async()=>{
+  const f=await corpusFixture();const provider=vi.fn(async()=>{await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Revoke during exact lookup"});return new Response(JSON.stringify({message:registryRecord}),{status:200});});
+  await expect(checkGovernedSourceRegistry(f.ctx,checkInput(f),provider as unknown as typeof fetch)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect([...f.store.docs.entries()].filter(([p])=>p.includes("/sourceRegistryChecks/")).map(([,v])=>v.state)).toEqual(["Pending"]);
+  expect((f.store.docs.get("projects/p1")?.sources as any[])[0].verificationState).toBe("Unverified");
+});
+it("legacy v1 seal with client-forged verified evidence cannot silently migrate to v2",async()=>{
+  const f=await corpusFixture();const old=f.store.docs.get("projects/p1")!;
+  f.store.docs.set("projects/p1",{...old,evidenceRecords:[{evidenceId:"forged",verification:"Researcher Verified",researcherReview:{status:"Verified"}}]});
+  const check=await checkGovernedSourceRegistry(f.ctx,checkInput(f),registryMock() as unknown as typeof fetch);
+  await expect(approveGovernedSourceRegistry(f.ctx,{...f.request,sourceId:f.id,checkId:check.checkId,confirmedIdentity:true,rationale:"Review metadata",expectedVersion:2,expectedRevision:1})).rejects.toThrow(/Legacy verified state/);
+  expect((f.store.docs.get("projects/p1")?.trustedTransitionIntegrity as any).schemaVersion).toBeUndefined();
+});
+it("R03c import preserves v2 verified source seal, audit ancestry and exact existing source while adding new unverified metadata",async()=>{
+  const f=await approvedRegistryFixture(),before=f.store.docs.get("projects/p1") as unknown as ProjectState;
+  const op=deriveWorkflowOperationId({projectId:f.ctx.projectId,actorUid:f.ctx.actor.uid,agentId:"search-planning",idempotencyKey:"second-reviewed-import"});
+  const proposal={...f.proposal,proposalId:"proposal-second-import"};
+  f.store.docs.set(`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/runs/${digest(op)}`,{projectId:f.ctx.projectId,operationId:op,agentId:"search-planning",state:"Completed",approvalState:"Pending Researcher Review",prerequisiteArtifactId:"q1",outputArtifactId:proposal.proposalId,outputPayload:proposal,completionDigest:digest({outputArtifactId:proposal.proposalId,outputPayload:proposal})});
+  const request={proposalOperationId:op};await approvePersistedLiteraturePlan(f.ctx,{...f.approvalBody,proposalOperationId:op,proposalId:proposal.proposalId});
+  const retrieval=await executePersistedLiteratureRetrieval(f.ctx,request,{allowedTools:{Crossref:async()=>({results:[{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"second-fixture",doi:"10.1234/second",title:"Second synthetic response",authors:["Second, A."],year:2025,journalOrVenue:"Synthetic journal",retrievedAt:"2026-01-02T00:00:00Z",identifiers:{doi:"10.1234/second"}}]}),OpenAlex:async()=>({results:[]})}});
+  await recordLiteratureDisposition(f.ctx,{...request,selectedSourceIds:[retrieval.result.records[0].sourceId],rationale:"Second distinct record"});
+  await importReviewedLiterature(f.ctx,{...request,expectedRevision:2,expectedVersion:3,confirmedImport:true});
+  const after=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(after.sources[0]).toEqual(before.sources[0]);expect(after.sources[1].verificationState).toBe("Unverified");expect(after.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(after).valid).toBe(true);
 });

@@ -5,7 +5,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -253,6 +253,7 @@ async function startServer() {
       const auth = req.projectAuth!;
       const validation = validateTrustedTransitionRequest(req.body, auth.role);
       if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
+      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source and passage review; trusted claim linkage remains pending. Client verification flags cannot authorize this transition."});
       const projectRef = auth.projectRef as any;
       const transitionRef = projectRef.collection("stateTransitions").doc();
       const { adminDb } = getTrustedFirebaseAdmin();
@@ -363,6 +364,7 @@ Notice: TehqIQ assists researchers but does not replace subject expertise, ethic
       if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
       const { sectionTitle, canvas, sources, claims, analysisOutputs, targetWordCount, focusStyle } = requestValidation.value;
       const titleLower = (sectionTitle || "").toLowerCase();
+      if ((sources||[]).length || (claims||[]).length) return res.status(409).json({status:"failed",error:"Literature-backed drafting is pending trusted claim linkage. Client-supplied verified flags cannot authorize source or claim content."});
 
       // Rule 9: Results section blocked without approved analysis outputs
       if (titleLower.includes("result")) {
@@ -717,7 +719,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -751,6 +753,9 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/agents/literature-retrieval/document-inspect", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(inspectGovernedLiteratureDocument));
   app.post("/api/projects/:projectId/agents/literature-retrieval/evidence-query", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(queryGovernedLiteratureEvidence));
   app.post("/api/projects/:projectId/agents/literature-retrieval/passage-review", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(reviewGovernedLiteraturePassage));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/source-check", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(checkGovernedSourceRegistry));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/source-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedSourceRegistry));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/evidence-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedPassageEvidence));
   app.get("/api/projects/:projectId/agents/literature-retrieval/inspect/:operationId", protectedProjectRoute(["Owner"], 16 * 1024, true), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;

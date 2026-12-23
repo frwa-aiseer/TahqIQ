@@ -28,9 +28,7 @@ describe("trusted sensitive transitions", () => {
   it("verifies sources only with recorded provider provenance", () => {
     let project = baseProject();
     project.sources = [{ id: "source-1", title: "Source", authors: [], year: 2025, journalOrVenue: "Journal", documentType: "Article", peerReviewStatus: "Unknown", verificationState: "Unverified", provenance: { provider: "Crossref", retrievedAt: "2026-01-01", trustedServerRetrieved: true }, relevanceScore: 8, tags: [] }];
-    const result = applyTrustedTransition(project, request("SOURCE_VERIFIED", "source-1"), actor, "2026-01-02", "transition-source");
-    expect(result.project.sources[0]).toMatchObject({ state: "Metadata Verified", verificationState: "Verified" });
-    expect(result.record).toMatchObject({ trustedServerCreated: true, immutable: true, beforeHash: expect.any(String), afterHash: expect.any(String) });
+    expect(()=>applyTrustedTransition(project, request("SOURCE_VERIFIED", "source-1"), actor, "2026-01-02", "transition-source")).toThrow(/governed registry approval/);
   });
 
   it("requires approved verified graph evidence before claim verification", () => {
@@ -38,7 +36,7 @@ describe("trusted sensitive transitions", () => {
     const claim: ClaimItem = { id: "claim-1", claimText: "Claim", claimType: "Background fact", manuscriptSection: "Introduction", importance: "High", linkedSourceIds: [], evidenceRelationship: "Direct support", verificationStatus: "Unverified", state: "Researcher Reviewed", isResearcherApproved: false };
     const evidence: EvidenceRecord = { evidenceId: "evidence-1", sourceId: "source-1", documentVersion: "v1", documentHash: "hash", exactPassage: "Passage", page: "1", extractionMethod: "Researcher Selected", extractedBy: actor.uid, confidence: 1, verification: "Researcher Verified", researcherReview: { status: "Verified", reviewedBy: actor.uid, reviewedAt: "2026-01-01", notes: "Checked" }, linkedClaimIds: [claim.id], createdAt: "2026-01-01", updatedAt: "2026-01-01" };
     project.claims = [claim]; project.evidenceRecords = [evidence]; project.claimEvidenceLinks = [{ id: "edge-1", claimId: claim.id, evidenceId: evidence.evidenceId, relationship: "Supports", confidence: 1, verificationState: "Verified", approvalState: "Approved", manuscriptSentenceIds: [], createdBy: actor.uid, createdAt: "2026-01-01", updatedAt: "2026-01-01" }];
-    expect(applyTrustedTransition(project, request("CLAIM_VERIFIED", claim.id), actor).project.claims[0]).toMatchObject({ state: "Verified", verificationStatus: "Verified", isResearcherApproved: true });
+    expect(()=>applyTrustedTransition(project, request("CLAIM_VERIFIED", claim.id), actor)).toThrow(/trusted transition history|trusted server-audited/);
   });
 
   it("approves then irreversibly locks an anonymized reviewed dataset", () => {
@@ -74,15 +72,14 @@ describe("trusted sensitive transitions", () => {
     expect(project.authors[0]).toMatchObject({ finalApproval: true, approvalActorUid: actor.uid, approvalRationale: expect.any(String) });
     project.sections = project.sections.map((section) => ({ ...section, state: "Locked", status: "Approved" }));
     project = seal(project, 2);
-    const ready = applyTrustedTransition(project, request("SUBMISSION_READY", project.id, 2), actor).project;
-    expect(ready).toMatchObject({ submissionState: "Submission Ready" });
+    expect(()=>applyTrustedTransition(project, request("SUBMISSION_READY", project.id, 2), actor)).toThrow(/trusted claim linkage/);
   });
 
   it("detects direct privileged mutation and rejects stale revisions", () => {
     const project = baseProject();
     project.sources = [{ id: "source-1", title: "Source", authors: [], year: 2025, journalOrVenue: "Journal", documentType: "Article", peerReviewStatus: "Unknown", verificationState: "Unverified", provenance: { provider: "Crossref", retrievedAt: "2026-01-01", trustedServerRetrieved: true }, relevanceScore: 8, tags: [] }];
-    const trusted = applyTrustedTransition(project, request("SOURCE_VERIFIED", "source-1"), actor).project;
-    const forged = { ...trusted, sources: trusted.sources.map((source) => ({ ...source, state: "Unresolved" as const, verificationState: "Unverified" as const })) };
+    const trusted = seal(project,1);
+    const forged = { ...trusted, sources: trusted.sources.map((source) => ({ ...source, state: "Metadata Verified" as const, verificationState: "Verified" as const })) };
     expect(validateTrustedTransitionIntegrity(forged)).toMatchObject({ valid: false, reason: expect.stringMatching(/digest mismatch/i) });
     expect(() => applyTrustedTransition(trusted, request("SOURCE_VERIFIED", "source-1", 0), actor)).toThrow(/revision conflict/i);
   });

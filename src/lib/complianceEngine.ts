@@ -207,6 +207,7 @@ export function evaluateExportGateChecks(
   exportMode: "Submission-Ready" | "Draft Review" = "Submission-Ready"
 ): GateCheckResult[] {
   const gateChecks: GateCheckResult[] = [];
+  if (!project.isDemoProject) gateChecks.push({checkId:"gate-governed-claim-linkage",category:"Unlinked Results",name:"Trusted claim linkage and publication approval",status:"Blocker",message:"Submission-ready export remains blocked until server-audited claim linkage and final publication approval are implemented. Client verification flags do not authorize export.",resolutionPath:"Use Draft Review export; complete the governed evidence and claim approval workflow."});
 
   // Check 1: Citation Integrity (Unresolved / Unverified / Retracted sources)
   const unverifiedSources = (project.sources || []).filter(

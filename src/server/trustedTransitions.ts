@@ -94,6 +94,10 @@ export function privilegedStateSnapshot(project: ProjectState): Record<string, u
     },
     authors: (project.authors || []).map(({ id, email, finalApproval, approvalTimestamp, approvalActorUid, approvalRationale }) => ({ id, email, finalApproval, approvalTimestamp: finalApproval ? approvalTimestamp : undefined, approvalActorUid: finalApproval ? approvalActorUid : undefined, approvalRationale: finalApproval ? approvalRationale : undefined })),
     submissionState: project.submissionState || "Draft",
+    ...(project.trustedTransitionIntegrity?.schemaVersion === 2 ? {
+      verifiedSources: (project.sources || []).filter(source=>source.state === "Metadata Verified" || source.verificationState === "Verified").map(({id,title,authors,year,journalOrVenue,doi,pmid,pmcid,arxivId,verificationDate,provenance,integrityVerification,governedVerification,retractionWarning,correctionNotice})=>({id,title,authors,year,journalOrVenue,doi,pmid,pmcid,arxivId,verificationDate,provenance,integrityVerification,governedVerification,retractionWarning,correctionNotice})),
+      verifiedEvidence: (project.evidenceRecords || []).filter(record=>record.verification === "Researcher Verified" || record.researcherReview?.status === "Verified"),
+    } : {}),
   };
 }
 
@@ -108,19 +112,13 @@ export function validateTrustedTransitionIntegrity(project: ProjectState): { val
   return actual === integrity.digest ? { valid: true } : { valid: false, reason: "Privileged project state digest mismatch: direct mutation or stale trusted state detected." };
 }
 
-function eligibleClaimEvidence(project: ProjectState, claimId: string): boolean {
-  return (project.claimEvidenceLinks || []).some((link) => {
-    const evidence = (project.evidenceRecords || []).find((record) => record.evidenceId === link.evidenceId);
-    return link.claimId === claimId && link.relationship !== "Contradicts" && link.verificationState === "Verified" && link.approvalState === "Approved" && evidence?.verification === "Researcher Verified" && evidence.researcherReview.status === "Verified";
-  });
-}
-
 export function assertTrustedBootstrap(project: ProjectState): void {
   // A legacy project may begin without a trusted digest, but it must not be
   // allowed to bootstrap trusted history around client-forged approvals.
   if (!project.trustedTransitionIntegrity && (
     (project.sources || []).some((source) => source.state === "Metadata Verified" || source.verificationState === "Verified") ||
     (project.claims || []).some((claim) => claim.state === "Verified" || claim.verificationStatus === "Verified") ||
+    (project.evidenceRecords || []).some(record=>record.verification === "Researcher Verified" || record.researcherReview?.status === "Verified") ||
     (project.authors || []).some((author) => author.finalApproval) ||
     (project.analysisOutputs || []).some((output) => output.state && output.state !== "Draft Plan") ||
     (project.datasets || []).some((dataset) => dataset.state === "Approved for Analysis" || dataset.state === "Locked") ||
@@ -150,22 +148,9 @@ export function applyTrustedTransition(
   let updated: ProjectState = { ...project };
 
   if (request.transitionType === "SOURCE_VERIFIED") {
-    entityType = "Source";
-    const source = project.sources.find((item) => item.id === request.entityId);
-    if (!source) throw new Error("Source does not exist.");
-    if (!source.provenance?.provider?.trim() || !source.provenance.retrievedAt?.trim() || source.provenance.trustedServerRetrieved !== true) throw new Error("Source verification requires trusted server/provider retrieval provenance.");
-    if (source.state === "Retracted") throw new Error("A retracted source cannot be verified.");
-    fromState = source.state || source.verificationState;
-    toState = "Metadata Verified";
-    updated.sources = project.sources.map((item) => item.id === source.id ? { ...item, state: "Metadata Verified", verificationState: "Verified", verificationDate: timestamp } : item);
+    throw new Error("Source verification requires trusted server/provider retrieval provenance and explicit governed registry approval; client flags are not accepted.");
   } else if (request.transitionType === "CLAIM_VERIFIED") {
-    entityType = "Claim";
-    const claim = project.claims.find((item) => item.id === request.entityId);
-    if (!claim) throw new Error("Claim does not exist.");
-    if (claim.state !== "Researcher Reviewed" || !eligibleClaimEvidence(project, claim.id)) throw new Error("Claim verification requires prior researcher review and approved, verified supporting passage evidence.");
-    fromState = claim.state;
-    toState = "Verified";
-    updated.claims = project.claims.map((item) => item.id === claim.id ? { ...item, state: "Verified", verificationStatus: "Verified", isResearcherApproved: true } : item);
+    throw new Error("Claim verification requires trusted server-audited claim linkage; client evidence flags cannot authorize it.");
   } else if (request.transitionType === "DATASET_APPROVED") {
     entityType = "Dataset";
     const dataset = project.datasets.find((item) => item.id === request.entityId);
@@ -213,23 +198,13 @@ export function applyTrustedTransition(
     toState = "Signed Off";
     updated.authors = project.authors.map((item) => item.id === author.id ? { ...item, finalApproval: true, approvalTimestamp: timestamp, approvalActorUid: actor.uid, approvalRationale: request.rationale } : item);
   } else {
-    entityType = "Submission";
-    if (request.entityId !== project.id) throw new Error("Submission entity must be the project.");
-    if (!project.trustedTransitionIntegrity?.trustedServerCreated) throw new Error("Submission Ready requires trusted transition history.");
-    if (project.isDemoProject) throw new Error("Demo/synthetic projects cannot become Submission Ready.");
-    if (project.sections.some((section) => section.state !== "Locked")) throw new Error("Every manuscript section must be locked.");
-    if (project.authors.length === 0 || project.authors.some((author) => !author.finalApproval || !author.approvalActorUid?.trim() || !author.approvalTimestamp?.trim() || !author.approvalRationale?.trim())) throw new Error("Every author must have a trusted, attributable sign-off.");
-    if (project.ethicsInfo.approvalRequired && project.ethicsInfo.approvalState !== "Approved") throw new Error("Required ethics approval is missing.");
-    if (project.analysisOutputs.some((output) => output.state !== "Approved for Manuscript" && output.state !== "Locked")) throw new Error("Every analysis output must be approved for manuscript use.");
-    fromState = project.submissionState || "Draft";
-    if (fromState === "Submission Ready") throw new Error("Submission Ready state is locked.");
-    toState = "Submission Ready";
-    updated.submissionState = "Submission Ready";
+    throw new Error("Submission Ready requires trusted claim linkage and publication approval; not yet configured.");
+
   }
 
   const afterHash = hashPrivilegedState(updated);
   const record: TrustedStateTransitionRecord = { id: transitionId, projectId: project.id, transitionType: request.transitionType, entityType, entityId: request.entityId, fromState, toState, actorUid: actor.uid, actorEmail: actor.email, timestamp, reason: request.rationale, evidenceRecordIds: request.evidenceIds, trustedServerCreated: true, immutable: true, beforeHash, afterHash };
-  const trustedTransitionIntegrity: TrustedTransitionIntegrity = { revision: revision + 1, digest: afterHash, lastTransitionId: transitionId, updatedAt: timestamp, trustedServerCreated: true };
+  const trustedTransitionIntegrity: TrustedTransitionIntegrity = { ...(project.trustedTransitionIntegrity?.schemaVersion===2?{schemaVersion:2 as const}:{}), revision: revision + 1, digest: afterHash, lastTransitionId: transitionId, updatedAt: timestamp, trustedServerCreated: true };
   updated = { ...updated, trustedTransitionIntegrity, updatedAt: timestamp };
   return { project: updated, record };
 }
