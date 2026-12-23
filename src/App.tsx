@@ -8,6 +8,7 @@ import { ResearchCanvasView } from "./components/views/ResearchCanvasView";
 import { QuestionBuilderView } from "./components/views/QuestionBuilderView";
 import { SourceLibraryView } from "./components/views/SourceLibraryView";
 import { SearchPlannerView } from "./components/views/SearchPlannerView";
+import { GovernedLiteratureView } from "./components/views/GovernedLiteratureView";
 import { LiteratureScreeningWorkbench } from "./components/views/LiteratureScreeningWorkbench";
 import { DocumentReaderModal } from "./components/views/DocumentReaderModal";
 import { ClaimMatrixView } from "./components/views/ClaimMatrixView";
@@ -197,6 +198,8 @@ function MainAppContent() {
       doi: source.doi,
       pmid: source.pmid,
       pmcid: source.pmcid,
+      arxivId: source.arxivId,
+      url: source.rawUrl,
       documentType: source.provider === "arXiv" ? "Preprint" : "Research Source",
       peerReviewStatus: source.provider === "arXiv" ? "Preprint" : "Unknown",
       verificationState: "Unverified",
@@ -205,9 +208,10 @@ function MainAppContent() {
       metadataProvider: source.provider,
       providerRecordId: source.providerRecordId,
       provenance: { providerId: source.providerId, provider: source.provider, retrievedAt: source.retrievedAt, fieldProvenance: source.fieldProvenance },
-      tags: [`Search Execution ${execution.searchId}`, source.provider],
+      tags: [`Search Execution ${execution.searchId}`, source.provider, ...(execution.governedReview ? [`Governed Retrieval ${execution.governedReview.retrievalOperationId}`] : [])],
     }));
     setProject((prev) => {
+      if (prev.trustedTransitionIntegrity !== undefined) return prev; // Do not mutate sealed source IDs via browser import.
       const deduplicated = imported.reduce((result, source) => upsertDeduplicatedSource(result.sources, source), { sources: prev.sources, duplicateGroups: [] });
       return { ...prev, sources: deduplicated.sources };
     });
@@ -324,8 +328,10 @@ function MainAppContent() {
             {activeStep === 2 && (
               <div className="space-y-6">
                 <JournalFinderView selectedOutlet={project.selectedTargetOutlet} onSelectOutlet={handleSelectOutlet} />
+                <div key={`${project.id}:${user?.uid || "anonymous"}`}><GovernedLiteratureView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} actorEmail={user?.email} sensitivity={project.dataSensitivity} questions={project.researchQuestions} saved={autosaveState === "Saved"} sealed={project.trustedTransitionIntegrity !== undefined} onClassifyProject={classification=>setProject(prev=>({...prev,dataSensitivity:classification}))} onClassifyQuestion={(id, classification)=>setProject(prev=>({...prev,researchQuestions:prev.researchQuestions.map(q=>q.id===id?{...q,dataSensitivity:classification}:q)}))} onSaveExecution={handleSaveSearchExecution} onImportSources={handleImportSearchSources} /></div>
                 <SearchPlannerView
                   projectId={project.id}
+                  sealed={project.trustedTransitionIntegrity !== undefined}
                   executions={project.searchExecutions || []}
                   onSaveExecution={handleSaveSearchExecution}
                   onImportSources={handleImportSearchSources}

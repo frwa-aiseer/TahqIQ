@@ -5,7 +5,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -717,7 +717,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -729,9 +729,36 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
       res.status(500).json({ status: "Failed", error: "Literature retrieval operation failed safely." });
     }
   };
+  app.post("/api/projects/:projectId/agents/literature-retrieval/propose", protectedProjectRoute(["Owner"], 64 * 1024, true), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    const auth = req.projectAuth!;
+    try {
+      const firestore = (auth.projectRef as any).firestore;
+      const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body, verify => getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
+      res.json(result);
+    } catch (error) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      if (error instanceof SearchStrategyRouteValidationError) return res.status(error.statusCode).json({ status: "failed", error: error.message, errors: error.errors });
+      res.status(500).json({ status: "failed", error: "Public literature proposal failed safely." });
+    }
+  });
   app.post("/api/projects/:projectId/agents/literature-retrieval/approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approvePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(executePersistedLiteratureRetrieval));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/review", protectedProjectRoute(["Owner"], 32 * 1024, true), literatureRoute(recordLiteratureDisposition));
+  app.get("/api/projects/:projectId/agents/literature-retrieval/inspect/:operationId", protectedProjectRoute(["Owner"], 16 * 1024, true), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    const auth = req.projectAuth!;
+    try {
+      const firestore = (auth.projectRef as any).firestore;
+      const result = await inspectPersistedLiteratureWorkflow({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.params.operationId);
+      res.json(result);
+    } catch (error) {
+      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
+      res.status(500).json({ status: "failed", error: "Literature workflow inspection failed safely." });
+    }
+  });
+
 
   // 5. Statistical Analysis Execution Endpoint (Phase 5 Secure Server Execution)
   app.post("/api/analysis/execute", protectedProjectRoute(PROJECT_WRITER_ROLES, 25 * 1024 * 1024), async (req, res) => {

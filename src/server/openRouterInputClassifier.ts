@@ -10,6 +10,7 @@ import {
   WorkflowOrchestrationError,
   type DurableWorkflowExecutor,
   type DurableWorkflowRunState,
+  type WorkflowTransaction,
 } from "./durableWorkflowOrchestrator";
 import type { AiTaskSensitivity } from "./privacyTaskRouter";
 import { validateTrustedTransitionIntegrity } from "./trustedTransitions";
@@ -402,6 +403,7 @@ export async function executeSearchStrategyServerRoute(params: {
   orchestrationExecutor?: DurableWorkflowExecutor;
   /** When true (production server route), fails closed if no durable orchestration store is configured. */
   requireOrchestration?: boolean;
+  verifyPersistedPrerequisites?: (tx: WorkflowTransaction) => Promise<void>;
   workerId?: string;
   now?: () => string;
 }): Promise<SearchStrategyServerRouteResult> {
@@ -571,6 +573,7 @@ export async function executeSearchStrategyServerRoute(params: {
         payloadDigest,
         prerequisiteArtifactId: resolvedQuestion.question.id,
         workerId: params.workerId || `tehqiq-server-${process.pid}`,
+        verifyPersistedPrerequisites: params.verifyPersistedPrerequisites,
       },
       async () => {
         const executed = await runProposal();

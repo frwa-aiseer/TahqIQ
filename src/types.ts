@@ -357,6 +357,8 @@ export interface SearchProviderExecution {
 }
 
 export interface SearchExecution {
+  /** A client-side reference to the immutable server review, never a trusted verification flag. */
+  governedReview?: { proposalOperationId: string; retrievalOperationId: string; resultDigest: string; actorUid: string; reviewedAt: string };
   searchId: string;
   projectId: string;
   context: string;

@@ -7,6 +7,7 @@ import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
 interface SearchPlannerViewProps {
   projectId: string;
   executions: SearchExecution[];
+  sealed?: boolean;
   onSaveExecution: (execution: SearchExecution) => void;
   onImportSources: (execution: SearchExecution, sources: SearchExecutionSource[]) => void;
 }
@@ -20,7 +21,7 @@ function parseConcepts(value: string): SearchConcept[] {
   }).filter((item) => item.concept);
 }
 
-export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId, executions, onSaveExecution, onImportSources }) => {
+export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId, executions, sealed = false, onSaveExecution, onImportSources }) => {
   const [context, setContext] = useState("");
   const [conceptText, setConceptText] = useState("");
   const [providers, setProviders] = useState<SearchProvider[]>(["PubMed"]);
@@ -58,7 +59,7 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
   };
 
   const importReviewed = () => {
-    if (!activeExecution || !selectedSourceIds.length) return;
+    if (sealed || !activeExecution || !selectedSourceIds.length) return;
     const selected = activeExecution.results.filter((source) => selectedSourceIds.includes(source.sourceId));
     const reviewedAt = new Date().toISOString();
     const imported = { ...activeExecution, status: "Imported" as const, reviewedAt, importedAt: reviewedAt, importedSourceIds: selected.map((source) => source.sourceId) };
@@ -69,7 +70,7 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
   return (
     <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-5">
       <div>
-        <div className="flex items-center space-x-2 text-[#0B5D4B] text-xs font-mono uppercase tracking-wider mb-1"><Search className="w-4 h-4" /><span>Reproducible Search Execution</span></div>
+        <div className="flex items-center space-x-2 text-[#0B5D4B] text-xs font-mono uppercase tracking-wider mb-1"><Search className="w-4 h-4" /><span>Manual discovery · separate from governed workflow</span></div>
         <h2 className="font-serif font-bold text-xl text-[#102A43]">Design → Select → Execute → Review → Import</h2>
         <p className="text-xs text-slate-600 mt-1">Each selected provider runs separately and retains its exact syntax, timestamps, counts, source IDs, warnings, and errors.</p>
       </div>
@@ -112,7 +113,8 @@ export const SearchPlannerView: React.FC<SearchPlannerViewProps> = ({ projectId,
             const importable = Boolean(source.title && source.year && source.journalOrVenue);
             return <label key={source.sourceId} className="flex gap-3 rounded-lg border p-3 text-xs"><input type="checkbox" checked={selectedSourceIds.includes(source.sourceId)} disabled={!importable || activeExecution.status === "Imported"} onChange={(event) => setSelectedSourceIds(event.target.checked ? [...selectedSourceIds, source.sourceId] : selectedSourceIds.filter((id) => id !== source.sourceId))} /><span><strong>{source.title || "Missing title"}</strong><span className="block text-slate-500">{source.provider} · {source.year || "Year not available"} · {source.journalOrVenue || "Venue not available"} · {source.doi || source.pmid || source.arxivId || source.providerRecordId || "Identifier not available"}</span>{!importable && <span className="block text-amber-700 mt-1">Researcher input required before import.</span>}</span></label>;
           })}</div>}
-          {activeExecution.status === "Review" && <button onClick={importReviewed} disabled={!selectedSourceIds.length} className="px-4 py-2 rounded-lg bg-[#102A43] text-white text-xs font-semibold disabled:opacity-50"><Download className="inline w-4 h-4 mr-1" />Import reviewed selection</button>}
+          {activeExecution.status === "Review" && sealed && <p role="status" className="text-xs text-amber-800">This project has a trusted state seal. Import requires a trusted server workflow; no source IDs will be changed here.</p>}
+          {activeExecution.status === "Review" && <button onClick={importReviewed} disabled={sealed || !selectedSourceIds.length} className="px-4 py-2 rounded-lg bg-[#102A43] text-white text-xs font-semibold disabled:opacity-50"><Download className="inline w-4 h-4 mr-1" />Import reviewed selection</button>}
           {activeExecution.status === "Imported" && <p className="text-xs text-emerald-700 font-semibold"><CheckCircle2 className="inline w-4 h-4 mr-1" />Reviewed records imported.</p>}
         </div>
       )}
