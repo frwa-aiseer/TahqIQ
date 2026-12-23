@@ -48,6 +48,7 @@ import { PrivacyAwareTaskRouter, readAiPrivacyMode, readLocalProviderLocation, t
 import { AiBudgetGuard, InMemoryAiBudgetStore, parseAiBudgetPolicy, parseAiPricingConfiguration, validateAiBudgetPolicy } from "./src/server/aiBudgetGuard";
 import { DurableOpenRouterSpendGate, FirestoreAtomicSpendStore, parseOpenRouterSpendPolicy } from "./src/server/openRouterSpendGate";
 import { executeSearchStrategyServerRoute, SearchStrategyRouteValidationError } from "./src/server/openRouterInputClassifier";
+import { DurableWorkflowExecutor, FirestoreAtomicWorkflowStore, WorkflowOrchestrationError } from "./src/server/durableWorkflowOrchestrator";
 
 dotenv.config();
 
@@ -614,6 +615,10 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     try {
+      const projectRef = req.projectAuth!.projectRef as any;
+      const orchestrationExecutor = projectRef.firestore?.runTransaction
+        ? new DurableWorkflowExecutor(new FirestoreAtomicWorkflowStore(projectRef.firestore))
+        : undefined;
       const result = await executeSearchStrategyServerRoute({
         projectId: req.projectAuth!.projectId,
         actor: gatewayActor(req),
@@ -621,6 +626,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
         body: req.body,
         maxOutputTokens: Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096),
         getGateway: (verifyOpenRouterInput) => getAiGateway(req, verifyOpenRouterInput),
+        orchestrationExecutor,
       });
       res.json(result);
     } catch (error: any) {
@@ -629,6 +635,16 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
           status: "failed",
           error: error.message,
           ...(error.errors ? { errors: error.errors } : {}),
+        });
+      }
+      if (error instanceof WorkflowOrchestrationError) {
+        const forbidden = ["UNAUTHORIZED_SCOPE", "PROJECT_INTEGRITY_INVALID", "PREREQUISITES_BLOCKED", "SELF_APPROVAL_PROHIBITED"].includes(error.code);
+        const badRequest = error.code === "INVALID_OPERATION_REQUEST";
+        return res.status(badRequest ? 400 : forbidden ? 403 : 409).json({
+          status: "failed",
+          error: error.message,
+          failureCode: error.code,
+          ...(error.details ? { details: error.details } : {}),
         });
       }
       console.error("Search Strategy Agent Error:", error);

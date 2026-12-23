@@ -4,6 +4,12 @@ import { runSearchStrategyAgent, validateSearchStrategyCandidate, type SearchStr
 import type { AgentId } from "./agentRegistry";
 import type { AiGateway, AiGatewayActor, AiGatewayArtifactRef, AiGatewayResult, OpenRouterTrustBinding } from "./aiGateway";
 import { validateSearchStrategyRouteRequest, type SearchStrategyRouteRequest } from "./apiSchemas";
+import {
+  digestWorkflowPayload,
+  resolveSearchWorkflowKind,
+  type DurableWorkflowExecutor,
+  type DurableWorkflowRunState,
+} from "./durableWorkflowOrchestrator";
 import type { AiTaskSensitivity } from "./privacyTaskRouter";
 import { validateTrustedTransitionIntegrity } from "./trustedTransitions";
 
@@ -356,12 +362,20 @@ export const SEARCH_STRATEGY_RESPONSE_SCHEMA = {
 export interface SearchStrategyServerRouteResult {
   status: "completed";
   proposal: SearchStrategyProposal;
-  aiGateway: AiGatewayResult<ReturnType<typeof validateSearchStrategyCandidate>>;
+  aiGateway?: AiGatewayResult<ReturnType<typeof validateSearchStrategyCandidate>>;
   classification: {
     openRouterEligible: boolean;
     sensitivity: AiTaskSensitivity;
     reasonCode?: OpenRouterClassificationDenialCode;
     operationId?: string;
+  };
+  orchestration?: {
+    operationId: string;
+    state: DurableWorkflowRunState;
+    attempt: number;
+    replayed: boolean;
+    approvalRequired: true;
+    approvalState: "Pending Researcher Review";
   };
 }
 
@@ -384,6 +398,8 @@ export async function executeSearchStrategyServerRoute(params: {
   body: unknown;
   maxOutputTokens?: number;
   getGateway: (verifyOpenRouterInput?: OpenRouterTrustBinding["verifyInput"]) => Promise<AiGateway>;
+  orchestrationExecutor?: DurableWorkflowExecutor;
+  workerId?: string;
   now?: () => string;
 }): Promise<SearchStrategyServerRouteResult> {
   const parsed = validateSearchStrategyRouteRequest(params.body);
@@ -426,96 +442,172 @@ export async function executeSearchStrategyServerRoute(params: {
         artifactIds: [`research-question:${resolvedQuestion.question.id}`],
       });
 
-  const gateway = await params.getGateway(classification.eligible ? classification.verifyInput : undefined);
+  const runProposal = async () => {
+    const gateway = await params.getGateway(classification.eligible ? classification.verifyInput : undefined);
 
-  const systemInstruction = [
-    "You are TehqIQ's registered search-planning agent.",
-    "Propose structured literature search concepts, synonyms, unverified controlled-vocabulary suggestions, screening inclusion/exclusion concepts, and ambiguities.",
-    "Use ONLY the supplied persisted approved research question, discipline, study type, providers, and structured filters.",
-    "NEVER invent citations, DOIs, retrieved records, or claim that a search was executed.",
-    "Output strictly valid JSON matching the required schema.",
-  ].join("\n");
+    const systemInstruction = [
+      "You are TehqIQ's registered search-planning agent.",
+      "Propose structured literature search concepts, synonyms, unverified controlled-vocabulary suggestions, screening inclusion/exclusion concepts, and ambiguities.",
+      "Use ONLY the supplied persisted approved research question, discipline, study type, providers, and structured filters.",
+      "NEVER invent citations, DOIs, retrieved records, or claim that a search was executed.",
+      "Output strictly valid JSON matching the required schema.",
+    ].join("\n");
 
-  const agentInput: SearchStrategyAgentInput = {
-    projectId: params.projectId,
-    researchQuestion: resolvedQuestion.question.question.trim(),
-    field: resolvedQuestion.field,
-    studyType: resolvedQuestion.studyType,
-    existingKeywords: [],
-    providers: reqBody.providers,
-    filters: reqBody.filters,
+    const agentInput: SearchStrategyAgentInput = {
+      projectId: params.projectId,
+      researchQuestion: resolvedQuestion.question.question.trim(),
+      field: resolvedQuestion.field,
+      studyType: resolvedQuestion.studyType,
+      existingKeywords: [],
+      providers: reqBody.providers,
+      filters: reqBody.filters,
+    };
+
+    const userMessage = `Persisted approved search-planning input:\n${JSON.stringify({
+      researchQuestionId: resolvedQuestion.question.id,
+      researchQuestion: agentInput.researchQuestion,
+      field: agentInput.field,
+      studyType: agentInput.studyType,
+      providers: agentInput.providers,
+      filters: agentInput.filters,
+    })}`;
+
+    const inputArtifacts: AiGatewayArtifactRef[] = [
+      { id: `research-question:${resolvedQuestion.question.id}`, type: "approvedResearchQuestion" },
+      { id: `search-constraints:${agentInput.providers.join(",")}`, type: "searchConstraints" },
+    ];
+
+    const maxOutputTokens = Math.max(1, params.maxOutputTokens ?? 4096);
+    const gatewayResult = await gateway.execute({
+      projectId: params.projectId,
+      actor: params.actor,
+      agentId: "search-planning",
+      promptVersion: "search-planning-r01c-v1",
+      responseSchemaId: "SearchStrategyCandidate-v1",
+      responseSchema: SEARCH_STRATEGY_RESPONSE_SCHEMA,
+      systemInstruction,
+      contents: userMessage,
+      inputArtifacts,
+      temperature: 0.1,
+      privacy: {
+        sensitivity,
+        includesRawUploads: false,
+        permittedProviders: ["gemini", "openrouter", "local-general-llm"],
+        preferredTier: "FAST",
+      },
+      budget: {
+        estimatedInputTokens: Math.max(1, Math.ceil(`${systemInstruction}\n${userMessage}`.length / 4)),
+        maxOutputTokens,
+        loopId,
+        loopIteration: 1,
+        premiumReview: false,
+      },
+      feature: "search-planning",
+      section: "Literature Search Strategy",
+      validateResponse: (rawText) => {
+        try {
+          return { valid: true as const, value: validateSearchStrategyCandidate(JSON.parse(rawText)) };
+        } catch (error) {
+          return { valid: false as const, errors: [error instanceof Error ? error.message : "Invalid search strategy candidate."] };
+        }
+      },
+    });
+
+    const proposal = await runSearchStrategyAgent(
+      params.projectId,
+      agentInput,
+      {
+        attribution: {
+          provider: gatewayResult.provider,
+          model: gatewayResult.model,
+          promptVersion: gatewayResult.promptVersion,
+        },
+        propose: async () => gatewayResult.outputArtifact.data,
+      },
+      params.now,
+    );
+
+    return { proposal, gatewayResult };
   };
 
-  const userMessage = `Persisted approved search-planning input:\n${JSON.stringify({
-    researchQuestionId: resolvedQuestion.question.id,
-    researchQuestion: agentInput.researchQuestion,
-    field: agentInput.field,
-    studyType: agentInput.studyType,
-    providers: agentInput.providers,
-    filters: agentInput.filters,
-  })}`;
+  const classificationSummary = classification.eligible === true
+    ? { openRouterEligible: true, sensitivity: classification.sensitivity, operationId: classification.operationId }
+    : { openRouterEligible: false, sensitivity, reasonCode: (classification as OpenRouterSafeClassificationDenied).reasonCode };
 
-  const inputArtifacts: AiGatewayArtifactRef[] = [
-    { id: `research-question:${resolvedQuestion.question.id}`, type: "approvedResearchQuestion" },
-    { id: `search-constraints:${agentInput.providers.join(",")}`, type: "searchConstraints" },
-  ];
-
-  const maxOutputTokens = Math.max(1, params.maxOutputTokens ?? 4096);
-  const gatewayResult = await gateway.execute({
-    projectId: params.projectId,
-    actor: params.actor,
-    agentId: "search-planning",
-    promptVersion: "search-planning-r01c-v1",
-    responseSchemaId: "SearchStrategyCandidate-v1",
-    responseSchema: SEARCH_STRATEGY_RESPONSE_SCHEMA,
-    systemInstruction,
-    contents: userMessage,
-    inputArtifacts,
-    temperature: 0.1,
-    privacy: {
-      sensitivity,
-      includesRawUploads: false,
-      permittedProviders: ["gemini", "openrouter", "local-general-llm"],
-      preferredTier: "FAST",
-    },
-    budget: {
-      estimatedInputTokens: Math.max(1, Math.ceil(`${systemInstruction}\n${userMessage}`.length / 4)),
-      maxOutputTokens,
-      loopId,
-      loopIteration: 1,
-      premiumReview: false,
-    },
-    feature: "search-planning",
-    section: "Literature Search Strategy",
-    validateResponse: (rawText) => {
-      try {
-        return { valid: true as const, value: validateSearchStrategyCandidate(JSON.parse(rawText)) };
-      } catch (error) {
-        return { valid: false as const, errors: [error instanceof Error ? error.message : "Invalid search strategy candidate."] };
-      }
-    },
-  });
-
-  const proposal = await runSearchStrategyAgent(
-    params.projectId,
-    agentInput,
-    {
-      attribution: {
-        provider: gatewayResult.provider,
-        model: gatewayResult.model,
-        promptVersion: gatewayResult.promptVersion,
+  if (params.orchestrationExecutor) {
+    const workflowKind = resolveSearchWorkflowKind(resolvedQuestion.studyType);
+    const payloadDigest = digestWorkflowPayload({
+      researchQuestionId: resolvedQuestion.question.id,
+      researchQuestion: resolvedQuestion.question.question.trim(),
+      field: resolvedQuestion.field,
+      studyType: resolvedQuestion.studyType,
+      providers: reqBody.providers,
+      filters: reqBody.filters,
+    });
+    const orchestrated = await params.orchestrationExecutor.executeWithLease(
+      {
+        projectId: params.projectId,
+        actor: { uid: params.actor.uid, role: params.actor.role },
+        project: params.project,
+        workflowKind,
+        stage: "Literature",
+        agentId: "search-planning",
+        artifacts: [
+          { key: "approvedResearchQuestion", state: "Researcher Approved", source: "Researcher Input" },
+          { key: "searchConcepts", state: "Available", source: "TehqIQ Workflow" },
+          { key: "searchConstraints", state: "Available", source: "Researcher Input" },
+        ],
+        idempotencyKey: reqBody.idempotencyKey,
+        payloadDigest,
+        workerId: params.workerId || `tehqiq-server-${process.pid}`,
       },
-      propose: async () => gatewayResult.outputArtifact.data,
-    },
-    params.now,
-  );
+      async () => {
+        const executed = await runProposal();
+        return {
+          outputArtifactId: executed.proposal.proposalId,
+          outputPayload: executed.proposal,
+          value: executed,
+        };
+      },
+    );
 
+    if (orchestrated.replayed === true || !("value" in orchestrated)) {
+      return {
+        status: "completed",
+        proposal: orchestrated.run.outputPayload as SearchStrategyProposal,
+        classification: classificationSummary,
+        orchestration: {
+          operationId: orchestrated.run.operationId,
+          state: orchestrated.run.state,
+          attempt: orchestrated.run.attempt,
+          replayed: true,
+          approvalRequired: true,
+          approvalState: orchestrated.run.approvalState,
+        },
+      };
+    }
+
+    return {
+      status: "completed",
+      proposal: orchestrated.value.proposal,
+      aiGateway: orchestrated.value.gatewayResult,
+      classification: classificationSummary,
+      orchestration: {
+        operationId: orchestrated.run.operationId,
+        state: orchestrated.run.state,
+        attempt: orchestrated.run.attempt,
+        replayed: false,
+        approvalRequired: true,
+        approvalState: orchestrated.run.approvalState,
+      },
+    };
+  }
+
+  const executed = await runProposal();
   return {
     status: "completed",
-    proposal,
-    aiGateway: gatewayResult,
-    classification: classification.eligible === true
-      ? { openRouterEligible: true, sensitivity: classification.sensitivity, operationId: classification.operationId }
-      : { openRouterEligible: false, sensitivity, reasonCode: (classification as OpenRouterSafeClassificationDenied).reasonCode },
+    proposal: executed.proposal,
+    aiGateway: executed.gatewayResult,
+    classification: classificationSummary,
   };
 }

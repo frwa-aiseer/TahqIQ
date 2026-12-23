@@ -55,6 +55,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Durable workflow orchestration runs and leases are Admin SDK server-only.
+    match /workflowOrchestrationProjects/{document=**} {
+      allow read, write: if false;
+    }
+
     match /users/{userId} {
       allow read, create, update, delete: if isSignedIn() && request.auth.uid == userId;
     }
