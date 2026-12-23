@@ -12,8 +12,8 @@ const hit={documentId:docId,sourceId:"source-1",sourceTitle:"Fixture study",chun
 function view(enabled=true){return <GovernedEvidenceView projectId={projectId} proposalOperationId={op} enabled={enabled} sources={[{id:"source-1",title:"Fixture study"}]} />;}
 afterEach(()=>{cleanup();mock.mockReset();vi.unstubAllGlobals();});
 it("blocks disabled authorization and requires rights plus exact source acknowledgement for upload",async()=>{
- const {rerender}=render(view(false));expect(screen.queryByRole("button",{name:"Index lawful text"})).toBeNull();rerender(view());
- const upload=screen.getByRole("button",{name:"Index lawful text"});expect(upload).toBeDisabled();
+ const {rerender}=render(view(false));expect(screen.queryByRole("button",{name:"Index lawful document"})).toBeNull();rerender(view());
+ const upload=screen.getByRole("button",{name:"Index lawful document"});expect(upload).toBeDisabled();
  fireEvent.change(screen.getByLabelText("Imported source"),{target:{value:"source-1"}});
  const bytes=new TextEncoder().encode("Irrigation crop yield");const file=new File([bytes],"sample.txt",{type:"text/plain"});Object.defineProperty(file,"arrayBuffer",{value:async()=>bytes.buffer});
  fireEvent.change(screen.getByLabelText("Lawful text file"),{target:{files:[file]}});
@@ -41,4 +41,10 @@ it("recovers an indexed version via source and version without file upload",asyn
   mock.mockResolvedValueOnce(response({status:"indexed",document}));render(view());
   fireEvent.change(screen.getByLabelText("Imported source"),{target:{value:"source-1"}});fireEvent.click(screen.getByRole("button",{name:"Recover indexed version"}));
   await screen.findByText(/Recovered saved indexed version/);expect(JSON.parse(String(mock.mock.calls[0][2]?.body))).toEqual({proposalOperationId:op,sourceId:"source-1",documentVersion:"v1"});expect(screen.getByLabelText(/Indexed document IDs/)).toHaveValue(docId);
+});
+
+it("shows a real PDF page locator and chunk hash with no automatic verification",async()=>{
+  const pdfHit={...hit,page:2,sourceLocation:"page:2",chunkHash:"b".repeat(64)};
+  mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[pdfHit],documents:[{...document,format:"PDF",filename:"paper.pdf"}],chunkCount:2}));render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+  await screen.findByText(/PDF page 2 \(page:2\)/);expect(screen.getByText(/Chunk SHA-256/)).toBeInTheDocument();expect(screen.getByRole("button",{name:"Relevant"})).toBeDisabled();
 });

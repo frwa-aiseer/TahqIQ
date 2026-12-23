@@ -1091,6 +1091,8 @@ export interface FullTextChunk {
   documentVersion: string;
   chunkIndex: number;
   text: string;
+  /** Full SHA-256 of the exact normalized extracted chunk text. */
+  textSha256?: string;
   page?: number;
   section?: string;
   startSeconds?: number;

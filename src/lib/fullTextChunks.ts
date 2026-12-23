@@ -87,6 +87,7 @@ export async function createFullTextChunks(
     const identity = `${job.projectId}\n${input.sourceId}\n${job.sha256}\n${input.documentVersion}\n${item.block.blockId}\n${index}\n${item.characterStart}\n${item.characterEnd}\n${item.text}`;
     return `chunk-${(await calculateSha256(identity)).slice(0, 24)}`;
   }));
+  const textHashes = await Promise.all(pending.map(item => calculateSha256(item.text)));
   const createdAt = now();
   const chunks: FullTextChunk[] = pending.map((item, index) => ({
     chunkId: ids[index],
@@ -96,6 +97,7 @@ export async function createFullTextChunks(
     documentVersion: input.documentVersion,
     chunkIndex: index,
     text: item.text,
+    textSha256: textHashes[index],
     page: item.block.pageNumber,
     section: item.block.section,
     startSeconds: item.block.startSeconds,
@@ -124,8 +126,9 @@ export async function createFullTextChunks(
 export function traceChunkToDocumentLocation(chunk: FullTextChunk, job: DocumentIngestionJob): DocumentExtractedBlock | null {
   if (chunk.projectId !== job.projectId || chunk.documentHash !== job.sha256 || chunk.provenance.ingestionJobId !== job.jobId) return null;
   const block = job.extractedBlocks.find((item) => item.blockId === chunk.provenance.extractedBlockId);
-  if (!block || block.parserId !== chunk.provenance.parserId || block.sourceLocation !== chunk.surroundingContext.sourceLocation) return null;
+  if (!block || block.parserId !== chunk.provenance.parserId || job.parserProvenance?.parserVersion !== chunk.provenance.parserVersion || block.sourceLocation !== chunk.surroundingContext.sourceLocation || block.blockId !== chunk.surroundingContext.sourceBlockId || block.pageNumber !== chunk.page || block.section !== chunk.section || block.startSeconds !== chunk.startSeconds || block.endSeconds !== chunk.endSeconds) return null;
   const original = blockText(block);
+  if (!Number.isSafeInteger(chunk.surroundingContext.characterStart) || !Number.isSafeInteger(chunk.surroundingContext.characterEnd) || chunk.surroundingContext.characterStart < 0 || chunk.surroundingContext.characterEnd > original.length || chunk.surroundingContext.characterEnd <= chunk.surroundingContext.characterStart) return null;
   const reconstructed = original.slice(chunk.surroundingContext.characterStart, chunk.surroundingContext.characterEnd).trim();
   return reconstructed === chunk.text ? block : null;
 }

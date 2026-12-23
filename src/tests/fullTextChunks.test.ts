@@ -65,6 +65,8 @@ describe("provenance-preserving full-text chunks", () => {
     const originalJob = job();
     const result = await createFullTextChunks({ job: originalJob, sourceId: "source-1", documentVersion: "v1" });
     expect(traceChunkToDocumentLocation({ ...result.chunks[0], text: "Changed text" }, originalJob)).toBeNull();
+    expect(traceChunkToDocumentLocation({ ...result.chunks[0], page: 99 }, originalJob)).toBeNull();
+    expect(result.chunks[0].textSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(result.chunks)).not.toMatch(/embedding|vector|modelId/i);
   });
 });

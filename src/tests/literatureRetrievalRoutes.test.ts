@@ -1,3 +1,4 @@
+import { jsPDF } from "jspdf";
 import { createHash } from "node:crypto";
 import { hashPrivilegedState } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
@@ -274,6 +275,11 @@ it("indexes exact lawful text, immutable replay, term relevance, passage locator
   const disposition=await reviewGovernedLiteraturePassage(f.ctx,review);
   expect(disposition.record).toMatchObject({exactPassage:hit.text,verification:"Needs Review",actorUid:"owner",sourceLocation:"paragraph:1"});
   expect(await reviewGovernedLiteraturePassage(f.ctx,review)).toMatchObject({replayed:true,record:disposition.record});
+  // Legacy R03d review had no chunk hash; immutable exact replay remains compatible.
+  const reviewPath=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literaturePassageReviews/${digest({documentId:review.documentId,chunkId:review.chunkId})}`;
+  const legacy={...f.store.docs.get(reviewPath)!};delete legacy.chunkHash;f.store.docs.set(reviewPath,legacy);
+  expect(await reviewGovernedLiteraturePassage(f.ctx,review)).toMatchObject({replayed:true,record:legacy});
+  expect(f.store.docs.get(reviewPath)).toEqual(legacy);
   await expect(reviewGovernedLiteraturePassage(f.ctx,{...review,decision:"Not relevant"})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
   expect(f.store.docs.get("projects/p1")?.evidenceRecords).toBeUndefined();
 });
@@ -323,4 +329,48 @@ it("rejects tampered corpus bytes and closes approval race before persistence",a
   const raw=g.store.docs.get(path)!;const payload={...raw.payload as Record<string,unknown>,fileBase64:Buffer.from("tampered bytes").toString("base64")};
   g.store.docs.set(path,{...raw,payload,payloadDigest:digest(payload)});
   await expect(queryGovernedLiteratureEvidence(g.ctx,{...g.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:5})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+
+function pdfFixture(lines:(string|null)[], encrypted=false){
+  const doc=new jsPDF(encrypted?{encryption:{userPassword:"test-password",ownerPassword:"owner-password",userPermissions:["print"]}}:{});
+  lines.forEach((line,i)=>{if(i)doc.addPage();if(line)doc.text(line,15,20);else doc.rect(10,10,20,20);});
+  return Buffer.from(doc.output("arraybuffer"));
+}
+function withPdf(f:Awaited<ReturnType<typeof corpusFixture>>,bytes:Buffer,version="pdf-v1") {return {...f.payload,filename:"author-copy.pdf",documentVersion:version,fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex")};}
+it.skipIf(process.platform!=="linux" || process.arch!=="x64")("indexes a locally generated two-page PDF, exact second-page text/hash/locator and immutable recovery",async()=>{
+  const f=await corpusFixture(),bytes=pdfFixture(["Control fertilizer observations", "Irrigation improves crop yield"]),payload=withPdf(f,bytes);
+  const indexed=await uploadGovernedLiteratureDocument(f.ctx,payload);
+  expect(indexed.document).toMatchObject({format:"PDF",chunkCount:2,documentHash:payload.expectedHash,parser:{parserId:"poppler-pdftotext-layout"}});
+  expect(await uploadGovernedLiteratureDocument(f.ctx,payload)).toMatchObject({replayed:true,document:indexed.document});
+  const query={...f.request,documentIds:[indexed.document.documentId],query:"irrigation crop yield",limit:10};
+  const result=await queryGovernedLiteratureEvidence(f.ctx,query);expect(result.results).toHaveLength(1);const hit=result.results[0];
+  expect(hit).toMatchObject({text:"Irrigation improves crop yield",page:2,sourceLocation:"page:2",characterStart:0,characterEnd:"Irrigation improves crop yield".length,documentHash:payload.expectedHash,chunkHash:createHash("sha256").update(hit.text).digest("hex"),verification:"Needs Review"});
+  expect(await queryGovernedLiteratureEvidence(f.ctx,{...query,query:"quantum simulation"})).toMatchObject({status:"No Results",results:[]});
+  const reviewed=await reviewGovernedLiteraturePassage(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Relevant exact page"});
+  expect(reviewed.record).toMatchObject({page:2,sourceLocation:"page:2",chunkHash:hit.chunkHash,verification:"Needs Review"});
+  const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literatureDocuments/${indexed.document.documentId}`,raw=f.store.docs.get(path)!;
+  const altered=structuredClone(raw.payload as any);altered.chunks[1].page=1;
+  f.store.docs.set(path,{...raw,payload:altered,payloadDigest:digest(altered)});
+  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+it.skipIf(process.platform!=="linux" || process.arch!=="x64")("rejects malformed, encrypted, scan-only, oversized, too many pages; reports mixed-page omission honestly",async()=>{
+  const f=await corpusFixture();
+  const malformed=Buffer.from("%PDF-1.7\nnot a PDF file\n%%EOF\n");
+  await expect(uploadGovernedLiteratureDocument(f.ctx,withPdf(f,malformed))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,withPdf(f,pdfFixture([null])))).rejects.toThrow(/No extractable PDF text/);
+  await expect(uploadGovernedLiteratureDocument(f.ctx,withPdf(f,pdfFixture(["Encrypted fixture"],true)))).rejects.toThrow(/encrypted|Encrypted/);
+  await expect(uploadGovernedLiteratureDocument(f.ctx,withPdf(f,pdfFixture(Array.from({length:21},()=>"Page fixture"))))).rejects.toThrow(/1–20 pages/);
+  await expect(uploadGovernedLiteratureDocument(f.ctx,withPdf(f,Buffer.alloc(257*1024)))).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  const mixed=await uploadGovernedLiteratureDocument(f.ctx,withPdf(f,pdfFixture([null,"Irrigation evidence on second page"])));
+  expect(mixed.document.chunkCount).toBe(1);expect(mixed.document.warnings).toEqual([expect.stringContaining("Page 1 contains no extractable text")]);
+  const found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[mixed.document.documentId],query:"irrigation evidence",limit:10});expect(found.results[0]).toMatchObject({page:2,sourceLocation:"page:2"});
+});
+it.skipIf(process.platform!=="linux" || process.arch!=="x64")("PDF upload authorization and hash checks precede extraction; revocation race blocks commit",async()=>{
+  const f=await corpusFixture(),payload=withPdf(f,pdfFixture(["Fixture text"]));
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...payload,confirmedRights:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...payload,expectedHash:"0".repeat(64)})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(uploadGovernedLiteratureDocument(f.ctx,{...payload,sourceId:"wrong"})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  let count=0;const original=f.store.transaction.bind(f.store);f.store.transaction=async work=>{count++;if(count===2){const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/literatureApprovals/${digest(f.op)}`;f.store.docs.set(path,{...f.store.docs.get(path)!,revokedAt:"2026-12-24"});}return original(work);};
+  await expect(uploadGovernedLiteratureDocument(f.ctx,payload)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect([...f.store.docs.keys()].filter(k=>k.includes("/literatureDocuments/"))).toEqual([]);
 });
