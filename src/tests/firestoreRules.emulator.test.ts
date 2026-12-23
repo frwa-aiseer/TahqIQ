@@ -51,6 +51,18 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     await environment.cleanup();
   });
 
+  it("allows exact new metadata without a bearer URL, denies injected URLs and other users, preserves legacy reads",async()=>{
+    const owner=environment.authenticatedContext("owner-a").firestore();
+    const other=environment.authenticatedContext("owner-b").firestore();
+    const value={id:"file-a",projectId:"project-a",storagePath:"projects/project-a/files/file-a_fixture.txt",accessMode:"Authenticated SDK",sha256:"a".repeat(64),sizeBytes:3,uploadedByUid:"owner-a",provenance:{origin:"Researcher Upload"}};
+    await assertSucceeds(setDoc(doc(owner,"projects/project-a/files/file-a"),value));
+    await assertFails(getDoc(doc(other,"projects/project-a/files/file-a")));
+    await assertFails(updateDoc(doc(owner,"projects/project-a/files/file-a"),{downloadUrl:"https://example.invalid/?token=synthetic"}));
+    await assertFails(setDoc(doc(owner,"projects/project-a/files/file-b"),{...value,id:"file-b",storagePath:"projects/project-a/files/file-b_fixture.txt",downloadUrl:"https://example.invalid/?token=synthetic"}));
+    await environment.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),"projects/project-a/files/legacy"),{downloadUrl:"https://example.invalid/?token=synthetic"}));
+    await assertSucceeds(getDoc(doc(owner,"projects/project-a/files/legacy")));
+    await assertFails(getDoc(doc(other,"projects/project-a/files/legacy")));
+  });
   it("prevents user A from reading user B's private profile", async () => {
     const firestore = environment.authenticatedContext("user-a").firestore();
     await assertSucceeds(getDoc(doc(firestore, "users/user-a")));

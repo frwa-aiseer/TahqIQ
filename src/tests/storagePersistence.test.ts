@@ -28,10 +28,8 @@ function selectedFile(contents = "research-data", name = "observations.csv", typ
 describe("research file persistence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    storageMocks.ref.mockReturnValue({ fullPath: "requested-path" });
-    storageMocks.uploadBytes.mockResolvedValue({
-      ref: { fullPath: "projects/project-1/files/persisted_observations.csv" },
-    });
+    storageMocks.ref.mockImplementation((_storage,path)=>({fullPath:path}));
+    storageMocks.uploadBytes.mockImplementation(async ref=>({ref}));
     storageMocks.getDownloadURL.mockResolvedValue("https://storage.example/persisted");
     storageMocks.deleteObject.mockResolvedValue(undefined);
     firestoreMocks.doc.mockReturnValue({ id: "metadata-document" });
@@ -61,8 +59,8 @@ describe("research file persistence", () => {
       locked: false,
       filename: "observations.csv",
       projectId: "project-1",
-      storagePath: "projects/project-1/files/persisted_observations.csv",
-      downloadUrl: "https://storage.example/persisted",
+      storagePath: expect.stringMatching(/^projects\/project-1\/files\/file-.*_observations.csv$/),
+      accessMode: "Authenticated SDK",
       sizeBytes: file.size,
       mimeType: "text/csv",
       uploadedByUid: "researcher-1",
@@ -76,11 +74,13 @@ describe("research file persistence", () => {
         checksumAlgorithm: "SHA-256",
       },
     });
+    expect(result).not.toHaveProperty("downloadUrl");
+    expect(storageMocks.getDownloadURL).not.toHaveBeenCalled();
     expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.contentHash).toBe(result.sha256);
     expect(result.uploadedAt).toEqual(expect.any(String));
     expect(storageMocks.uploadBytes).toHaveBeenCalledWith(
-      { fullPath: "requested-path" },
+      { fullPath: result.storagePath },
       file,
       expect.objectContaining({
         contentType: "text/csv",
@@ -119,7 +119,7 @@ describe("research file persistence", () => {
       ProjectFileUploadError
     );
     expect(storageMocks.deleteObject).toHaveBeenCalledWith({
-      fullPath: "projects/project-1/files/persisted_observations.csv",
+      fullPath: expect.stringMatching(/^projects\/project-1\/files\/file-.*_observations.csv$/),
     });
   });
 
