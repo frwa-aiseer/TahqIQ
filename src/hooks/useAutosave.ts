@@ -190,10 +190,23 @@ export function useAutosave(
     await persistCurrentProject();
   };
 
+  // Adopt an authoritative server mutation without scheduling a stale client write.
+  const adoptServerProject = (updated: ProjectState): boolean => {
+    const current = projectRef.current;
+    if (current.id !== updated.id || saveInFlightRef.current || pendingSaveRef.current || projectContentFingerprint(current) !== lastPersistedFingerprintRef.current || (updated.version || 1) < (current.version || 1)) return false;
+    clearSaveTimer();
+    lastPersistedFingerprintRef.current = projectContentFingerprint(updated);
+    setAutosaveState("Saved");
+    setErrorMessage(null);
+    setLastSavedTime(new Date().toLocaleTimeString());
+    return true;
+  };
+
   return {
     autosaveState,
     lastSavedTime,
     errorMessage,
     triggerManualSave,
+    adoptServerProject,
   };
 }

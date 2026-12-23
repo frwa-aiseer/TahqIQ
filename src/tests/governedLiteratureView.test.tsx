@@ -14,7 +14,7 @@ const result={projectId,status:"Partial",records:[record],providerFailures:[{pro
 const mock=vi.mocked(authenticatedProjectFetch);
 const response=(payload:unknown,status=200)=>({ok:status>=200&&status<300,status,json:async()=>payload}) as Response;
 function props(overrides:Partial<React.ComponentProps<typeof GovernedLiteratureView>>={}) {
- return {projectId,ownerUid:"owner",actorUid:"owner",actorEmail:"owner@example.org",sensitivity:"Public",questions:[question],onSaveExecution:vi.fn(),onImportSources:vi.fn(),...overrides};
+ return {projectId,ownerUid:"owner",actorUid:"owner",actorEmail:"owner@example.org",sensitivity:"Public",questions:[question],onReadback:vi.fn(async()=>true),...overrides};
 }
 async function createProposal(){
   fireEvent.change(screen.getByLabelText("Approved Public question"),{target:{value:"q1"}});
@@ -59,16 +59,19 @@ describe("Governed literature browser workflow",()=>{
   fireEvent.click(screen.getByRole("button",{name:"Run approved retrieval"}));
   await screen.findByText(/Provider outcome: Partial/);
   expect(screen.getByText(/Synthetic failure/)).toBeInTheDocument();
-  expect(p.onImportSources).not.toHaveBeenCalled();
-  expect(p.onSaveExecution).not.toHaveBeenCalled();
+  expect(p.onReadback).not.toHaveBeenCalled();
   expect(screen.queryByRole("button",{name:"Run approved retrieval"})).toBeNull();
   fireEvent.click(screen.getByLabelText(/Synthetic record/));
   fireEvent.change(screen.getByLabelText("Disposition rationale"),{target:{value:"Relevant evidence"}});
-  fireEvent.click(screen.getByRole("button",{name:"Record disposition and import selected metadata"}));
-  await waitFor(()=>expect(p.onImportSources).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button",{name:"Record disposition"}));
+  await screen.findByRole("button",{name:"Import reviewed unverified metadata"});
+  expect(p.onReadback).not.toHaveBeenCalled();
   expect(JSON.parse(String(mock.mock.calls[3][2]?.body))).toMatchObject({selectedSourceIds:["source-1"]});
-  expect(p.onImportSources).toHaveBeenCalledWith(expect.objectContaining({status:"Imported",importedSourceIds:["source-1"]}),[record]);
-  expect(screen.getByRole("button",{name:"Recover reviewed metadata import"})).toBeDisabled();
+  mock.mockResolvedValueOnce(response({status:"imported",projectVersion:2,replayed:false,receipt:{projectId,proposalOperationId:op,projectVersion:2,addedSourceIds:["source-1"],matched:[]}}));
+  fireEvent.click(screen.getByRole("button",{name:"Import reviewed unverified metadata"}));
+  await waitFor(()=>expect(p.onReadback).toHaveBeenCalledWith(2));
+  expect(JSON.parse(String(mock.mock.calls[4][2]?.body))).toEqual({proposalOperationId:op,expectedVersion:1,expectedRevision:0,confirmedImport:true});
+  expect(screen.queryByRole("button",{name:"Import reviewed unverified metadata"})).toBeNull();
  });
  it("recovers stored workflow and revokes approval without provider work",async()=>{
   mock.mockResolvedValueOnce(response({status:"ok",proposalOperationId:op,proposal,approvalState:"Approved",plan:{projectId,approval:{researcherEmail:"owner@example.org",approvedAt:"2026-01-01"}},retrieval:null,disposition:null}))
@@ -83,7 +86,7 @@ describe("Governed literature browser workflow",()=>{
   await screen.findByText("Approval: Revoked");
   expect(screen.queryByRole("button",{name:"Run approved retrieval"})).toBeNull();
   expect(mock).toHaveBeenCalledTimes(2);
-  expect(p.onImportSources).not.toHaveBeenCalled();
+  expect(p.onReadback).not.toHaveBeenCalled();
  });
  it("shows failed provider outcome and does not permit import or retry automatically",async()=>{
   mock.mockResolvedValueOnce(response({status:"ok",proposalOperationId:op,proposal,approvalState:"Approved",plan:{projectId,approval:{researcherEmail:"owner@example.org",approvedAt:"2026-01-01"}},retrieval:null,disposition:null}))
@@ -96,21 +99,20 @@ describe("Governed literature browser workflow",()=>{
   await screen.findByText(/Provider outcome: Failed/);
   expect(screen.queryByRole("button",{name:/Record disposition/})).toBeNull();
   expect(screen.queryByRole("button",{name:"Run approved retrieval"})).toBeNull();
-  expect(p.onImportSources).not.toHaveBeenCalled();
+  expect(p.onReadback).not.toHaveBeenCalled();
  });
 });
 
 it("records sealed-project review without importing or saving client sources",async()=>{
   mock.mockResolvedValueOnce(response({status:"ok",proposalOperationId:op,proposal,approvalState:"Approved",plan:{projectId,approval:{researcherEmail:"owner@example.org",approvedAt:"2026-01-01"}},retrieval:{operationId:"retrieval-1",state:"Completed",result},disposition:null}))
       .mockResolvedValueOnce(response({status:"reviewed",importAllowed:false,disposition:{proposalOperationId:op,retrievalOperationId:"retrieval-1",resultDigest:"fixture",actorUid:"owner",selectedSourceIds:["source-1"],reviewedAt:"2026-01-03",rationale:"Relevant evidence"},execution:result.searchExecution,selectedRecords:[record]}));
-  const p=props({sealed:true});render(<GovernedLiteratureView {...p}/>);
+  const p=props({trustedRevision:1});render(<GovernedLiteratureView {...p}/>);
   fireEvent.change(screen.getByLabelText(/Proposal operation ID/),{target:{value:op}});
   fireEvent.click(screen.getByRole("button",{name:"Check saved workflow"}));
   await screen.findByText(/Provider outcome: Partial/);
   fireEvent.click(screen.getByLabelText(/Synthetic record/));
   fireEvent.change(screen.getByLabelText("Disposition rationale"),{target:{value:"Relevant evidence"}});
-  fireEvent.click(screen.getByRole("button",{name:"Record disposition only (sealed project)"}));
-  await screen.findByText(/Import into a sealed project requires a trusted server import/);
-  expect(p.onImportSources).not.toHaveBeenCalled();
-  expect(p.onSaveExecution).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Record disposition"}));
+  await screen.findByText(/Disposition saved. No project sources changed/);
+  expect(p.onReadback).not.toHaveBeenCalled();
 });

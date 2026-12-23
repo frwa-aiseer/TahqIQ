@@ -115,6 +115,22 @@ function eligibleClaimEvidence(project: ProjectState, claimId: string): boolean 
   });
 }
 
+export function assertTrustedBootstrap(project: ProjectState): void {
+  // A legacy project may begin without a trusted digest, but it must not be
+  // allowed to bootstrap trusted history around client-forged approvals.
+  if (!project.trustedTransitionIntegrity && (
+    (project.sources || []).some((source) => source.state === "Metadata Verified" || source.verificationState === "Verified") ||
+    (project.claims || []).some((claim) => claim.state === "Verified" || claim.verificationStatus === "Verified") ||
+    (project.authors || []).some((author) => author.finalApproval) ||
+    (project.analysisOutputs || []).some((output) => output.state && output.state !== "Draft Plan") ||
+    (project.datasets || []).some((dataset) => dataset.state === "Approved for Analysis" || dataset.state === "Locked") ||
+    project.ethicsInfo?.approvalState === "Approved" ||
+    (project.sections || []).some(section => section.state === "Locked") || project.submissionState === "Submission Ready"
+  )) {
+    throw new Error("Privileged project approvals require trusted transition history before further changes.");
+  }
+}
+
 export function applyTrustedTransition(
   project: ProjectState,
   request: TrustedTransitionRequest,
@@ -122,18 +138,7 @@ export function applyTrustedTransition(
   timestamp = new Date().toISOString(),
   transitionId = `transition-${randomUUID()}`
 ): { project: ProjectState; record: TrustedStateTransitionRecord } {
-  // A legacy project may begin without a trusted digest, but it must not be
-  // allowed to bootstrap trusted history around client-forged approvals.
-  if (!project.trustedTransitionIntegrity && (
-    project.sources.some((source) => source.state === "Metadata Verified" || source.verificationState === "Verified") ||
-    project.claims.some((claim) => claim.state === "Verified" || claim.verificationStatus === "Verified") ||
-    project.authors.some((author) => author.finalApproval) ||
-    project.analysisOutputs.some((output) => output.state && output.state !== "Draft Plan") ||
-    project.datasets.some((dataset) => dataset.state === "Approved for Analysis" || dataset.state === "Locked") ||
-    project.ethicsInfo.approvalState === "Approved"
-  )) {
-    throw new Error("Privileged project approvals require trusted transition history before further changes.");
-  }
+  assertTrustedBootstrap(project);
   const integrityCheck = validateTrustedTransitionIntegrity(project);
   if (!integrityCheck.valid) throw new Error(integrityCheck.reason);
   const revision = project.trustedTransitionIntegrity?.revision || 0;

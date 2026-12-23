@@ -31,7 +31,7 @@ import { AuthModal } from "./components/AuthModal";
 import { ProjectManagerModal } from "./components/ProjectManagerModal";
 import { QuickActionsMenu } from "./components/QuickActionsMenu";
 import { useAutosave } from "./hooks/useAutosave";
-import { createProjectInFirestore } from "./lib/projectService";
+import { createProjectInFirestore, getProjectById } from "./lib/projectService";
 import { AlertTriangle } from "lucide-react";
 import { upsertDeduplicatedSource } from "./lib/sourceDeduplication";
 
@@ -48,7 +48,7 @@ function MainAppContent() {
   const [showProjectManagerModal, setShowProjectManagerModal] = useState(false);
 
   // Autosave Engine
-  const { autosaveState, lastSavedTime } = useAutosave(project, (updated) => {
+  const { autosaveState, lastSavedTime, adoptServerProject } = useAutosave(project, (updated) => {
     setProject((prev) => ({ ...prev, version: updated.version, updatedAt: updated.updatedAt }));
   });
 
@@ -328,7 +328,7 @@ function MainAppContent() {
             {activeStep === 2 && (
               <div className="space-y-6">
                 <JournalFinderView selectedOutlet={project.selectedTargetOutlet} onSelectOutlet={handleSelectOutlet} />
-                <div key={`${project.id}:${user?.uid || "anonymous"}`}><GovernedLiteratureView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} actorEmail={user?.email} sensitivity={project.dataSensitivity} questions={project.researchQuestions} saved={autosaveState === "Saved"} sealed={project.trustedTransitionIntegrity !== undefined} onClassifyProject={classification=>setProject(prev=>({...prev,dataSensitivity:classification}))} onClassifyQuestion={(id, classification)=>setProject(prev=>({...prev,researchQuestions:prev.researchQuestions.map(q=>q.id===id?{...q,dataSensitivity:classification}:q)}))} onSaveExecution={handleSaveSearchExecution} onImportSources={handleImportSearchSources} /></div>
+                <div key={`${project.id}:${user?.uid || "anonymous"}`}><GovernedLiteratureView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} actorEmail={user?.email} sensitivity={project.dataSensitivity} questions={project.researchQuestions} saved={autosaveState === "Saved"} projectVersion={project.version || 1} trustedRevision={project.trustedTransitionIntegrity?.revision || 0} onReadback={async (minimumVersion) => { const latest = await getProjectById(project.id, true); if (!latest || (latest.version || 1)<minimumVersion || !adoptServerProject(latest)) return false; setProject(latest); return true; }} onClassifyProject={classification=>setProject(prev=>({...prev,dataSensitivity:classification}))} onClassifyQuestion={(id, classification)=>setProject(prev=>({...prev,researchQuestions:prev.researchQuestions.map(q=>q.id===id?{...q,dataSensitivity:classification}:q)}))} /></div>
                 <SearchPlannerView
                   projectId={project.id}
                   sealed={project.trustedTransitionIntegrity !== undefined}

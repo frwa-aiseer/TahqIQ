@@ -1,7 +1,7 @@
 import { hashPrivilegedState } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -179,4 +179,73 @@ it("records disposition of a sealed project without altering its trusted digest 
   expect(persisted.sources).toEqual(sealed.sources);
   expect(persisted.trustedTransitionIntegrity).toEqual(integrity);
   expect(hashPrivilegedState(persisted as unknown as ProjectState)).toBe(integrity.digest);
+});
+
+async function importFixture(sealed=false){
+  const f=await fixture();
+  const state={...f.project,version:1,sources:[],ethicsInfo:{approvalRequired:false,consentObtained:false},claims:[],authors:[],datasets:[],analysisOutputs:[],sections:[],submissionState:"Draft"};
+  const project={...state,...(sealed?{trustedTransitionIntegrity:{revision:1,digest:hashPrivilegedState(state as unknown as ProjectState),trustedServerCreated:true,lastTransitionId:"prior-transition"}}:{})};
+  f.store.docs.set("projects/p1",project);
+  if(sealed) f.store.docs.set("projects/p1/stateTransitions/prior-transition",{id:"prior-transition",projectId:"p1",trustedServerCreated:true,immutable:true,afterHash:project.trustedTransitionIntegrity!.digest});
+  await f.approve();
+  await executePersistedLiteratureRetrieval(f.ctx,f.request,{allowedTools:{Crossref:async()=>({results:[{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"synthetic-record",doi:"10.1234/example",title:"Synthetic provider response",authors:["Example, A."],year:2024,journalOrVenue:"Synthetic journal",retrievedAt:"2026-01-02T00:00:00Z",identifiers:{doi:"10.1234/example"}}]}),OpenAlex:async()=>({results:[]})}});
+  const inspected=await inspectPersistedLiteratureWorkflow(f.ctx,f.op), id=inspected.retrieval!.result!.records[0].sourceId;
+  const body={...f.request,expectedVersion:1,expectedRevision:sealed?1:0,confirmedImport:true};
+  const review=()=>recordLiteratureDisposition(f.ctx,{...f.request,selectedSourceIds:[id],rationale:"Researcher selected metadata"});
+  return {...f,project,body,id,review};
+}
+it.each([false,true])("atomically imports exact reviewed metadata, seal and receipt; sealed=%s",async sealed=>{
+  const f=await importFixture(sealed);await f.review();
+  const first=await importReviewedLiterature(f.ctx,f.body);
+  expect(first.receipt.addedSourceIds).toEqual([f.id]);
+  expect(first.replayed).toBe(false);
+  const persisted=f.store.docs.get("projects/p1") as unknown as ProjectState;
+  expect(persisted.sources).toMatchObject([{id:f.id,verificationState:"Unverified",state:"Imported"}]);
+  expect(persisted.sources[0].provenance?.trustedServerRetrieved).toBeUndefined();
+  expect(persisted.version).toBe(2);
+  expect(persisted.trustedTransitionIntegrity?.digest).toBe(hashPrivilegedState(persisted));
+  expect(f.store.docs.get(`projects/p1/stateTransitions/${first.receipt.transitionId}`)).toMatchObject({trustedServerCreated:true,immutable:true,beforeHash:first.receipt.beforeHash,afterHash:first.receipt.afterHash});
+  expect(await importReviewedLiterature(f.ctx,f.body)).toMatchObject({replayed:true,receipt:first.receipt});
+  expect(f.store.docs.get("projects/p1")).toEqual(persisted);
+});
+it("fails closed for forged, stale, missing review, changed role, revoked approval and forged legacy privileged state",async()=>{
+  const f=await importFixture();
+  await expect(importReviewedLiterature(f.ctx,f.body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await f.review();
+  await expect(importReviewedLiterature(f.ctx,{...f.body,selectedSourceIds:["forged"]})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+  await expect(importReviewedLiterature(f.ctx,{...f.body,expectedVersion:2})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+  await expect(importReviewedLiterature({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},f.body)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  f.store.docs.set("projects/p1",{...f.project,sources:[{id:"forged",verificationState:"Verified"}]});
+  await expect(importReviewedLiterature(f.ctx,f.body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  f.store.docs.set("projects/p1",f.project);
+  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw consent"});
+  await expect(importReviewedLiterature(f.ctx,f.body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect(f.store.docs.get("projects/p1")).toEqual(f.project);
+});
+it("preserves exact existing stable match without merging or collapsing different DOI titles",async()=>{
+  const f=await importFixture();await f.review();
+  const existing=[{id:"existing",doi:"10.1234/example",title:"Different existing title",verificationState:"Unverified"},{id:"distinct",doi:"10.1234/other",title:"Synthetic provider response",verificationState:"Unverified"}];
+  f.store.docs.set("projects/p1",{...f.project,sources:existing});
+  const imported=await importReviewedLiterature(f.ctx,f.body);
+  expect(imported.receipt.addedSourceIds).toEqual([]);
+  expect(imported.receipt.matched).toEqual([{returnedSourceId:f.id,existingSourceId:"existing"}]);
+  expect(f.store.docs.get("projects/p1")?.sources).toEqual(existing);
+});
+
+it("rejects stale seal and missing transition without changing project",async()=>{
+  const f=await importFixture(true);await f.review();
+  f.store.docs.delete("projects/p1/stateTransitions/prior-transition");
+  await expect(importReviewedLiterature(f.ctx,f.body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  expect(f.store.docs.get("projects/p1")).toEqual(f.project);
+  f.store.docs.set("projects/p1/stateTransitions/prior-transition",{id:"prior-transition",projectId:"p1",trustedServerCreated:true,immutable:true,afterHash:f.project.trustedTransitionIntegrity!.digest});
+  f.store.docs.set("projects/p1",{...f.project,sources:[{id:"changed",verificationState:"Unverified"}]});
+  await expect(importReviewedLiterature(f.ctx,f.body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+
+it("does not merge the same title when stable DOI differs",async()=>{
+  const f=await importFixture();await f.review();
+  const existing={id:"distinct",doi:"10.1234/other",title:"Synthetic provider response",authors:["Example, A."],year:2024,verificationState:"Unverified"};
+  f.store.docs.set("projects/p1",{...f.project,sources:[existing]});
+  expect((await importReviewedLiterature(f.ctx,f.body)).receipt.addedSourceIds).toEqual([f.id]);
+  expect((f.store.docs.get("projects/p1")?.sources as any[])[0]).toEqual(existing);
 });

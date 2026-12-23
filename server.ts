@@ -5,7 +5,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -717,7 +717,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -746,6 +746,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(executePersistedLiteratureRetrieval));
   app.post("/api/projects/:projectId/agents/literature-retrieval/review", protectedProjectRoute(["Owner"], 32 * 1024, true), literatureRoute(recordLiteratureDisposition));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/import", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(importReviewedLiterature));
   app.get("/api/projects/:projectId/agents/literature-retrieval/inspect/:operationId", protectedProjectRoute(["Owner"], 16 * 1024, true), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;

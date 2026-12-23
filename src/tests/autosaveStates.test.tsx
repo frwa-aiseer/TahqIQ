@@ -107,4 +107,15 @@ describe("TQ-VSC-091 truthful autosave states", () => {
     expect(result.current.autosaveState).toBe(state);
     expect(result.current.errorMessage).toContain(response.error);
   });
+  it("adopts a server mutation without writing it again, rejects dirty or unrelated readback", async()=>{
+    const initial=baseProject();const updated={...initial,version:2,title:"Server mutation"};
+    const {result,rerender}=renderHook(({value})=>useAutosave(value),{initialProps:{value:initial}});
+    expect(result.current.adoptServerProject({...updated,id:"other"})).toBe(false);
+    act(()=>{expect(result.current.adoptServerProject(updated)).toBe(true);});
+    rerender({value:updated});await flushSaveTimer();
+    expect(projectServiceMocks.saveProjectToFirestore).not.toHaveBeenCalled();
+    rerender({value:{...updated,title:"Unsaved local edit"}});
+    expect(result.current.adoptServerProject({...updated,version:3})).toBe(false);
+  });
+
 });

@@ -1,10 +1,11 @@
 import React, { useRef, useState } from "react";
 import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
-import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ResearchQuestionItem, SearchExecution, SearchExecutionSource, SearchProvider } from "../../types";
+import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ResearchQuestionItem, SearchProvider } from "../../types";
 import type { SearchStrategyProposal } from "../../lib/searchStrategyAgent";
 
 const PROVIDERS: SearchProvider[] = ["PubMed", "Crossref", "OpenAlex", "Europe PMC", "arXiv", "DOAJ"];
 type Review = { selectedSourceIds: string[]; reviewedAt: string; rationale: string };
+type Receipt = { projectId:string; proposalOperationId:string; projectVersion:number; addedSourceIds:string[]; matched:{returnedSourceId:string;existingSourceId:string}[] };
 type Workflow = {
   proposalOperationId: string;
   proposal: SearchStrategyProposal;
@@ -12,19 +13,20 @@ type Workflow = {
   plan: ApprovedSearchPlan | null;
   retrieval: { operationId: string; state: "Pending" | "Claimed" | "Completed" | "Failed" | "Cancelled"; result: LiteratureRetrievalAgentResult | null } | null;
   disposition: Review | null;
+  importReceipt?: Receipt | null;
 };
 export interface GovernedLiteratureViewProps {
   projectId: string; ownerUid?: string; actorUid?: string; actorEmail?: string | null; sensitivity?: string;
   questions: ResearchQuestionItem[];
   saved?: boolean;
-  sealed?: boolean;
+  projectVersion?: number;
+  trustedRevision?: number;
+  onReadback?: (minimumVersion:number)=>Promise<boolean>;
   onClassifyProject?: (classification: "Public" | "Confidential") => void;
   onClassifyQuestion?: (id: string, classification: "Public" | "Confidential") => void;
-  onSaveExecution: (execution: SearchExecution) => void;
-  onImportSources: (execution: SearchExecution, sources: SearchExecutionSource[]) => void;
 }
 
-export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEmail, sensitivity, questions, saved = true, sealed = false, onClassifyProject, onClassifyQuestion, onSaveExecution, onImportSources }: GovernedLiteratureViewProps) {
+export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEmail, sensitivity, questions, saved = true, projectVersion=1, trustedRevision=0, onReadback, onClassifyProject, onClassifyQuestion }: GovernedLiteratureViewProps) {
   const [questionId, setQuestionId] = useState("");
   const [providers, setProviders] = useState<SearchProvider[]>(["PubMed"]);
   const [limit, setLimit] = useState(5);
@@ -67,7 +69,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     setWorkflow(next); setRecoveryId(next.proposalOperationId);
     setReviewed(false); setExternalConsent(false); setRationale(""); setRevokeReason("");
     setSelected(next.disposition?.selectedSourceIds || []); setReviewReason(next.disposition?.rationale || "");
-    setImported(false);
+    setImported(!!next.importReceipt);
   }
   function resetDesign() {
     setWorkflow(null); setReviewed(false); setExternalConsent(false); setRationale(""); setSelected([]); setReviewReason("");
@@ -118,15 +120,17 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     if (!workflow || workflow.approvalState !== "Approved" || !workflow.retrieval?.result || workflow.retrieval.result.status === "Failed" || reviewReason.trim().length < 5) return;
     const result = await call(`${retrievalBase}/review`,{proposalOperationId:workflow.proposalOperationId,selectedSourceIds:selected,rationale:reviewReason.trim()});
     if (result.status !== "reviewed" || result.execution?.projectId !== projectId || !Array.isArray(result.selectedRecords) || !Array.isArray(result.disposition?.selectedSourceIds) || typeof result.importAllowed !== "boolean" || result.disposition.proposalOperationId !== workflow.proposalOperationId || result.disposition.retrievalOperationId !== workflow.retrieval.operationId) throw Error("Server did not confirm disposition.");
-    // Only the server-confirmed selected metadata is imported, and only on this explicit user action.
     setWorkflow(old=>old && ({...old,disposition:result.disposition}));
-    if (!result.importAllowed || sealed) {
-      setNotice("Server disposition recorded. Import into a sealed project requires a trusted server import; no client sources were changed.");
-      return;
-    }
-    const execution: SearchExecution = {...result.execution,status:"Imported",reviewedAt:result.disposition.reviewedAt,importedAt:new Date().toISOString(),importedSourceIds:result.disposition.selectedSourceIds,governedReview:{proposalOperationId:result.disposition.proposalOperationId,retrievalOperationId:result.disposition.retrievalOperationId,resultDigest:result.disposition.resultDigest,actorUid:result.disposition.actorUid,reviewedAt:result.disposition.reviewedAt}};
-    onImportSources(execution,result.selectedRecords); onSaveExecution(execution); setImported(true);
-    setNotice(`Recorded disposition. ${result.selectedRecords.length} selected record(s) staged as unverified metadata in the local project; check autosave for persistence. Not verified evidence.`);
+    setNotice("Disposition saved. No project sources changed; explicitly import selected unverified metadata next.");
+  });
+  const importSelected = () => perform("Importing reviewed metadata", async()=>{
+    if(!workflow || workflow.approvalState!=="Approved" || !workflow.disposition?.selectedSourceIds.length || imported)return;
+    const response=await call(`${retrievalBase}/import`,{proposalOperationId:workflow.proposalOperationId,expectedVersion:projectVersion,expectedRevision:trustedRevision,confirmedImport:true});
+    const receipt=response.receipt as Receipt;
+    if(response.status!=="imported" || receipt?.projectId!==projectId || receipt.proposalOperationId!==workflow.proposalOperationId || !Array.isArray(receipt.addedSourceIds) || !Array.isArray(receipt.matched) || !Number.isSafeInteger(response.projectVersion))throw Error("No confirmed import receipt. Check saved workflow before retrying.");
+    setWorkflow(old=>old && ({...old,importReceipt:receipt}));setImported(true);
+    const loaded=await onReadback?.(response.projectVersion);
+    setNotice(`Server import ${response.replayed?"recovered":"committed"}: ${receipt.addedSourceIds.length} new source(s), ${receipt.matched.length} existing match(es). All new metadata is unverified. ${loaded?"Project refreshed from server.":"Reopen the project to read the saved version; no local overwrite attempted."}`);
   });
   const result = workflow?.retrieval?.result;
   const step = !workflow ? 1 : workflow.approvalState === "Pending" ? 2 : workflow.approvalState !== "Approved" ? 2 : !result ? 3 : workflow.disposition ? 5 : 4;
@@ -143,7 +147,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
       <p className="text-xs mt-2 text-slate-500">Classification is not question approval or permission to execute a search. {saved?"Current browser save status: Saved.":"Wait for project autosave before proceeding."}</p>
     </details>}
     {!canUse ? <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Available only to the signed-in owner of an explicitly Public project. Private or unclassified projects cannot send external search queries here.</p> : <>
-      <ol aria-label="Literature progress" className="grid grid-cols-2 sm:grid-cols-5 gap-2">{["Question","Plan review","Retrieve","Disposition","Reviewed"].map((label,i)=><li key={label} aria-current={step===i+1?"step":undefined} className={`rounded-xl p-2 text-xs ${step===i+1?"bg-teal-100 text-teal-900 font-bold":"bg-slate-100 text-slate-600"}`}>{i+1}. {label}</li>)}</ol>
+      <ol aria-label="Literature progress" className="grid grid-cols-2 sm:grid-cols-5 gap-2">{["Question","Plan review","Retrieve","Disposition","Import"].map((label,i)=><li key={label} aria-current={step===i+1?"step":undefined} className={`rounded-xl p-2 text-xs ${step===i+1?"bg-teal-100 text-teal-900 font-bold":"bg-slate-100 text-slate-600"}`}>{i+1}. {label}</li>)}</ol>
       {!workflow && <div className="space-y-3">
         <label className="block text-sm font-semibold">Approved Public question<select className={field} value={questionId} onChange={e=>{setQuestionId(e.target.value);resetDesign();}}><option value="">Select a saved research question</option>{eligibleQuestions.map(q=><option key={q.id} value={q.id}>{q.question}</option>)}</select></label>
         {!eligibleQuestions.length && <p className="text-sm text-amber-800">No saved approved Public question available.</p>}
@@ -158,7 +162,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
         {workflow.approvalState === "Pending" && <div className="space-y-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>I reviewed these exact proposed terms, providers and limits.</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={externalConsent} onChange={e=>setExternalConsent(e.target.checked)}/>I confirm these terms are public and may be transmitted to the displayed external providers.</label><label className="text-sm block">Approval rationale<textarea className={field} value={rationale} onChange={e=>setRationale(e.target.value)} /></label><button className={button} disabled={!!busy || !reviewed || !externalConsent || rationale.trim().length<5} onClick={approve}>Approve exact search plan</button></div>}
         {workflow.approvalState === "Approved" && <div className="space-y-2"><p className="text-sm text-teal-800">Approved by {workflow.plan?.approval.researcherEmail} · {workflow.plan?.approval.approvedAt}</p>{!workflow.retrieval && <button className={button} disabled={!!busy} onClick={retrieve}>Run approved retrieval</button>}<label className="block text-sm">Revocation reason<input className={field} value={revokeReason} onChange={e=>setRevokeReason(e.target.value)} /></label><button className="rounded-xl border px-4 py-2 text-sm disabled:opacity-40" disabled={!!busy || revokeReason.trim().length<5} onClick={revoke}>Revoke approval</button></div>}
         {workflow.retrieval && <p className="text-sm">Durable run: {workflow.retrieval.state} {result && `· Provider outcome: ${result.status}`}</p>}
-        {result && <div className="space-y-3"><p className="text-sm font-semibold">{result.records.length} returned records · {result.providerFailures.length} provider failures</p>{result.providerFailures.map((provider,i)=><p key={i} className="text-sm text-red-800">{provider.provider}: {provider.status} — {provider.errors.join("; ")}</p>)}{result.status !== "Failed" && <><fieldset className="space-y-2"><legend className="text-sm font-semibold">Select records for unverified metadata import</legend>{result.records.map(record=><label key={record.sourceId} className="flex gap-2 rounded-xl border p-3 text-sm"><input type="checkbox" checked={selected.includes(record.sourceId)} disabled={!!workflow.disposition || !record.title || !record.year || !record.journalOrVenue || workflow.approvalState!=="Approved"} onChange={e=>setSelected(old=>e.target.checked?[...old,record.sourceId]:old.filter(id=>id!==record.sourceId))}/><span>{record.title || "Missing title"}<span className="block text-xs text-slate-500">{record.provider} · {record.year || "Unknown year"} · {record.doi || record.pmid || record.pmcid || record.arxivId || record.providerRecordId || "No identifier"} · {record.retrievedAt}</span></span></label>)}</fieldset><label className="block text-sm">Disposition rationale<textarea className={field} disabled={!!workflow.disposition} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><button className={button} disabled={!!busy || imported || workflow.approvalState!=="Approved" || reviewReason.trim().length<5} onClick={disposition}>{workflow.disposition?"Recover reviewed metadata import":sealed?"Record disposition only (sealed project)":"Record disposition and import selected metadata"}</button></>}</div>}
+        {result && <div className="space-y-3"><p className="text-sm font-semibold">{result.records.length} returned records · {result.providerFailures.length} provider failures</p>{result.providerFailures.map((provider,i)=><p key={i} className="text-sm text-red-800">{provider.provider}: {provider.status} — {provider.errors.join("; ")}</p>)}{result.status !== "Failed" && <><fieldset className="space-y-2"><legend className="text-sm font-semibold">Select records for unverified metadata import</legend>{result.records.map(record=><label key={record.sourceId} className="flex gap-2 rounded-xl border p-3 text-sm"><input type="checkbox" checked={selected.includes(record.sourceId)} disabled={!!workflow.disposition || !record.title || !record.year || !record.journalOrVenue || workflow.approvalState!=="Approved"} onChange={e=>setSelected(old=>e.target.checked?[...old,record.sourceId]:old.filter(id=>id!==record.sourceId))}/><span>{record.title || "Missing title"}<span className="block text-xs text-slate-500">{record.provider} · {record.year || "Unknown year"} · {record.doi || record.pmid || record.pmcid || record.arxivId || record.providerRecordId || "No identifier"} · {record.retrievedAt}</span></span></label>)}</fieldset><label className="block text-sm">Disposition rationale<textarea className={field} disabled={!!workflow.disposition} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><button className={button} disabled={!!busy || !!workflow.disposition || workflow.approvalState!=="Approved" || reviewReason.trim().length<5} onClick={disposition}>Record disposition</button>{workflow.disposition && !imported && <button className={button} disabled={!!busy || workflow.approvalState!=="Approved" || !workflow.disposition.selectedSourceIds.length} onClick={importSelected}>Import reviewed unverified metadata</button>}{workflow.importReceipt && <p className="text-sm text-teal-800">Saved import receipt: {workflow.importReceipt.addedSourceIds.length} new, {workflow.importReceipt.matched.length} matched · version {workflow.importReceipt.projectVersion}</p>}{workflow.importReceipt && <button className="rounded-xl border px-3 py-2 text-sm" disabled={!!busy} onClick={()=>perform("Reading saved project",async()=>{const loaded=await onReadback?.(workflow.importReceipt!.projectVersion);setNotice(loaded?"Project refreshed from server.":"Reopen the project to read the saved version; no local overwrite attempted.");})}>Refresh saved project</button>}</>}</div>}
         <button className="text-sm underline text-slate-600" disabled={!!busy} onClick={()=>{resetDesign();setQuestionId("");}}>Start a separate search</button>
       </div>}
       {busy && <p role="status" className="text-sm text-teal-900">{busy}…</p>}

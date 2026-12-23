@@ -1,5 +1,5 @@
 import { getFirebaseServices } from "./firebase";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc, runTransaction } from "firebase/firestore";
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc, runTransaction } from "firebase/firestore";
 import { ProjectState, ProjectRole, ProjectMember, ProjectVersionSnapshot } from "../types";
 import { createEmptyProject, isDemoRecord } from "../data/demoProject";
 import { hydrateProjectResearchArtifacts } from "./researchArtifacts";
@@ -103,10 +103,10 @@ export async function getUserProjects(uid: string): Promise<ProjectState[]> {
   }
 }
 
-export async function getProjectById(projectId: string): Promise<ProjectState | null> {
+export async function getProjectById(projectId: string, serverOnly = false): Promise<ProjectState | null> {
   try {
     const docRef = doc(firestore(), "projects", projectId);
-    const snap = await getDoc(docRef);
+    const snap = await (serverOnly ? getDocFromServer(docRef) : getDoc(docRef));
     if (snap.exists()) {
       return hydrateProjectResearchArtifacts(snap.data() as ProjectState);
     }

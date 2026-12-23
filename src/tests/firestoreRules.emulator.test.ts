@@ -120,6 +120,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     const projectRef = doc(firestore, "projects/project-a");
     await assertFails(updateDoc(projectRef, { submissionState: "Submission Ready" }));
     await assertFails(updateDoc(projectRef, { trustedTransitionIntegrity: { revision: 99, digest: "forged", trustedServerCreated: true } }));
+    await assertFails(setDoc(doc(firestore,"projects/forged-project"),{...project("owner-a",{"owner-a":"Owner"}),trustedTransitionIntegrity:{revision:1,digest:"forged",trustedServerCreated:true}}));
   });
 
   it("denies all client access to durable orchestration and spend state", async () => {
@@ -127,6 +128,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
       "workflowOrchestrationProjects/project-hash/runs/operation-hash",
       "workflowOrchestrationProjects/project-hash/literatureApprovals/operation-hash",
       "workflowOrchestrationProjects/project-hash/literatureReviews/operation-hash",
+      "workflowOrchestrationProjects/project-hash/literatureImports/operation-hash",
       "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
     ];
     await environment.withSecurityRulesDisabled(async (context) => {

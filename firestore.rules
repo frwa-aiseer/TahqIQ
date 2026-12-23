@@ -69,7 +69,9 @@ service cloud.firestore {
       
       allow create: if isSignedIn() &&
         request.resource.data.ownerUid == request.auth.uid &&
-        hasValidOwnerMembership(request.resource.data);
+        hasValidOwnerMembership(request.resource.data) &&
+        request.resource.data.get('trustedTransitionIntegrity', null) == null &&
+        request.resource.data.get('submissionState', 'Draft') != 'Submission Ready';
       
       allow update: if canWriteProject(resource.data) &&
         request.resource.data.ownerUid == resource.data.ownerUid &&

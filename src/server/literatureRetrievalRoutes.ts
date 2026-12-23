@@ -1,10 +1,12 @@
+import { normalizeDoi } from "../lib/metadataProviders";
+import { normalizeArxivId } from "../lib/specialistDiscoveryProviders";
 import { approveSearchStrategyProposal, type SearchStrategyProposal } from "../lib/searchStrategyAgent";
 import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } from "../lib/literatureRetrievalAgent";
-import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState } from "../types";
+import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
 import type { AiGateway, OpenRouterTrustBinding } from "./aiGateway";
-import { validateTrustedTransitionIntegrity } from "./trustedTransitions";
+import { assertTrustedBootstrap, hashPrivilegedState, validateTrustedTransitionIntegrity } from "./trustedTransitions";
 
 type Context = { projectId: string; actor: WorkflowActorContext & { email: string | null }; store?: AtomicWorkflowStore };
 type Approval = { projectId: string; proposalOperationId: string; proposalDigest: string; questionDigest: string; plan: ApprovedSearchPlan; planDigest: string; revokedAt: string | null; revokedByUid: string | null; revokeReason: string | null; externalSearchConfirmed: true };
@@ -20,7 +22,7 @@ async function currentProject(ctx: Context, tx: WorkflowTransaction) {
   const data = await tx.get(`projects/${ctx.projectId}`);
   if (!obj(data)) return error("Project is unavailable.", "UNAUTHORIZED_SCOPE");
   const project: Record<string, unknown> = { id: ctx.projectId, ...data };
-  if (project.id !== ctx.projectId || ctx.actor.role !== "Owner" || project.ownerUid !== ctx.actor.uid || !ctx.actor.email) return error("Only the current authenticated project owner can approve or execute public literature search.", "UNAUTHORIZED_SCOPE");
+  if (project.id !== ctx.projectId || ctx.actor.role !== "Owner" || project.ownerUid !== ctx.actor.uid || !obj(project.members) || project.members[ctx.actor.uid] !== "Owner" || !ctx.actor.email) return error("Only the current authenticated project owner can approve or execute public literature search.", "UNAUTHORIZED_SCOPE");
   if (project.dataSensitivity !== "Public") return error("External retrieval is limited to explicitly Public projects.");
   if (project.trustedTransitionIntegrity !== undefined && !validateTrustedTransitionIntegrity(project as unknown as ProjectState).valid) return error("Project integrity check failed.");
   return project;
@@ -132,7 +134,9 @@ export async function inspectPersistedLiteratureWorkflow(ctx: Context, input: un
     const retrieval = await readRetrievalRun(ctx, tx, op);
     const rawReview = await tx.get(reviewPath(ctx, op));
     const disposition = obj(rawReview) && rawReview.resultDigest === retrieval?.resultDigest && rawReview.actorUid === ctx.actor.uid ? rawReview as unknown as Disposition : null;
-    return { status: "ok", proposalOperationId: op, proposal, approvalState, plan, retrieval: retrieval ? { operationId: retrieval.operationId, state: retrieval.state, result: retrieval.result } : null, disposition };
+    const rawReceipt = await tx.get(importPath(ctx, op));
+    const importReceipt = obj(rawReceipt) && disposition && rawReceipt.projectId===ctx.projectId && rawReceipt.actorUid===ctx.actor.uid && rawReceipt.actorEmail===ctx.actor.email && rawReceipt.proposalOperationId===op && rawReceipt.resultDigest===retrieval?.resultDigest && rawReceipt.dispositionDigest===digest(disposition) ? rawReceipt : null;
+    return { status: "ok", proposalOperationId: op, proposal, approvalState, plan, importReceipt, retrieval: retrieval ? { operationId: retrieval.operationId, state: retrieval.state, result: retrieval.result } : null, disposition };
   });
 }
 export async function recordLiteratureDisposition(ctx: Context, body: unknown, now = () => new Date().toISOString()) {
@@ -142,7 +146,7 @@ export async function recordLiteratureDisposition(ctx: Context, body: unknown, n
   selected.sort();
   return requireStore(ctx).transaction(async tx => {
     // Verify current actor and approval; revoked or mutated approvals cannot create a new review.
-    const { project } = await verifyApproval(ctx, tx, op);
+    await verifyApproval(ctx, tx, op);
     const retrieval = await readRetrievalRun(ctx, tx, op);
     if (!retrieval?.result || !retrieval.resultDigest || retrieval.result.status === "Failed") return error("Completed or partial provider results required for review.");
     const records = retrieval.result.records;
@@ -159,7 +163,82 @@ export async function recordLiteratureDisposition(ctx: Context, body: unknown, n
       disposition = { projectId: ctx.projectId, proposalOperationId: op, retrievalOperationId: retrieval.operationId, resultDigest: retrieval.resultDigest, selectedSourceIds: selected, excludedSourceIds: records.map(record => record.sourceId).filter(id => !selected.includes(id)), rationale: String(body.rationale).trim(), actorUid: ctx.actor.uid, actorEmail: ctx.actor.email!, reviewedAt: now(), state: "Reviewed for unverified metadata import" };
       tx.create(path, disposition as unknown as Record<string, unknown>);
     }
-    return { status: "reviewed", disposition, importAllowed: project.trustedTransitionIntegrity === undefined, execution: retrieval.result.searchExecution, selectedRecords: eligible.filter(record => selected.includes(record.sourceId)) };
+    return { status: "reviewed", disposition, importAllowed: selected.length > 0, execution: retrieval.result.searchExecution, selectedRecords: eligible.filter(record => selected.includes(record.sourceId)) };
+  });
+}
+
+type ImportReceipt = { projectId: string; proposalOperationId: string; retrievalOperationId: string; resultDigest: string; dispositionDigest: string; actorUid: string; actorEmail: string; importedAt: string; transitionId: string; beforeHash: string; afterHash: string; revision: number; projectVersion: number; addedSourceIds: string[]; matched: { returnedSourceId: string; existingSourceId: string }[] };
+function importPath(ctx: Context, op: string) { return `${root(ctx.projectId)}/literatureImports/${digest(op)}`; }
+function stableIds(source: SourceRecord) {
+  const doi=normalizeDoi(source.doi || "").toLowerCase();
+  const pmid=source.pmid?.trim().match(/^\d+$/)?.[0];
+  const pmcid=source.pmcid?.trim().toUpperCase().match(/^PMC\d+$/)?.[0];
+  const arxiv=normalizeArxivId(source.arxivId || "").toLowerCase();
+  return {doi,pmid,pmcid,arxiv};
+}
+function exactSourceMatch(a: SourceRecord,b:SourceRecord) {
+  const x=stableIds(a),y=stableIds(b);
+  const keys=Object.keys(x) as (keyof typeof x)[];
+  const shared=keys.some(k=>!!x[k] && x[k]===y[k]);
+  const conflict=keys.some(k=>!!x[k] && !!y[k] && x[k]!==y[k]);
+  const providerMatch=!!a.providerRecordId && a.providerRecordId===b.providerRecordId && a.metadataProvider===b.metadataProvider;
+  if ((shared || providerMatch || a.id===b.id) && conflict) return error("Conflicting stable source identifiers; resolve before importing.");
+  if(a.id===b.id && !shared && !providerMatch) return error("Source ID collision without matching stable identity.");
+  return shared || providerMatch;
+}
+function sourceFromRecord(record: SearchExecutionSource, op: string): SourceRecord {
+  return JSON.parse(JSON.stringify({id:record.sourceId,title:record.title,authors:record.authors || [],year:record.year,journalOrVenue:record.journalOrVenue,publisher:record.publisher,doi:record.doi,pmid:record.pmid,pmcid:record.pmcid,arxivId:record.arxivId,url:record.rawUrl,documentType:record.provider === "arXiv" ? "Preprint" : "Research Source",peerReviewStatus:record.provider === "arXiv" ? "Preprint" : "Unknown",verificationState:"Unverified",state:"Imported",stateHistory:[],metadataProvider:record.provider,providerRecordId:record.providerRecordId,provenance:{provider:record.provider,providerId:record.providerId,retrievedAt:record.retrievedAt,fieldProvenance:record.fieldProvenance},tags:[`Governed Retrieval ${op}`,record.provider]}));
+}
+export async function importReviewedLiterature(ctx: Context, body: unknown, now = () => new Date().toISOString()) {
+  if (!exact(body,["proposalOperationId","expectedRevision","expectedVersion","confirmedImport"]) || body.confirmedImport!==true || !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision)<0 || !Number.isSafeInteger(body.expectedVersion) || Number(body.expectedVersion)<1) return error("Explicit import and current project revision/version are required.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId);
+  return requireStore(ctx).transaction(async tx=>{
+    const {project:raw}=await verifyApproval(ctx,tx,op);
+    const project=raw as unknown as ProjectState;
+    const retrieval=await readRetrievalRun(ctx,tx,op);
+    const review=await tx.get(reviewPath(ctx,op));
+    const prior=await tx.get(importPath(ctx,op));
+    if(project.trustedTransitionIntegrity){
+      const seal=project.trustedTransitionIntegrity;
+      if(seal.trustedServerCreated!==true || !seal.lastTransitionId || seal.lastTransitionId.includes("/"))return error("Trusted seal has no server transition reference.");
+      const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${seal.lastTransitionId}`);
+      if(!obj(audit) || audit.projectId!==ctx.projectId || audit.id!==seal.lastTransitionId || audit.trustedServerCreated!==true || audit.immutable!==true || audit.afterHash!==seal.digest)return error("Trusted seal transition is missing or inconsistent.");
+    }
+    if(!retrieval?.result || !retrieval.resultDigest || retrieval.result.status==="Failed" || !obj(review) || review.projectId!==ctx.projectId || review.proposalOperationId!==op || review.retrievalOperationId!==retrieval.operationId || review.resultDigest!==retrieval.resultDigest || review.actorUid!==ctx.actor.uid || review.actorEmail!==ctx.actor.email || review.state!=="Reviewed for unverified metadata import" || !Array.isArray(review.selectedSourceIds) || !review.selectedSourceIds.length || new Set(review.selectedSourceIds).size!==review.selectedSourceIds.length || !text(review.rationale)) return error("Exact immutable owner disposition required.");
+    const disposition=review as unknown as Disposition;
+    const selected=retrieval.result.records.filter(r=>disposition.selectedSourceIds.includes(r.sourceId));
+    if(new Set(retrieval.result.records.map(r=>r.sourceId)).size!==retrieval.result.records.length) return error("Ambiguous returned source IDs.");
+    if(selected.length!==disposition.selectedSourceIds.length || selected.some(r=>!r.title || !r.year || !r.journalOrVenue || !r.provider || !r.retrievedAt)) return error("Reviewed source metadata is invalid.");
+    if(prior!==null){
+      const receipt=prior as unknown as ImportReceipt;
+      if(receipt.projectId!==ctx.projectId || receipt.actorUid!==ctx.actor.uid || receipt.actorEmail!==ctx.actor.email || receipt.proposalOperationId!==op || receipt.retrievalOperationId!==retrieval.operationId || receipt.resultDigest!==retrieval.resultDigest || receipt.dispositionDigest!==digest(disposition))return error("Import receipt conflicts with current review.");
+      return {status:"imported",receipt,replayed:true,projectVersion:project.version || 1};
+    }
+    if(project.submissionState==="Submission Ready") return error("Submission-ready project is locked.");
+    try { assertTrustedBootstrap(project); } catch(e){return error(e instanceof Error?e.message:"Unsafe legacy privileged state.");}
+    if(!Array.isArray(project.sources) || !project.ethicsInfo) return error("Project state incomplete; reload before import.");
+    const revision=project.trustedTransitionIntegrity?.revision || 0, version=project.version || 1;
+    if(revision!==body.expectedRevision || version!==body.expectedVersion) return error("Project revision/version changed. Reload then retry.","OPERATION_IDENTITY_CONFLICT");
+    const beforeHash=hashPrivilegedState(project), sources=[...project.sources];
+    const addedSourceIds:string[]=[], matched:ImportReceipt["matched"]= [];
+    for(const record of selected){
+      const incoming=sourceFromRecord(record,retrieval.operationId);
+      const matches=sources.filter(s=>exactSourceMatch(s,incoming));
+      if(matches.length>1) return error("Ambiguous stable source identity; resolve duplicates before importing.");
+      if(matches.length===1) matched.push({returnedSourceId:record.sourceId,existingSourceId:matches[0].id});
+      else { sources.push(incoming);addedSourceIds.push(incoming.id); }
+    }
+    const timestamp=now(), transitionId=`literature-import-${digest(op).slice(0,48)}`;
+    const execution:SearchExecution=JSON.parse(JSON.stringify({...retrieval.result.searchExecution,status:"Imported",reviewedAt:disposition.reviewedAt,importedAt:timestamp,importedSourceIds:[...addedSourceIds,...matched.map(m=>m.existingSourceId)],governedReview:{proposalOperationId:op,retrievalOperationId:retrieval.operationId,resultDigest:retrieval.resultDigest,actorUid:ctx.actor.uid,reviewedAt:disposition.reviewedAt}}));
+    const updated={...project,sources,searchExecutions:[execution,...(project.searchExecutions || []).filter(e=>e.searchId!==execution.searchId)],version:version+1,updatedAt:timestamp};
+    const afterHash=hashPrivilegedState(updated);
+    const receipt:ImportReceipt={projectId:ctx.projectId,proposalOperationId:op,retrievalOperationId:retrieval.operationId,resultDigest:retrieval.resultDigest,dispositionDigest:digest(disposition),actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,importedAt:timestamp,transitionId,beforeHash,afterHash,revision:revision+1,projectVersion:version+1,addedSourceIds,matched};
+    const integrity={revision:revision+1,digest:afterHash,lastTransitionId:transitionId,updatedAt:timestamp,trustedServerCreated:true};
+    tx.set(`projects/${ctx.projectId}`,{...updated,trustedTransitionIntegrity:integrity});
+    tx.create(`projects/${ctx.projectId}/stateTransitions/${transitionId}`,{id:transitionId,projectId:ctx.projectId,transitionType:"LITERATURE_METADATA_IMPORTED",entityType:"Source",entityId:op,fromState:"Reviewed",toState:"Imported Unverified",actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,timestamp,reason:disposition.rationale,evidenceRecordIds:[],trustedServerCreated:true,immutable:true,beforeHash,afterHash});
+    tx.create(`projects/${ctx.projectId}/versions/${transitionId}`,{id:transitionId,version:version+1,timestamp,createdByUid:ctx.actor.uid,createdByEmail:ctx.actor.email!,summary:"Governed unverified literature metadata import",titleSnapshot:project.title || "",sectionCountSnapshot:project.sections?.length || 0});
+    tx.create(importPath(ctx,op),receipt as unknown as Record<string,unknown>);
+    return {status:"imported",receipt,replayed:false,projectVersion:version+1};
   });
 }
 
