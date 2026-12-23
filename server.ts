@@ -1,3 +1,6 @@
+import {assertLocalEmulatorEnvironment} from "./src/server/localEmulatorPolicy";
+import {pathToFileURL} from "node:url";
+import type {LiteratureRetrievalAgentOptions} from "./src/lib/literatureRetrievalAgent";
 import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "./src/server/governedPublicationRoutes";
 import {proposeAnalysis,approveAnalysis,executeAnalysis,inspectAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,inspectResultDraft,reviewResultDraft,exportResultDraft,critiqueResultDraft,inspectResultWordingApproval} from "./src/server/governedAnalysisRoutes";
 import express from "express";
@@ -60,16 +63,30 @@ import {
 dotenv.config();
 
 const PORT = 3000;
+export interface LocalUatFixtures {
+ searchGateway:(req:AuthenticatedProjectRequest,verify?:OpenRouterTrustBinding["verifyInput"])=>Promise<AiGateway>;
+ retrieval:LiteratureRetrievalAgentOptions;
+ registryFetch:typeof fetch;
+}
+export async function startServer(fixtures?:LocalUatFixtures) {
+  if(fixtures){assertLocalEmulatorEnvironment(process.env);if(process.env.NODE_ENV!=="test")throw Error("Fixture providers are test-only.");}
+  // Never initialize Admin with emulator trust unless the full loopback demo configuration is exact.
+  if(process.env.FIREBASE_AUTH_EMULATOR_HOST||process.env.FIRESTORE_EMULATOR_HOST||process.env.FIREBASE_STORAGE_EMULATOR_HOST)assertLocalEmulatorEnvironment(process.env);
 
-async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
+  if(fixtures)app.use("/api",(req,res,next)=>{
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$))/.test(req.path)||req.path==="/health";
+    if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
+    next();
+  });
   const aiBudgetStore = new InMemoryAiBudgetStore();
 
   async function getAiGateway(
     req: AuthenticatedProjectRequest,
     verifyOpenRouterInput?: OpenRouterTrustBinding["verifyInput"],
   ) {
+    if(fixtures)throw Error("Live/provider gateway disabled in fixture UAT.");
     const apiKey = process.env.GEMINI_API_KEY;
     const providers = new Map<string, import("./src/server/aiGateway").AiProvider>();
     if (apiKey) {
@@ -154,7 +171,7 @@ async function startServer() {
   function getTrustedFirebaseAdmin() {
     const projectId = process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.GCLOUD_PROJECT;
     if (!projectId) throw new Error("Trusted Firebase service Not Configured: FIREBASE_ADMIN_PROJECT_ID is missing.");
-    const adminApp = getAdminApps()[0] || initializeAdminApp({ credential: applicationDefault(), projectId });
+    const adminApp = getAdminApps()[0] || initializeAdminApp(process.env.FIREBASE_AUTH_EMULATOR_HOST?{projectId}:{credential:applicationDefault(),projectId});
     return { adminAuth: getAdminAuth(adminApp), adminDb: getAdminFirestore(adminApp) };
   }
 
@@ -606,7 +623,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     const auth = req.projectAuth!;
     try {
       const firestore = (auth.projectRef as any).firestore;
-      const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body, verify => getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
+      const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body, verify => fixtures?fixtures.searchGateway(req,verify):getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
       res.json(result);
     } catch (error) {
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
@@ -616,14 +633,14 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   });
   app.post("/api/projects/:projectId/agents/literature-retrieval/approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approvePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));
-  app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(executePersistedLiteratureRetrieval));
+  app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute((ctx,body)=>executePersistedLiteratureRetrieval(ctx,body,fixtures?.retrieval)));
   app.post("/api/projects/:projectId/agents/literature-retrieval/review", protectedProjectRoute(["Owner"], 32 * 1024, true), literatureRoute(recordLiteratureDisposition));
   app.post("/api/projects/:projectId/agents/literature-retrieval/import", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(importReviewedLiterature));
   app.post("/api/projects/:projectId/agents/literature-retrieval/documents", protectedProjectRoute(["Owner"], 400 * 1024, true), literatureRoute(uploadGovernedLiteratureDocument));
   app.post("/api/projects/:projectId/agents/literature-retrieval/document-inspect", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(inspectGovernedLiteratureDocument));
   app.post("/api/projects/:projectId/agents/literature-retrieval/evidence-query", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(queryGovernedLiteratureEvidence));
   app.post("/api/projects/:projectId/agents/literature-retrieval/passage-review", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(reviewGovernedLiteraturePassage));
-  app.post("/api/projects/:projectId/agents/literature-retrieval/source-check", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(checkGovernedSourceRegistry));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/source-check", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute((ctx,body)=>checkGovernedSourceRegistry(ctx,body,fixtures?.registryFetch)));
   app.post("/api/projects/:projectId/agents/literature-retrieval/source-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedSourceRegistry));
   app.post("/api/projects/:projectId/agents/literature-retrieval/evidence-approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approveGovernedPassageEvidence));
   app.post("/api/projects/:projectId/agents/literature-retrieval/claim-propose", protectedProjectRoute(["Owner"], 64 * 1024, true), literatureRoute(proposeGovernedClaim));
@@ -672,12 +689,15 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.use("/api", safeApiErrorHandler);
 
   // Serve static or Vite dev middleware
+  let closeDevMiddleware:(()=>Promise<void>)|undefined;
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
+      ...(fixtures?{mode:"tehqiq-uat"}:{}),
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
+    closeDevMiddleware=()=>vite.close();
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
@@ -686,9 +706,11 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[TehqIQ Server] Running at http://0.0.0.0:${PORT}`);
+  const server=app.listen(PORT, fixtures?"127.0.0.1":"0.0.0.0", () => {
+    console.log(`[TehqIQ Server] Running on port ${PORT}${fixtures?" (isolated fixture UAT)":""}`);
   });
+  if(closeDevMiddleware)server.once("close",()=>{void closeDevMiddleware?.();});
+  return server;
 }
 
-startServer();
+if(typeof require!=="undefined"&&typeof module!=="undefined"?require.main===module:(!!process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href))void startServer();

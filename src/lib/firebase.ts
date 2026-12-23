@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
 import {
   getAuth,
+  connectAuthEmulator,
   Auth,
   GoogleAuthProvider,
   signInWithPopup,
@@ -11,12 +12,13 @@ import {
   onAuthStateChanged,
   User
 } from "firebase/auth";
-import { getFirestore, Firestore } from "firebase/firestore";
-import { getStorage, FirebaseStorage } from "firebase/storage";
-import { validateFirebaseClientEnv } from "./firebaseConfig";
+import { initializeFirestore, Firestore,connectFirestoreEmulator } from "firebase/firestore";
+import { getStorage, FirebaseStorage,connectStorageEmulator } from "firebase/storage";
+import { validateFirebaseClientEnv,resolveFirebaseEmulatorMode } from "./firebaseConfig";
 
 const viteEnv = (import.meta as ImportMeta & { env?: Record<string, unknown> }).env || {};
-export const firebaseConfiguration = validateFirebaseClientEnv(viteEnv);
+export const firebaseEmulatorMode=resolveFirebaseEmulatorMode(viteEnv,typeof window!=="undefined"?window.location.hostname:"");
+export const firebaseConfiguration = firebaseEmulatorMode.requested&&!firebaseEmulatorMode.enabled?validateFirebaseClientEnv({}):validateFirebaseClientEnv(viteEnv);
 export let firebaseStatus: "Configured" | "Not Configured" = firebaseConfiguration.status;
 
 export let app: FirebaseApp | null = null;
@@ -28,8 +30,9 @@ if (firebaseConfiguration.status === "Configured") {
   try {
     app = getApps().length === 0 ? initializeApp(firebaseConfiguration.config) : getApp();
     auth = getAuth(app);
-    db = getFirestore(app);
+    db = initializeFirestore(app,{ignoreUndefinedProperties:true});
     storage = getStorage(app);
+    if(firebaseEmulatorMode.enabled){connectAuthEmulator(auth,"http://127.0.0.1:9099",{disableWarnings:true});connectFirestoreEmulator(db,"127.0.0.1",8080);connectStorageEmulator(storage,"127.0.0.1",9199);}
   } catch (error) {
     firebaseStatus = "Not Configured";
     console.warn("Firebase is Not Configured: client initialization failed.", error);

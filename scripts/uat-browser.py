@@ -1,0 +1,148 @@
+"""Real Chromium + two synthetic Firebase-emulator users. No external browser network."""
+import base64, hashlib, json, os, pathlib, time
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright, expect
+OUT=pathlib.Path(os.environ.get("TEHQIQ_UAT_OUTPUT","/tmp/ilmora-uat-local"))
+OUT.mkdir(parents=True,exist_ok=True)
+BASE="http://127.0.0.1:3000"
+OWNER="uat-owner-project"; OTHER="uat-other-project"
+blocked=[]; ledger=[]
+def check(label,condition):
+    assert condition,label
+    ledger.append({"check":label,"status":"PASS"})
+    print("PASS",label,flush=True)
+def api(page,project,suffix,body=None,expected=200):
+    response=page.evaluate("""async ({project,suffix,body})=>{const {authenticatedProjectFetch}=await import('/src/lib/authenticatedFetch.ts');const res=await authenticatedProjectFetch('/api/projects/'+project+'/'+suffix,project,body===null?{}:{method:'POST',body:JSON.stringify(body)});return {status:res.status,data:await res.json()};}""",{"project":project,"suffix":suffix,"body":body})
+    assert response["status"]==expected, f"{suffix}: HTTP {response['status']} expected {expected}: {response['data']}"
+    ledger.append({"check":suffix,"http":expected,"status":"PASS"})
+    print("PASS API",suffix,expected,flush=True)
+    return response["data"]
+def version(page,project=OWNER):
+    p=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');const p=await getProjectById(id,true);return p?{version:p.version||1,revision:p.trustedTransitionIntegrity?.revision||0}:null;}""",project)
+    assert p
+    return {"expectedVersion":p["version"],"expectedRevision":p["revision"]}
+def open_project(page,title):
+    page.get_by_role("button",name="My Projects",exact=True).click()
+    expect(page.get_by_role("heading",name=title,exact=True)).to_be_visible(timeout=20000)
+    row=page.get_by_role("heading",name=title,exact=True).locator("xpath=../..").locator("xpath=..")
+    # The fixture title is unique inside its project row.
+    row.get_by_role("button",name="Open",exact=True).click(timeout=20000)
+    expect(page.get_by_text(title,exact=True).first).to_be_visible(timeout=15000)
+    page.wait_for_timeout(1500)
+def signin(page,email,title):
+    page.goto(BASE,wait_until="domcontentloaded")
+    page.get_by_role("button",name="Sign In",exact=True).first.click(timeout=30000)
+    dialog=page.get_by_role("dialog")
+    dialog.get_by_placeholder("researcher@university.edu").fill(email)
+    dialog.locator("input[type=password]").fill("Synthetic-test-password-2026")
+    dialog.get_by_role("button",name="Sign In",exact=True).click()
+    expect(dialog).not_to_be_visible(timeout=30000)
+    page.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+    check("actual browser email/password sign-in "+email.split("@")[0],True)
+    open_project(page,title)
+def route_guard(route):
+    u=urlparse(route.request.url)
+    if u.scheme in ("http","https","ws","wss") and u.hostname not in ("127.0.0.1","localhost","::1"):
+        blocked.append(u.hostname)
+        route.abort()
+    else: route.continue_()
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.environ.get("TEHQIQ_UAT_CHROMIUM","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+    ctx=browser.new_context(viewport={"width":1400,"height":1000},accept_downloads=True);ctx.route("**/*",route_guard)
+    otherctx=browser.new_context(viewport={"width":1400,"height":1000},accept_downloads=True);otherctx.route("**/*",route_guard)
+    a=ctx.new_page();b=otherctx.new_page()
+    try:
+        signin(a,"uat-owner@example.invalid","UAT Owner Synthetic Research")
+        signin(b,"uat-other@example.invalid","UAT Other Synthetic Research")
+        # Project list and SDK read are genuinely protected by Firestore rules.
+        other_list=b.evaluate("""async()=>{const {getUserProjects,getProjectById}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;return {ids:(await getUserProjects(u.uid)).map(p=>p.id),owner:await getProjectById('uat-owner-project',true)};}""")
+        check("other account can list only own project and cannot read owner project",other_list["ids"]==[OTHER] and other_list["owner"] is None)
+        api(b,OWNER,"publication/sections",{},403);api(a,OTHER,"publication/sections",{},403)
+        check("two distinct authenticated HTTP users denied cross-project operations",True)
+        base="agents/literature-retrieval"
+        proposal=api(a,OWNER,base+"/propose",{"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-search-001","confirmedPublicModelProcessing":True})
+        op=proposal["orchestration"]["operationId"]
+        api(a,OWNER,base+"/approve",{"proposalOperationId":op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic UAT approved exact search terms"})
+        retrieve=api(a,OWNER,base,{"proposalOperationId":op})
+        check("fixture literature retrieval completed exactly one returned record",retrieve["status"]=="Completed" and len(retrieve["result"]["records"])==1)
+        source=retrieve["result"]["records"][0]["sourceId"]
+        again=api(a,OWNER,base,{"proposalOperationId":op});check("durable retrieval replay no duplicate call",again["orchestration"]["replayed"] is True)
+        api(a,OWNER,base+"/review",{"proposalOperationId":op,"selectedSourceIds":[source],"rationale":"Review synthetic fixture metadata"})
+        api(a,OWNER,base+"/import",{"proposalOperationId":op,"confirmedImport":True,**version(a)})
+        doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer."
+        d=api(a,OWNER,base+"/documents",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1","filename":"uat-fixture.txt","fileBase64":base64.b64encode(doc).decode(),"expectedHash":hashlib.sha256(doc).hexdigest(),"rightsBasis":"Synthetic UAT document created for testing","confirmedRights":True,"confirmedSourceMatch":True})
+        docid=d["document"]["documentId"]
+        found=api(a,OWNER,base+"/evidence-query",{"proposalOperationId":op,"documentIds":[docid],"query":"irrigation crop yield","limit":5})
+        hit=found["results"][0]
+        api(a,OWNER,base+"/passage-review",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"decision":"Relevant","rationale":"Synthetic exact passage is relevant"})
+        reg=api(a,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-registry-001","confirmedPublicRegistryLookup":True})
+        check("fixture registry exact match",reg["result"]["status"]=="Match")
+        api(a,OWNER,base+"/source-approve",{"proposalOperationId":op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Synthetic registry fixture exact identity reviewed",**version(a)})
+        ev=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(a)})
+        eid=ev["evidence"]["evidenceId"]
+        cp=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(a)})
+        c=api(a,OWNER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(a)})
+        claim=c["disposition"]["claimId"]
+        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-draft","sectionId":"sec-2","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
+        api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic literature draft reviewed for UAT",**version(a)})
+        an=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture.csv","csv":"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic arbitrary score units for fixture analysis"})
+        api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic exact inputs and assumptions reviewed"})
+        ar=api(a,OWNER,"analysis/execute",{"id":an["id"]})
+        check("real local Welch fixture numerical result",abs(ar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9)
+        api(a,OWNER,"analysis/review",{"id":an["id"],"resultHash":ar["resultHash"],"confirmedReviewed":True,"decision":"Reviewed","rationale":"Synthetic result explicitly reviewed"})
+        w=api(a,OWNER,"analysis/result-wording",{"analysisId":an["id"]})
+        wa=api(a,OWNER,"analysis/result-approve",{"analysisId":an["id"],"wordingDigest":w["wordingDigest"],"resultHash":ar["resultHash"],"confirmedExactWording":True,"confirmedOriginAndLimits":True,"rationale":"Synthetic origin and uncertainty wording reviewed"})
+        rd=api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-results-draft","sectionId":"sec-4","approvalIds":[wa["approval"]["approvalId"]],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
+        api(a,OWNER,"analysis/result-review",{"draftId":rd["draft"]["id"],"draftDigest":rd["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic results draft reviewed for UAT",**version(a)})
+        api(b,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-denied","confirmedPublicRegistryLookup":True},403)
+        # Reload real project from browser rather than carrying stale client state across trusted mutations.
+        a.reload(wait_until="domcontentloaded");a.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+        open_project(a,"UAT Owner Synthetic Research")
+        a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        pub=a.get_by_role("region",name="Governed publication package")
+        expect(pub).to_be_visible(timeout=15000)
+        pub.get_by_role("button",name="Load latest section drafts").click()
+        expect(pub.get_by_label("Introduction",exact=True)).to_be_enabled(timeout=15000)
+        pub.get_by_label("Introduction",exact=True).check();pub.get_by_label("Results",exact=True).check()
+        pub.get_by_label("I selected the exact latest reviewed drafts",exact=False).check()
+        pub.get_by_role("button",name="Assemble review package").click()
+        expect(pub.get_by_text("Incomplete review package — not for submission",exact=True)).to_be_visible(timeout=30000)
+        pub.get_by_label("I reviewed the exact package",exact=False).check();pub.get_by_label("I acknowledge this package is NOT",exact=False).check()
+        pub.get_by_label("Full package review rationale").fill("Synthetic complete UAT package review; publication remains blocked.")
+        pub.get_by_role("button",name="Record package review").click()
+        expect(pub.get_by_role("button",name="Download review manuscript (.md)")).to_be_enabled(timeout=30000)
+        for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)")]:
+            with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name=button).click()
+            download=item.value;download.save_as(str(OUT/("synthetic-review."+ext)))
+        manifest=json.loads((OUT/"synthetic-review.json").read_text())
+        check("actual browser downloaded review Markdown and manifest, verified hashes and selected sections",manifest["publicationReady"] is False and len(manifest["selectedSections"])==2 and hashlib.sha256((OUT/"synthetic-review.md").read_bytes()).hexdigest()==manifest["manuscriptSha256"])
+        check("package avoids raw fixture dataset and passage", "score,group" not in json.dumps(manifest) and "exactPassage" not in json.dumps(manifest))
+        pub.screenshot(path=str(OUT/"publication-review.png"))
+        # Real application Storage SDK upload and Firestore artifact metadata.
+        content="Synthetic fixture storage content"
+        upload=a.evaluate("""async content=>{const {uploadProjectFile}=await import('/src/lib/storageService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const user=getFirebaseServices().auth.currentUser;try{const meta=await uploadProjectFile('uat-owner-project',new File([content],'uat-storage.txt',{type:'text/plain'}),user.uid);return {ok:true,path:meta.storagePath,hash:meta.sha256,persistence:meta.persistenceStatus};}catch(e){return {ok:false,error:String(e),cause:String(e.cause||'')};}}""",content)
+        assert upload["ok"],upload
+        check("actual owner Storage SDK upload and durable file metadata",upload["persistence"]=="Persisted" and upload["hash"]==hashlib.sha256(content.encode()).hexdigest())
+        # Fetch bytes through the SDK directly, not a public token URL.
+        read_js="""async path=>{const {readProjectFileBytes}=await import('/src/lib/storageService.ts');try{const bytes=await readProjectFileBytes('uat-owner-project',path);return {ok:true,text:new TextDecoder().decode(bytes)};}catch(e){return {ok:false,code:e.code||'',error:String(e)};}}"""
+        owner_read=a.evaluate(read_js,upload["path"]);assert owner_read["ok"],owner_read
+        check("actual owner Storage SDK readback exact bytes",owner_read["text"]==content)
+        denied=b.evaluate(read_js,upload["path"]);check("actual cross-user Storage SDK read denied",not denied["ok"] and "unauthorized" in denied["code"])
+        # Real project creation through the second authenticated browser's UI.
+        b.get_by_role("button",name="My Projects",exact=True).click()
+        b.get_by_role("button",name="Create New Project",exact=True).click()
+        b.get_by_placeholder("e.g. Neuromuscular Adaptations to High-Intensity Interval Sprinting").fill("UAT browser-created synthetic project")
+        b.get_by_role("button",name="Create Project Workspace").click()
+        expect(b.get_by_text("UAT browser-created synthetic project",exact=True).first).to_be_visible(timeout=20000)
+        created=b.evaluate("""async()=>{const {getUserProjects}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');return (await getUserProjects(getFirebaseServices().auth.currentUser.uid)).filter(p=>p.title==='UAT browser-created synthetic project').map(p=>({id:p.id,owner:p.ownerUid}));}""")
+        check("actual second-user UI creates and persists owned project",len(created)==1 and created[0]["owner"]=="uat-other-synthetic")
+        api(a,created[0]["id"],"publication/sections",{},403)
+        check("browser external network blocked by route guard",True)
+        print("UAT_BROWSER_PASS",flush=True)
+    except Exception:
+        a.screenshot(path=str(OUT/"failure-owner.png"),full_page=False)
+        b.screenshot(path=str(OUT/"failure-other.png"),full_page=False)
+        raise
+    finally:
+        (OUT/"ledger.json").write_text(json.dumps({"checks":ledger,"blockedExternalHosts":sorted(set(blocked))},indent=2))
+        browser.close()

@@ -249,3 +249,27 @@ Open Results & simulation evidence drafts in Writing or Compliance. Paste a curr
 
 ### R06 publication review package
 In Compliance, open Publication planning & manuscript review package. Record actual researcher-reviewed outlet title, publisher, source HTTPS URL/date and known requirements; blanks mean unknown, never invented. The system does not retrieve the source or independently verify it. Load latest section drafts and select current reviewed ones (up to 12). A new draft automatically advances the section's latest pointer; old R05 drafts with no pointer need a new reviewed revision. Assemble the incomplete review package, inspect section coverage/blockers and exact draft preview, then independently record Reviewed/Hold/Reject and acknowledge it is not publication ready. The Reviewed package may download both manuscript-REVIEW-ONLY.md and manifest-REVIEW-ONLY.json. Each download rechecks current selected receipts and hashes; stale/replaced/revoked evidence blocks it. Reference labels [S#] and analysis labels [A#] are scoped per section, and not final outlet-specific formatting. JSON records the exact draft and evidence metadata/hash links; raw original documents, raw CSV, raw bootstrap arrays, source passages and private review rationale are not included. The package remains a local review artifact; no fee approval, journal account, email or external submission is performed.
+
+### R07a isolated authenticated Chromium UAT
+Run only against disposable demo emulators, never with production credentials, user data, provider keys, or a production project. Prerequisites: Node dependencies from lockfile, Java/Firebase CLI and matching cached emulator binaries, Python Playwright, existing Chromium executable. Browser must be able to reach loopback port 3000 plus Auth/Firestore/Storage at 9099/8080/9199. No remote providers are configured; the harness supplies deterministic synthetic model, literature and registry fixtures through test-only programmatic injection, never an HTTP fixture switch.
+
+```bash
+# From the repository root; replace only the local Chromium executable path.
+env -u GOOGLE_APPLICATION_CREDENTIALS -u FIREBASE_TOKEN \
+  -u GOOGLE_CLOUD_PROJECT -u GCLOUD_PROJECT -u GEMINI_API_KEY -u OPENROUTER_API_KEY \
+  NODE_ENV=test FIREBASE_ADMIN_PROJECT_ID=demo-tehqiq \
+  TEHQIQ_UAT_CHROMIUM=/path/to/existing/chromium \
+  VITE_TEHQIQ_LOCAL_EMULATORS=1 \
+  VITE_FIREBASE_API_KEY=AIzaUATFixtureNotARealApiKey0123456789 \
+  VITE_FIREBASE_AUTH_DOMAIN=demo-tehqiq.firebaseapp.com \
+  VITE_FIREBASE_PROJECT_ID=demo-tehqiq \
+  VITE_FIREBASE_STORAGE_BUCKET=demo-tehqiq.appspot.com \
+  VITE_FIREBASE_MESSAGING_SENDER_ID=123456789 \
+  VITE_FIREBASE_APP_ID=1:123456789:web:uatfixture \
+  npx firebase emulators:exec --only auth,firestore,storage --project demo-tehqiq \
+  "node --import tsx scripts/uat-local.ts"
+```
+
+Run the browser harness separately from builds or edits (Vite reloads invalidate browser execution contexts). Ensure proxy configuration bypasses loopback; on the verified isolated runner, unset proxy environment variables and set NODE_USE_ENV_PROXY=0. No network is needed for cached binaries or provider calls. The harness creates two explicitly synthetic accounts in a fresh emulator, injects only mock provider returns and runs the actual browser app, server authorization, and emulator transactions. Output defaults to /tmp/ilmora-uat-local (override TEHQIQ_UAT_OUTPUT): screening ledger, screenshot, review Markdown and manifest. No real credentials or files. Duplicate synthetic UIDs on a reused emulator intentionally fail rather than overwrite existing accounts. Test fixtures and emulator trust are not available in production start; production server rejects emulator host configuration. Client fixture mode requires explicit special Vite mode and loopback demo project, otherwise it fails Not Configured.
+
+Known production prerequisite: exact deployment runtime, real Firebase Auth identity and RLS, confidential Storage download-token lifecycle (existing download URL behavior is not equivalent to mandatory authenticated read), external provider keys/budgets/privacy and actual official outlet evidence remain separate from local UAT. The review package is not publication-ready and the harness does not submit anything.

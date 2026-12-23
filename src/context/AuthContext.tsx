@@ -75,7 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               uid: currentUser.uid,
               email: currentUser.email || "",
               displayName: currentUser.displayName || currentUser.email?.split("@")[0] || "Researcher",
-              photoURL: currentUser.photoURL || undefined,
+              ...(currentUser.photoURL?{photoURL:currentUser.photoURL}:{}),
               emailVerified: currentUser.emailVerified,
               organizationId: orgId,
               createdAt: new Date().toISOString(),

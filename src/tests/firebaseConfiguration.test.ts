@@ -54,3 +54,18 @@ describe("Firebase client environment configuration", () => {
     expect(source).toContain("validateFirebaseClientEnv");
   });
 });
+
+import {resolveFirebaseEmulatorMode} from "../lib/firebaseConfig";
+import {assertLocalEmulatorEnvironment} from "../server/localEmulatorPolicy";
+it("allows explicit Firebase emulator mode only on loopback in exact UAT mode and demo project",()=>{
+ const env={MODE:"tehqiq-uat",VITE_TEHQIQ_LOCAL_EMULATORS:"1",VITE_FIREBASE_PROJECT_ID:"demo-tehqiq"};
+ expect(resolveFirebaseEmulatorMode(env,"127.0.0.1")).toEqual({requested:true,enabled:true});
+ expect(resolveFirebaseEmulatorMode({...env,MODE:"production"},"127.0.0.1").enabled).toBe(false);
+ expect(resolveFirebaseEmulatorMode(env,"production.example.com").enabled).toBe(false);
+ expect(resolveFirebaseEmulatorMode({...env,VITE_FIREBASE_PROJECT_ID:"real-project"},"localhost").enabled).toBe(false);
+});
+it("server emulator token trust unavailable in production, nonloopback, mixed project or with credentials",()=>{
+ const env={NODE_ENV:"test",FIREBASE_ADMIN_PROJECT_ID:"demo-tehqiq",FIREBASE_AUTH_EMULATOR_HOST:"127.0.0.1:9099",FIRESTORE_EMULATOR_HOST:"127.0.0.1:8080",FIREBASE_STORAGE_EMULATOR_HOST:"127.0.0.1:9199"};
+ expect(()=>assertLocalEmulatorEnvironment(env)).not.toThrow();
+ for(const bad of [{NODE_ENV:"production"},{FIREBASE_AUTH_EMULATOR_HOST:"8.8.8.8:9099"},{FIRESTORE_EMULATOR_HOST:undefined},{GCLOUD_PROJECT:"real-project"},{FIREBASE_ADMIN_PROJECT_ID:"real-project"},{GOOGLE_APPLICATION_CREDENTIALS:"real-key.json"},{OPENROUTER_API_KEY:"not-a-real-key"}])expect(()=>assertLocalEmulatorEnvironment({...env,...bad})).toThrow(/Local UAT/);
+});

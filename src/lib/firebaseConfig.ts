@@ -59,3 +59,9 @@ export function validateFirebaseClientEnv(env: Record<string, unknown>): Firebas
     invalidKeys: [],
   };
 }
+
+/** Explicit emulator-only mode; fail closed if a demo build is opened off loopback. */
+export function resolveFirebaseEmulatorMode(env:Record<string,unknown>,hostname:string){
+ const requested=env.VITE_TEHQIQ_LOCAL_EMULATORS==="1";
+ return {requested,enabled:requested&&env.MODE==="tehqiq-uat"&&["localhost","127.0.0.1","[::1]","::1"].includes(hostname)&&env.VITE_FIREBASE_PROJECT_ID==="demo-tehqiq"};
+}

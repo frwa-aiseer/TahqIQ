@@ -1,5 +1,5 @@
 import { firebaseStatus, getFirebaseServices } from "./firebase";
-import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { deleteObject, getDownloadURL, getBytes, ref, uploadBytes } from "firebase/storage";
 import { doc, setDoc } from "firebase/firestore";
 import type { ResearchArtifact } from "../types";
 import { hydrateProjectResearchArtifacts } from "./researchArtifacts";
@@ -158,4 +158,12 @@ export function loadProjectFromLocalStorage(projectId: string): any | null {
     return raw ? hydrateProjectResearchArtifacts(JSON.parse(raw)) : null;
   }
   return null;
+}
+
+
+/** Authenticated SDK read through Storage rules, never a bearer download URL. */
+export async function readProjectFileBytes(projectId:string,storagePath:string):Promise<Uint8Array>{
+ if(!/^[a-zA-Z0-9_-]{1,200}$/.test(projectId)||!storagePath.startsWith(`projects/${projectId}/files/`)||!storagePath.slice(`projects/${projectId}/files/`.length)||storagePath.slice(`projects/${projectId}/files/`.length).includes("/"))throw Error("Exact project-scoped Storage file path required.");
+ const {storage}=getFirebaseServices();
+ return new Uint8Array(await getBytes(ref(storage,storagePath),25*1024*1024));
 }
