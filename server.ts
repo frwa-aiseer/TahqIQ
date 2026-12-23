@@ -41,12 +41,13 @@ import {
   validateSearchExecutionRequest,
 } from "./src/server/apiSchemas";
 import { agentRegistry, type AgentContract } from "./src/server/agentRegistry";
-import { AiGateway, AiGatewayError, GeminiAiProvider, OpenRouterAiProvider, type AiGatewayArtifactRef } from "./src/server/aiGateway";
+import { AiGateway, AiGatewayError, GeminiAiProvider, OpenRouterAiProvider, type AiGatewayArtifactRef, type OpenRouterTrustBinding } from "./src/server/aiGateway";
 import { createEndpointProviderRegistryFromEnv, LocalGeneralLlmEndpointAdapter } from "./src/server/localModelProviders";
 import { createModelRouterFromEnv, readAiModelConfiguration } from "./src/server/modelRouter";
 import { PrivacyAwareTaskRouter, readAiPrivacyMode, readLocalProviderLocation, type AiTaskPrivacyDeclaration } from "./src/server/privacyTaskRouter";
 import { AiBudgetGuard, InMemoryAiBudgetStore, parseAiBudgetPolicy, parseAiPricingConfiguration, validateAiBudgetPolicy } from "./src/server/aiBudgetGuard";
 import { DurableOpenRouterSpendGate, FirestoreAtomicSpendStore, parseOpenRouterSpendPolicy } from "./src/server/openRouterSpendGate";
+import { executeSearchStrategyServerRoute, SearchStrategyRouteValidationError } from "./src/server/openRouterInputClassifier";
 
 dotenv.config();
 
@@ -57,7 +58,10 @@ async function startServer() {
   app.use(express.json({ limit: "25mb" }));
   const aiBudgetStore = new InMemoryAiBudgetStore();
 
-  async function getAiGateway(req: AuthenticatedProjectRequest) {
+  async function getAiGateway(
+    req: AuthenticatedProjectRequest,
+    verifyOpenRouterInput?: OpenRouterTrustBinding["verifyInput"],
+  ) {
     const apiKey = process.env.GEMINI_API_KEY;
     const providers = new Map<string, import("./src/server/aiGateway").AiProvider>();
     if (apiKey) {
@@ -84,10 +88,13 @@ async function startServer() {
     const budgetGuard = new AiBudgetGuard(pricing, budgetPolicy, aiBudgetStore);
     const projectRef = req.projectAuth!.projectRef as any;
     // Admin-only server policy (project document policy is currently client-editable).
-    const brokerTrust = models.openRouter && process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON?.trim() && projectRef.firestore?.runTransaction
-      ? { spendGate: new DurableOpenRouterSpendGate(new FirestoreAtomicSpendStore(projectRef.firestore), pricing, parseOpenRouterSpendPolicy(process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON)) }
+    // verifyInput is wired ONLY when a safely scoped route passes a trusted server classifier callback.
+    const brokerTrust: OpenRouterTrustBinding | undefined = models.openRouter && process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON?.trim() && projectRef.firestore?.runTransaction
+      ? {
+          spendGate: new DurableOpenRouterSpendGate(new FirestoreAtomicSpendStore(projectRef.firestore), pricing, parseOpenRouterSpendPolicy(process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON)),
+          ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
+        }
       : undefined;
-    // No verifyInput callback is wired until R01c trusted classification is implemented.
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -124,10 +131,14 @@ async function startServer() {
     const gatewayError = error instanceof AiGatewayError ? error : undefined;
     const schemaFailure = gatewayError?.code === "SCHEMA_VALIDATION_FAILED" || gatewayError?.code === "EMPTY_PROVIDER_OUTPUT";
     const privacyBlocked = gatewayError?.code === "PRIVACY_MODE_BLOCKED";
+    const trustBlocked = gatewayError?.code === "TRUSTED_INPUT_REQUIRED";
+    const replayBlocked = gatewayError?.code === "BROKER_OPERATION_REPLAY";
+    const durableUnavailable = gatewayError?.code === "DURABLE_BUDGET_NOT_CONFIGURED";
     const budgetBlocked = gatewayError?.code === "HARD_BUDGET_EXCEEDED" || gatewayError?.code === "BUDGET_ROUTING_THRESHOLD";
     const loopBlocked = gatewayError?.code === "AGENT_LOOP_LIMIT_REACHED";
-    return res.status(budgetBlocked ? 402 : privacyBlocked || loopBlocked ? 409 : schemaFailure ? 502 : 500).json({
-      status: "failed", error: privacyBlocked ? "Cannot Run Under Current Privacy Mode" : budgetBlocked || loopBlocked ? gatewayError?.message : fallback, traceId: gatewayError?.ledgerEvent?.traceId,
+    const status = budgetBlocked ? 402 : trustBlocked ? 403 : privacyBlocked || loopBlocked || replayBlocked ? 409 : schemaFailure ? 502 : durableUnavailable ? 503 : 500;
+    return res.status(status).json({
+      status: "failed", error: privacyBlocked ? "Cannot Run Under Current Privacy Mode" : budgetBlocked || loopBlocked || trustBlocked || replayBlocked || durableUnavailable ? gatewayError?.message : fallback, traceId: gatewayError?.ledgerEvent?.traceId,
       failureCode: gatewayError?.code || "GATEWAY_FAILURE", ledgerEvent: gatewayError?.ledgerEvent,
     });
   }
@@ -597,6 +608,31 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     } catch (error: any) {
       console.error("Search Execution Error:", error);
       res.status(500).json({ status: "failed", error: "Search execution failed safely." });
+    }
+  });
+
+  app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), async (request, res) => {
+    const req = request as AuthenticatedProjectRequest;
+    try {
+      const result = await executeSearchStrategyServerRoute({
+        projectId: req.projectAuth!.projectId,
+        actor: gatewayActor(req),
+        project: req.projectAuth!.project,
+        body: req.body,
+        maxOutputTokens: Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096),
+        getGateway: (verifyOpenRouterInput) => getAiGateway(req, verifyOpenRouterInput),
+      });
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof SearchStrategyRouteValidationError) {
+        return res.status(error.statusCode).json({
+          status: "failed",
+          error: error.message,
+          ...(error.errors ? { errors: error.errors } : {}),
+        });
+      }
+      console.error("Search Strategy Agent Error:", error);
+      gatewayFailure(res, error, "Search strategy proposal failed safely. No search was executed.");
     }
   });
 

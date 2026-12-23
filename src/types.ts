@@ -294,6 +294,10 @@ export interface ResearchQuestionItem {
   hypotheses: Hypothesis[];
   isApproved: boolean;
   approvalDate?: string;
+  approvedByUid?: string;
+  dataSensitivity?: "Public" | "Internal" | "Confidential" | "Restricted";
+  isDemo?: boolean;
+  isSynthetic?: boolean;
 }
 
 export interface SearchStrategy {
@@ -1821,6 +1825,7 @@ export interface ProjectState {
   researchArtifacts?: ResearchArtifact[];
   submissionState?: "Draft" | "Submission Ready";
   trustedTransitionIntegrity?: TrustedTransitionIntegrity;
+  dataSensitivity?: "Public" | "Internal" | "Confidential" | "Restricted";
   pipelineStages: PipelineStage[];
   readinessScore: {
     overall: number; // 0 to 100

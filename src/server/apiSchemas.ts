@@ -62,6 +62,17 @@ export interface MethodologyRequest {
 }
 
 export interface DoiRequest { doi: string }
+export interface SearchStrategyRouteRequest {
+  researchQuestionId: string;
+  providers: Array<"Crossref" | "OpenAlex" | "PubMed" | "Europe PMC" | "arXiv" | "DOAJ">;
+  filters: {
+    dateFrom?: string;
+    dateTo?: string;
+    peerReviewedOnly?: boolean;
+    maxResultsPerProvider?: number;
+  };
+  idempotencyKey: string;
+}
 export interface SearchExecutionRequest {
   searchId?: string;
   projectId: string;
@@ -207,6 +218,43 @@ export function validateSearchExecutionRequest(value: unknown, expectedProjectId
       (filters.peerReviewedOnly !== undefined && typeof filters.peerReviewedOnly !== "boolean") ||
       (filters.maxResultsPerProvider !== undefined && (!Number.isInteger(filters.maxResultsPerProvider) || (filters.maxResultsPerProvider as number) < 1 || (filters.maxResultsPerProvider as number) > 100))) return failure("Search filter values are malformed or out of bounds.");
   return success({ searchId: typeof value.searchId === "string" ? value.searchId.trim() : undefined, projectId: expectedProjectId, context: (value.context as string).trim(), concepts: value.concepts as SearchExecutionRequest["concepts"], providers: value.providers as SearchExecutionRequest["providers"], filters: filters as SearchExecutionRequest["filters"] });
+}
+
+export function validateSearchStrategyRouteRequest(value: unknown): ValidationResult<SearchStrategyRouteRequest> {
+  // Only structured identifiers and enumerated constraints are accepted; arbitrary client free text is rejected.
+  if (!object(value) || !hasOnlyKeys(value, ["researchQuestionId", "providers", "filters", "idempotencyKey"])) {
+    return failure("Search strategy request contains unsupported or free-text fields.");
+  }
+  if (!boundedString(value.researchQuestionId, 1, 200)) return failure("researchQuestionId must be a bounded non-empty string.");
+  if (typeof value.idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(value.idempotencyKey)) {
+    return failure("idempotencyKey must be 8-128 safe identifier characters.");
+  }
+  const providers = ["Crossref", "OpenAlex", "PubMed", "Europe PMC", "arXiv", "DOAJ"];
+  if (!Array.isArray(value.providers) || value.providers.length < 1 || value.providers.length > providers.length ||
+      !value.providers.every((provider) => typeof provider === "string" && providers.includes(provider)) ||
+      new Set(value.providers).size !== value.providers.length) {
+    return failure("Search providers are missing, duplicated, or unsupported.");
+  }
+  const filters = value.filters === undefined ? {} : value.filters;
+  if (!object(filters) || !hasOnlyKeys(filters, ["dateFrom", "dateTo", "peerReviewedOnly", "maxResultsPerProvider"])) {
+    return failure("Search strategy filters must contain only structured date, peerReviewedOnly, or maxResultsPerProvider fields.");
+  }
+  if (["dateFrom", "dateTo"].some((key) => filters[key] !== undefined && (typeof filters[key] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(filters[key] as string))) ||
+      (filters.peerReviewedOnly !== undefined && typeof filters.peerReviewedOnly !== "boolean") ||
+      (filters.maxResultsPerProvider !== undefined && (!Number.isInteger(filters.maxResultsPerProvider) || (filters.maxResultsPerProvider as number) < 1 || (filters.maxResultsPerProvider as number) > 100))) {
+    return failure("Search strategy filter values are malformed or out of bounds.");
+  }
+  return success({
+    researchQuestionId: value.researchQuestionId.trim(),
+    providers: value.providers as SearchStrategyRouteRequest["providers"],
+    filters: {
+      ...(filters.dateFrom !== undefined ? { dateFrom: filters.dateFrom as string } : {}),
+      ...(filters.dateTo !== undefined ? { dateTo: filters.dateTo as string } : {}),
+      ...(filters.peerReviewedOnly !== undefined ? { peerReviewedOnly: filters.peerReviewedOnly as boolean } : {}),
+      ...(filters.maxResultsPerProvider !== undefined ? { maxResultsPerProvider: filters.maxResultsPerProvider as number } : {}),
+    },
+    idempotencyKey: value.idempotencyKey,
+  });
 }
 
 export function validateLiteratureRetrievalRequest(value: unknown, expectedProjectId: string): ValidationResult<ApprovedSearchPlan> {

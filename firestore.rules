@@ -41,7 +41,8 @@ service cloud.firestore {
       return request.resource.data.ownerUid == resource.data.ownerUid &&
         request.resource.data.members == resource.data.members &&
         request.resource.data.memberList == resource.data.memberList &&
-        request.resource.data.organizationId == resource.data.organizationId;
+        request.resource.data.organizationId == resource.data.organizationId &&
+        request.resource.data.get('dataSensitivity', null) == resource.data.get('dataSensitivity', null);
     }
 
     function trustedTransitionFieldsUnchanged() {
