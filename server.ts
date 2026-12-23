@@ -41,7 +41,7 @@ import {
   validateSearchExecutionRequest,
 } from "./src/server/apiSchemas";
 import { agentRegistry, type AgentContract } from "./src/server/agentRegistry";
-import { AiGateway, AiGatewayError, GeminiAiProvider, type AiGatewayArtifactRef } from "./src/server/aiGateway";
+import { AiGateway, AiGatewayError, GeminiAiProvider, OpenRouterAiProvider, type AiGatewayArtifactRef } from "./src/server/aiGateway";
 import { createEndpointProviderRegistryFromEnv, LocalGeneralLlmEndpointAdapter } from "./src/server/localModelProviders";
 import { createModelRouterFromEnv, readAiModelConfiguration } from "./src/server/modelRouter";
 import { PrivacyAwareTaskRouter, readAiPrivacyMode, readLocalProviderLocation, type AiTaskPrivacyDeclaration } from "./src/server/privacyTaskRouter";
@@ -69,9 +69,12 @@ async function startServer() {
     const localLocation = readLocalProviderLocation(process.env);
     if (localLocation && localLlm instanceof LocalGeneralLlmEndpointAdapter) providers.set(localLlm.id, localLlm);
     const models = readAiModelConfiguration(process.env);
+    const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+    if (models.openRouter && openRouterKey) providers.set("openrouter", new OpenRouterAiProvider(openRouterKey));
     const localModel = process.env.TEHQIQ_LOCAL_LLM_MODEL?.trim() || "Local-general-compatible";
     const privacyRouter = new PrivacyAwareTaskRouter(readAiPrivacyMode(req.projectAuth!.project, process.env), [
       { providerId: "gemini", location: "Cloud", available: providers.has("gemini"), models: { FAST: models.fast, MAIN: models.main, REVIEW: models.review } },
+      { providerId: "openrouter", location: "Cloud", available: providers.has("openrouter"), models: { FAST: models.openRouter?.FAST || "", MAIN: models.openRouter?.MAIN || "", REVIEW: models.openRouter?.REVIEW || "" } },
       { providerId: "local-general-llm", location: localLocation || "Private", available: providers.has("local-general-llm"), models: { FAST: localModel, MAIN: localModel, REVIEW: localModel } },
     ]);
     const projectBudgetPolicy = req.projectAuth!.project.aiBudgetPolicy;
@@ -93,7 +96,7 @@ async function startServer() {
   }
 
   const taskPrivacy = (preferredTier: AiTaskPrivacyDeclaration["preferredTier"], sensitivity: AiTaskPrivacyDeclaration["sensitivity"] = "Confidential", includesRawUploads = false): AiTaskPrivacyDeclaration => ({
-    sensitivity, includesRawUploads, permittedProviders: ["gemini", "local-general-llm"], preferredTier,
+    sensitivity, includesRawUploads, permittedProviders: ["gemini", "openrouter", "local-general-llm"], preferredTier,
   });
   const taskBudget = (contents: string, loopId: string, premiumReview = false) => ({
     estimatedInputTokens: Math.max(1, Math.ceil(contents.length / 4)),

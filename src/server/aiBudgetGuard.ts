@@ -98,10 +98,19 @@ export class AiBudgetGuard {
     const remaining = this.policy.hardLimitUsd - usage.estimatedCostUsd - usage.reservedCostUsd;
     const threshold = this.policy.minimumRemainingUsdByTier[input.tier] || 0;
     if (remaining < threshold) throw new Error(`AI ${input.tier} routing threshold reached.`);
-    const estimatedMaximumCostUsd = roundUsd(this.estimate(input.provider, input.model, declaration.estimatedInputTokens, declaration.maxOutputTokens) * this.policy.maxProviderCallsPerRequest);
-    const reservation: AiBudgetReservation = Object.freeze({ id: this.createId(), projectId: input.projectId, actorUid: input.actorUid, provider: input.provider, model: input.model, pricingVersion: this.pricing.version, estimatedMaximumCostUsd, maxProviderCalls: this.policy.maxProviderCallsPerRequest, premiumReview: declaration.premiumReview, softLimitReached: usage.estimatedCostUsd + estimatedMaximumCostUsd > this.policy.softLimitUsd });
+    // OpenRouter uses one exact attempted call. No automatic retry or model fallback.
+    const maxProviderCalls = input.provider === "openrouter" ? 1 : this.policy.maxProviderCallsPerRequest;
+    const estimatedMaximumCostUsd = roundUsd(this.estimate(input.provider, input.model, declaration.estimatedInputTokens, declaration.maxOutputTokens) * maxProviderCalls);
+    const reservation: AiBudgetReservation = Object.freeze({ id: this.createId(), projectId: input.projectId, actorUid: input.actorUid, provider: input.provider, model: input.model, pricingVersion: this.pricing.version, estimatedMaximumCostUsd, maxProviderCalls, premiumReview: declaration.premiumReview, softLimitReached: usage.estimatedCostUsd + estimatedMaximumCostUsd > this.policy.softLimitUsd });
     this.store.reserve(reservation, declaration, this.policy);
     return reservation;
+  }
+  /** Charge the reserved estimate when the broker cannot supply trustworthy token usage.
+   * The ledger retains null token counts; this is conservative estimation, not measured billing. */
+  settleUnknownUsage(reservation: AiBudgetReservation, providerCalls: number) {
+    const estimatedCostUsd = reservation.estimatedMaximumCostUsd;
+    this.store.settle(reservation, 0, 0, estimatedCostUsd, providerCalls);
+    return { estimatedCostUsd, pricingVersion: reservation.pricingVersion, softLimitReached: reservation.softLimitReached, providerCalls, premiumReview: reservation.premiumReview };
   }
   settle(reservation: AiBudgetReservation, usage: { inputTokens: number | null; outputTokens: number | null }, providerCalls: number) {
     const inputTokens = usage.inputTokens || 0;

@@ -43,6 +43,9 @@ export function readLocalProviderLocation(env: Record<string, string | undefined
 }
 
 function permittedByMode(mode: AiPrivacyMode, task: AiTaskPrivacyDeclaration, provider: PrivacyAwareProvider): boolean {
+  // The new external broker is never eligible for confidential/restricted or raw input,
+  // even in Standard Cloud mode. Existing Gemini policy is unchanged.
+  if (provider.providerId === "openrouter" && (provider.location !== "Cloud" || task.includesRawUploads || !["Public", "Internal"].includes(task.sensitivity))) return false;
   if (mode === "Local-Only") return provider.location === "Local";
   if (mode === "Private/Hybrid" && provider.location === "Cloud") {
     return !task.includesRawUploads && (task.sensitivity === "Public" || task.sensitivity === "Internal");
@@ -66,7 +69,9 @@ export class PrivacyAwareTaskRouter {
     if (task.preferredTier !== baseRoute.tier) throw new Error("AI task preferred tier does not match its registered model tier.");
 
     const permitted = new Set(task.permittedProviders);
-    const eligible = this.providers.filter((provider) => provider.available && permitted.has(provider.providerId) && permittedByMode(this.mode, task, provider));
+    const eligible = this.providers.filter((provider) => provider.available && permitted.has(provider.providerId) && permittedByMode(this.mode, task, provider)
+      && (provider.providerId !== "openrouter" || (baseRoute.provider === "openrouter" && provider.models[task.preferredTier] === baseRoute.model))
+      && (baseRoute.provider !== "openrouter" || provider.location !== "Cloud" || provider.providerId === "openrouter"));
     const orderedLocations = locationOrder(this.mode);
     const selected = eligible.sort((left, right) => {
       const locationDifference = orderedLocations.indexOf(left.location) - orderedLocations.indexOf(right.location);

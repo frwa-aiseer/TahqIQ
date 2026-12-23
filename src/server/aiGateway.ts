@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import type { ProjectRole } from "../types";
 import { agentRegistry, type AgentId } from "./agentRegistry";
-import type { AiModelRouter, AiTaskMode } from "./modelRouter";
+import { isExactOpenRouterModel, type AiModelRouter, type AiTaskMode } from "./modelRouter";
 import type { AiTaskPrivacyDeclaration, PrivacyAwareTaskRouter } from "./privacyTaskRouter";
 import type { AiBudgetDeclaration, AiBudgetGuard } from "./aiBudgetGuard";
 
@@ -145,6 +145,62 @@ export class GeminiAiProvider implements AiProvider {
   }
 }
 
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const tokenCount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+
+/** Translate only the bounded Gemini-style schema subset used by existing agents. */
+function openRouterSchema(schema: unknown, depth = 0): Record<string, unknown> {
+  if (!record(schema) || depth > 12 || Object.keys(schema).some(k => !["type", "properties", "required", "items", "description", "enum", "additionalProperties"].includes(k))) throw new AiGatewayError("Unsupported OpenRouter schema; configure an explicit supported JSON schema.", "INVALID_PROVIDER_SCHEMA");
+  const type = typeof schema.type === "string" ? schema.type.toLowerCase() : "";
+  if (!["object", "array", "string", "number", "integer", "boolean", "null"].includes(type)) throw new AiGatewayError("Unsupported OpenRouter schema type.", "INVALID_PROVIDER_SCHEMA");
+  const result: Record<string, unknown> = { type };
+  if (typeof schema.description === "string") result.description = schema.description;
+  if (Array.isArray(schema.enum)) {
+    if (schema.enum.some(v => !["string", "number", "boolean"].includes(typeof v) && v !== null)) throw new AiGatewayError("Unsupported schema enum.", "INVALID_PROVIDER_SCHEMA");
+    result.enum = schema.enum;
+  }
+  if (type === "object") {
+    if (!record(schema.properties) || Object.keys(schema.properties).length > 100 || schema.additionalProperties === true) throw new AiGatewayError("Object schema requires explicitly bounded properties.", "INVALID_PROVIDER_SCHEMA");
+    const keys = Object.keys(schema.properties);
+    if (!Array.isArray(schema.required) || schema.required.length !== keys.length || new Set(schema.required).size !== keys.length || !keys.every(key => (schema.required as unknown[]).includes(key))) throw new AiGatewayError("Strict OpenRouter schemas require all properties to be declared required.", "INVALID_PROVIDER_SCHEMA");
+    result.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, openRouterSchema(value, depth + 1)]));
+    result.required = [...keys]; result.additionalProperties = false;
+  } else if (type === "array") result.items = openRouterSchema(schema.items, depth + 1);
+  return result;
+}
+
+/** Server-only broker. The gateway is the only production caller; no tools are executed here. */
+export class OpenRouterAiProvider implements AiProvider {
+  readonly id = "openrouter";
+  constructor(private readonly apiKey: string, private readonly fetchImpl: typeof fetch = fetch) {
+    if (!apiKey.trim()) throw new AiGatewayError("OpenRouter API key is not configured.", "PROVIDER_NOT_CONFIGURED");
+  }
+  async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
+    const config = request.config;
+    if (!isExactOpenRouterModel(request.model) || typeof config.systemInstruction !== "string" || !Number.isSafeInteger(config.maxOutputTokens) || Number(config.maxOutputTokens) < 1) throw new AiGatewayError("OpenRouter request is not configured correctly.", "INVALID_PROVIDER_REQUEST");
+    // Existing gateway has no trusted external tool-result cycle. Reject before any provider call.
+    if (config.tools !== undefined || config.toolConfig !== undefined) throw new AiGatewayError("OpenRouter controlled tools are not configured; no tool execution occurred.", "CONTROLLED_TOOLS_NOT_CONFIGURED");
+    if (config.responseMimeType !== "application/json") throw new AiGatewayError("OpenRouter requires structured output mode.", "INVALID_PROVIDER_REQUEST");
+    const schema = openRouterSchema(config.responseSchema);
+    const body = { model: request.model, messages: [{ role: "system", content: config.systemInstruction }, { role: "user", content: request.contents }], stream: false,
+      max_tokens: config.maxOutputTokens, ...(typeof config.temperature === "number" ? { temperature: config.temperature } : {}),
+      response_format: { type: "json_schema", json_schema: { name: "tehqiq_proposal", strict: true, schema } },
+      provider: { allow_fallbacks: false, require_parameters: true, data_collection: "deny", zdr: true } };
+    let response: Response;
+    try { response = await this.fetchImpl(OPENROUTER_ENDPOINT, { method: "POST", headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000), redirect: "error" }); }
+    catch { throw new AiGatewayError("OpenRouter request failed or timed out.", "PROVIDER_NETWORK_ERROR"); }
+    if (!response.ok) throw new AiGatewayError(`OpenRouter HTTP ${response.status}.`, response.status === 429 ? "PROVIDER_RATE_LIMITED" : "PROVIDER_HTTP_ERROR");
+    let raw: unknown;
+    try { raw = await response.json(); } catch { throw new AiGatewayError("OpenRouter returned malformed JSON.", "INVALID_PROVIDER_RESPONSE"); }
+    if (!record(raw) || raw.error || raw.model !== request.model || !Array.isArray(raw.choices) || raw.choices.length !== 1 || !record(raw.choices[0])) throw new AiGatewayError("OpenRouter returned an unexpected model or malformed response.", "INVALID_PROVIDER_RESPONSE");
+    const choice = raw.choices[0];
+    if (choice.finish_reason !== "stop" || !record(choice.message) || choice.message.refusal || choice.message.tool_calls || typeof choice.message.content !== "string" || !choice.message.content.trim()) throw new AiGatewayError("OpenRouter returned incomplete output, a refusal or an unexecuted tool request.", "INVALID_PROVIDER_RESPONSE");
+    if (!record(raw.usage) || !tokenCount(raw.usage.prompt_tokens) || !tokenCount(raw.usage.completion_tokens) || !tokenCount(raw.usage.total_tokens) || raw.usage.total_tokens !== raw.usage.prompt_tokens + raw.usage.completion_tokens) throw new AiGatewayError("OpenRouter token usage is missing or invalid.", "INVALID_PROVIDER_USAGE");
+    return { text: choice.message.content, modelVersion: request.model, usage: { promptTokens: raw.usage.prompt_tokens, outputTokens: raw.usage.completion_tokens, totalTokens: raw.usage.total_tokens } };
+  }
+}
+
 export class AiGateway {
   constructor(
     private readonly router: AiModelRouter,
@@ -189,6 +245,11 @@ export class AiGateway {
     }
     const provider = this.providers.get(route.provider);
     if (!provider) throw new AiGatewayError(`AI provider '${route.provider}' is Not Configured.`, "PROVIDER_NOT_CONFIGURED");
+    if (route.provider === "openrouter") {
+      if (taskMode === "Controlled Tools") throw new AiGatewayError("OpenRouter controlled tools are not configured; no tool execution occurred.", "CONTROLLED_TOOLS_NOT_CONFIGURED");
+      // Reject invalid preflight before a budget reservation or attempted provider call.
+      openRouterSchema(request.responseSchema);
+    }
     let reservation;
     try {
       reservation = this.budgetGuard.authorize({ projectId: request.projectId, actorUid: request.actor.uid, provider: route.provider, model: route.model, tier: route.tier, declaration: request.budget });
@@ -223,6 +284,7 @@ export class AiGateway {
       if (validated.valid === false) throw new AiGatewayError(`AI response validation failed: ${validated.errors.join("; ")}`, "SCHEMA_VALIDATION_FAILED");
       const budget = this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls);
       budgetResult = budget;
+      if (route.provider === "openrouter" && budget.estimatedCostUsd > reservation.estimatedMaximumCostUsd) throw new AiGatewayError("Measured token cost exceeded the reservation; proposal withheld.", "BUDGET_RESERVATION_OVERRUN");
       const outputArtifact: AiGatewayOutputArtifact<T> = {
         id: `ai-output-${traceId}`, projectId: request.projectId, agentId: request.agentId, traceId,
         schemaId: request.responseSchemaId, status: "AI Suggested—Needs Researcher Review", createdAt: timestamp, data: validated.value,
@@ -241,7 +303,9 @@ export class AiGateway {
       await this.recordEvent(ledgerEvent, outputArtifact);
       return { outputArtifact, ledgerEvent, provider: ledgerEvent.provider, model: ledgerEvent.model, promptVersion: request.promptVersion, traceId, usage, budget };
     } catch (error) {
-      const budget = budgetResult || this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls);
+      const budget = budgetResult || (route.provider === "openrouter" && (usage.promptTokens === null || usage.outputTokens === null) && providerCalls > 0
+        ? this.budgetGuard.settleUnknownUsage(reservation, providerCalls)
+        : this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls));
       const gatewayError = error instanceof AiGatewayError ? error : new AiGatewayError("AI provider execution failed.", "PROVIDER_FAILURE");
       const ledgerEvent: AiGatewayLedgerEvent = {
         id: `ai-ledger-${traceId}`, traceId, timestamp, projectId: request.projectId, actorUid: request.actor.uid,
