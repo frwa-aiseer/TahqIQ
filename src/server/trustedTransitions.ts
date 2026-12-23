@@ -160,13 +160,7 @@ export function applyTrustedTransition(
   } else if (request.transitionType === "ANALYSIS_APPROVED_FOR_MANUSCRIPT") {
     throw new Error("Manuscript analysis approval requires a governed result and separate future manuscript linkage; legacy flags cannot authorize it.");
   } else if (request.transitionType === "MANUSCRIPT_LOCKED") {
-    entityType = "ManuscriptSection";
-    const section = project.sections.find((item) => item.id === request.entityId);
-    if (!section) throw new Error("Manuscript section does not exist.");
-    if (section.state !== "Approved") throw new Error("Only an Approved manuscript section can be locked.");
-    fromState = section.state;
-    toState = "Locked";
-    updated.sections = project.sections.map((item) => item.id === section.id ? { ...item, state: "Locked", status: "Approved" } : item);
+    throw new Error("Manuscript lock requires governed sentence provenance and future final manuscript approval; legacy flags cannot authorize it.");
   } else if (request.transitionType === "ETHICS_APPROVED") {
     entityType = "Ethics";
     if (request.entityId !== "ethics" && request.entityId !== project.id) throw new Error("Ethics entity does not exist.");

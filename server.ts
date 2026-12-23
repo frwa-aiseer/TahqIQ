@@ -6,7 +6,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -254,7 +254,7 @@ async function startServer() {
       const auth = req.projectAuth!;
       const validation = validateTrustedTransitionRequest(req.body, auth.role);
       if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
-      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim or analysis review. Legacy client flags cannot authorize privileged transitions or submission."});
+      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT","MANUSCRIPT_LOCKED"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim or analysis review. Legacy client flags cannot authorize privileged transitions or submission."});
       const projectRef = auth.projectRef as any;
       const transitionRef = projectRef.collection("stateTransitions").doc();
       const { adminDb } = getTrustedFirebaseAdmin();
@@ -357,142 +357,9 @@ Notice: TehqIQ assists researchers but does not replace subject expertise, ethic
     }
   });
 
-  // 2. Structured Section Drafting Endpoint (Phase 6 Evidence-First Section Generation)
-  app.post("/api/gemini/draft-section", protectedProjectRoute(PROJECT_WRITER_ROLES, 5 * 1024 * 1024), async (req, res) => {
-    const authenticatedRequest = req as AuthenticatedProjectRequest;
-    try {
-      const requestValidation = validateDraftSectionRequest(req.body);
-      if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
-      const { sectionTitle, canvas, sources, claims, analysisOutputs, targetWordCount, focusStyle } = requestValidation.value;
-      const titleLower = (sectionTitle || "").toLowerCase();
-      if ((sources||[]).length || (claims||[]).length || (analysisOutputs||[]).length) return res.status(409).json({status:"failed",error:"Evidence and analysis-backed drafting requires server-resolved approved provenance. Client-supplied flags cannot authorize source, claim or analysis content."});
-
-      // Rule 9: Results section blocked without approved analysis outputs
-      if (titleLower.includes("result")) {
-        const hasApprovedAnalysis =
-          analysisOutputs &&
-          analysisOutputs.length > 0 &&
-          analysisOutputs.some((out: any) => hasAttributableManuscriptApproval(out));
-
-        if (!hasApprovedAnalysis) {
-          return res.status(400).json({
-            status: "failed",
-            executionStatus: "Failed",
-            error: "Drafting Results section blocked: No approved analysis outputs exist in project. Upload dataset and execute an approved analysis plan first.",
-          });
-        }
-      }
-
-      const systemInstruction = `You are an expert scholarly manuscript assistant for TehqIQ.
-STRICT EVIDENCE RULES:
-1. ONLY use approved project facts, provided sources, and verified analysis outputs.
-2. NEVER invent citations, DOIs, author surnames, sample sizes, or p-values.
-3. Any missing information MUST become a visible placeholder (e.g., [MISSING SOURCE: ...], [DATA REQUIRED: ...]).
-4. Return valid JSON adhering strictly to the responseSchema.`;
-
-      const promptText = `Draft section "${sectionTitle}" (Target words: ${targetWordCount || 1200}, Focus: ${focusStyle || "General Scholarly Investigation"}).
-Canvas Context: ${JSON.stringify(canvas || {})}
-Available Verified Sources: ${JSON.stringify(sources || [])}
-Verified Claims: ${JSON.stringify(claims || [])}
-Approved Analysis Outputs: ${JSON.stringify((analysisOutputs || []).filter((out: any) => hasAttributableManuscriptApproval(out)))}`;
-
-      const gatewayResult = await (await getAiGateway(authenticatedRequest)).execute({
-        projectId: authenticatedRequest.projectAuth!.projectId, actor: gatewayActor(authenticatedRequest), agentId: "section-writer",
-        promptVersion: "v2.4-phase6", responseSchemaId: "DraftSectionModelOutput-v1", systemInstruction, contents: promptText,
-        inputArtifacts: [
-          { id: `section:${sectionTitle}`, type: "sectionRequest" }, { id: `canvas:${authenticatedRequest.projectAuth!.projectId}`, type: "approvedProjectFacts" },
-          ...artifactRefs("approvedProjectFacts", claims, "claim"), ...artifactRefs("verifiedSources", sources, "source"),
-          ...artifactRefs("approvedAnalysisOutputs", analysisOutputs.filter((out: any) => hasAttributableManuscriptApproval(out)), "analysis"),
-        ],
-        privacy: taskPrivacy("MAIN"),
-        budget: taskBudget(`${systemInstruction}\n${promptText}`, `request:${authenticatedRequest.projectAuth!.projectId}:section-writer:${Date.now()}`),
-        responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              content: { type: Type.STRING },
-              citationsUsed: { type: Type.ARRAY, items: { type: Type.STRING } },
-              evidenceUsed: { type: Type.ARRAY, items: { type: Type.STRING } },
-              numbersUsed: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-              missingInformationFlags: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ["title", "content", "citationsUsed", "evidenceUsed", "numbersUsed", "missingInformationFlags"],
-        },
-        validateResponse: (text) => parseAndValidateModelJson(text, validateDraftSectionModelOutput),
-      });
-
-      res.json({
-        status: "completed",
-        draft: gatewayResult.outputArtifact.data,
-        promptVersion: gatewayResult.promptVersion,
-        model: gatewayResult.model,
-        timestamp: gatewayResult.ledgerEvent.timestamp,
-        aiGateway: gatewayResult,
-      });
-    } catch (error: any) {
-      console.error("Gemini Section Drafting Error:", error);
-      gatewayFailure(res, error, "AI section drafting failed safely.");
-    }
-  });
-
-  // 3. Structured Multi-Agent Peer Review Endpoint
-  app.post("/api/gemini/peer-review", protectedProjectRoute([...PROJECT_WRITER_ROLES, "Reviewer"], 5 * 1024 * 1024), async (req, res) => {
-    const authenticatedRequest = req as AuthenticatedProjectRequest;
-    try {
-      const requestValidation = validatePeerReviewRequest(req.body);
-      if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
-      const { sections, sources, analysisOutputs, reviewerRole } = requestValidation.value;
-      if ((analysisOutputs||[]).length) return res.status(409).json({status:"failed",error:"Analysis-backed peer review requires server-resolved governed outputs. Client analysis payloads are blocked."});
-
-      const systemInstruction = `You are a peer reviewer specialized as: ${reviewerRole}.
-Provide 1 to 2 schema-validated, critical, constructive reviewer comments on the manuscript text and empirical data.
-Strict rules: Output structured JSON matching the responseSchema. Never make generic compliment comments.`;
-
-      const promptText = `Manuscript Sections: ${JSON.stringify(sections || [])}\nSources: ${JSON.stringify(sources || [])}\nAnalysis: ${JSON.stringify(analysisOutputs || [])}`;
-
-      const gatewayResult = await (await getAiGateway(authenticatedRequest)).execute({
-        projectId: authenticatedRequest.projectAuth!.projectId, actor: gatewayActor(authenticatedRequest), agentId: "peer-review",
-        promptVersion: "v2.4-phase6", responseSchemaId: "PeerReviewModelOutput-v1", systemInstruction, contents: promptText,
-        inputArtifacts: [
-          { id: `reviewer-role:${reviewerRole}`, type: "reviewerRole" }, ...artifactRefs("manuscriptSections", sections, "section"),
-          ...artifactRefs("verifiedSources", sources, "source"), ...artifactRefs("approvedAnalysisOutputs", analysisOutputs, "analysis"),
-        ],
-        privacy: taskPrivacy("REVIEW"),
-        budget: taskBudget(`${systemInstruction}\n${promptText}`, `request:${authenticatedRequest.projectAuth!.projectId}:peer-review:${Date.now()}`, true),
-        responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              comments: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agentRole: { type: Type.STRING },
-                    severity: { type: Type.STRING },
-                    manuscriptSection: { type: Type.STRING },
-                    commentText: { type: Type.STRING },
-                    suggestedAction: { type: Type.STRING },
-                  },
-                  required: ["agentRole", "severity", "manuscriptSection", "commentText", "suggestedAction"],
-                },
-              },
-            },
-            required: ["comments"],
-        },
-        validateResponse: (text) => parseAndValidateModelJson(text, validatePeerReviewModelOutput),
-      });
-      res.json({
-        status: "completed",
-        reviewerRole,
-        comments: gatewayResult.outputArtifact.data.comments,
-        timestamp: gatewayResult.ledgerEvent.timestamp,
-        aiGateway: gatewayResult,
-      });
-    } catch (error: any) {
-      console.error("Gemini Peer Review Error:", error);
-      gatewayFailure(res, error, "Reviewer agent call failed safely.");
-    }
-  });
+  // Client-controlled freeform writing/review is disabled. Governed drafts use exact stored claims only.
+  app.post("/api/gemini/draft-section", protectedProjectRoute(PROJECT_WRITER_ROLES, 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Use the governed exact-claim draft workflow. Client content and approval flags are not accepted."}));
+  app.post("/api/gemini/peer-review", protectedProjectRoute([...PROJECT_WRITER_ROLES,"Reviewer"], 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Freeform peer review is disabled pending governed critique and exact draft provenance."}));
 
   // Domain-neutral methodology proposal. Output remains AI Suggested until a researcher approves it.
   app.post("/api/gemini/methodology-proposal", protectedProjectRoute(PROJECT_WRITER_ROLES, 512 * 1024), async (request, res) => {
@@ -721,7 +588,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -761,6 +628,10 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/agents/literature-retrieval/claim-propose", protectedProjectRoute(["Owner"], 64 * 1024, true), literatureRoute(proposeGovernedClaim));
   app.post("/api/projects/:projectId/agents/literature-retrieval/claim-inspect", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(inspectGovernedClaim));
   app.post("/api/projects/:projectId/agents/literature-retrieval/claim-decide", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(decideGovernedClaim));
+  app.post("/api/projects/:projectId/manuscript/draft",protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(createGovernedDraft));
+  app.post("/api/projects/:projectId/manuscript/inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectGovernedDraft));
+  app.post("/api/projects/:projectId/manuscript/review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewGovernedDraft));
+  app.post("/api/projects/:projectId/manuscript/export-draft",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(exportGovernedDraft));
   app.get("/api/projects/:projectId/agents/literature-retrieval/inspect/:operationId", protectedProjectRoute(["Owner"], 16 * 1024, true), async (request, res) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;

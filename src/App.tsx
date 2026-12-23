@@ -1,3 +1,4 @@
+import {GovernedWritingView} from "./components/views/GovernedWritingView";
 import {GovernedAnalysisView} from "./components/views/GovernedAnalysisView";
 import React, { useState, useEffect } from "react";
 import { ProjectState, SourceRecord, CSLStyleOption, ManuscriptSection, ResearchCanvas, ResearchQuestionItem, ClaimItem, TargetOutlet, SearchExecution, SearchExecutionSource } from "./types";
@@ -368,7 +369,7 @@ function MainAppContent() {
             )}
 
             {activeStep === 4 && (
-              <WritingStudioView
+              project.isDemoProject ? <WritingStudioView
                 sections={(project.sections || []).filter(
                   (s) =>
                     s.title.toLowerCase().includes("introduction") ||
@@ -383,7 +384,7 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              />
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>
             )}
 
             {activeStep === 5 && (
@@ -422,7 +423,7 @@ function MainAppContent() {
             )}
 
             {activeStep === 7 && (
-              <div className="space-y-6"><WritingStudioView
+              <div className="space-y-6">{project.isDemoProject ? <WritingStudioView
                 sections={(project.sections || []).filter(
                   (s) =>
                     s.title.toLowerCase().includes("discussion") ||
@@ -437,11 +438,11 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              /><RevisionWorkspaceView comments={project.reviewerComments || []} /></div>
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>}{project.isDemoProject&&<RevisionWorkspaceView comments={project.reviewerComments || []} />}</div>
             )}
 
             {activeStep === 8 && (
-              <WritingStudioView
+              project.isDemoProject ? <WritingStudioView
                 sections={(project.sections || []).filter(
                   (s) =>
                     s.title.toLowerCase().includes("future") ||
@@ -456,7 +457,7 @@ function MainAppContent() {
                 onChangeCslStyle={(styleId) => setActiveCslStyle(styleId)}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
                 onSelectOutlet={handleSelectOutlet}
-              />
+              /> : <div key={project.id+":"+ (user?.uid||"anonymous")}><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>
             )}
 
             {activeStep === 9 && (
@@ -478,16 +479,16 @@ function MainAppContent() {
             {activeStep === 10 && (
               <div className="space-y-6">
               <ComplianceCentreView project={project} />
-              <PeerReviewView comments={project.reviewerComments || []} project={project} onUpdateProject={setProject} />
+              {project.isDemoProject&&<PeerReviewView comments={project.reviewerComments || []} project={project} onUpdateProject={setProject} />}
               <AiLedgerView ledgerEvents={project.aiLedger || []} projectTitle={project.title} integrity={project.aiLedgerIntegrity} />
-              <ExportCentreView
+              {project.isDemoProject ? <ExportCentreView
                 project={project}
                 activeCslStyle={activeCslStyle}
                 onSelectOutlet={handleSelectOutlet}
                 onUpdateProject={(updatedPartial) =>
                   setProject((prev) => ({ ...prev, ...updatedPartial }))
                 }
-              /></div>
+              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><p className="rounded-xl bg-amber-50 p-3 text-sm">Final manuscript packages and automated peer review remain unavailable until governed review and publication gates are complete. Export only a currently verified researcher-reviewed draft.</p><GovernedWritingView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} sections={project.sections||[]} claims={project.claims||[]}/></div>}</div>
             )}
           </div>
         </main>

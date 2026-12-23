@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -186,7 +186,7 @@ it("records disposition of a sealed project without altering its trusted digest 
 
 async function importFixture(sealed=false){
   const f=await fixture();
-  const state={...f.project,version:1,sources:[],ethicsInfo:{approvalRequired:false,consentObtained:false},claims:[],authors:[],datasets:[],analysisOutputs:[],sections:[],submissionState:"Draft"};
+  const state={...f.project,version:1,sources:[],ethicsInfo:{approvalRequired:false,consentObtained:false},claims:[],authors:[],datasets:[],analysisOutputs:[],sections:[{id:"intro",title:"Introduction",order:1,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"discussion",title:"Discussion",order:5,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"results",title:"Results",order:4,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"}],submissionState:"Draft"};
   const project={...state,...(sealed?{trustedTransitionIntegrity:{revision:1,digest:hashPrivilegedState(state as unknown as ProjectState),trustedServerCreated:true,lastTransitionId:"prior-transition"}}:{})};
   f.store.docs.set("projects/p1",project);
   if(sealed) f.store.docs.set("projects/p1/stateTransitions/prior-transition",{id:"prior-transition",projectId:"p1",trustedServerCreated:true,immutable:true,afterHash:project.trustedTransitionIntegrity!.digest});
@@ -540,4 +540,75 @@ it("known researcher-reported contradiction blocks same exact wording even if om
   await expect(decideGovernedClaim(f.ctx,decideBody(first.proposal.proposalId))).rejects.toThrow(/Known researcher-reported contradiction/);
   const omitted=await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:"omitted-conflict-key",manuscriptSection:"Discussion"});expect(omitted.proposal.assessment.status).toBe("Contradiction previously reported");
   await expect(decideGovernedClaim(f.ctx,decideBody(omitted.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+
+async function approvedDraftFixture(overrides:Record<string,unknown>={}){
+ const f=await governedClaimFixture();
+ const p=await proposeGovernedClaim(f.ctx,{...f.claimBody,...overrides});
+ const approved=await decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId));
+ const claimId=String((approved.disposition as Record<string,unknown>).claimId);
+ const request={draftKey:"draft-exact-fixture",sectionId:"intro",claimIds:[claimId],parentDraftId:null,confirmedExactAssembly:true,expectedVersion:6,expectedRevision:5};
+ const create=()=>createGovernedDraft(f.ctx,request);
+ return {...f,p,claimId,request,create};
+}
+function draftDecision(d:{draft:{id:string};draftDigest:string},decision="Reviewed"){return {draftId:d.draft.id,draftDigest:d.draftDigest,confirmedExactDraft:true,decision,rationale:"Independently reviewed claim wording, source evidence and limitations.",expectedVersion:6,expectedRevision:5};}
+it("R05a assembles exact sentence spans and direct-only citations without altering project, requires separate review before export",async()=>{
+ const f=await approvedDraftFixture({claimText:"The experiment concerns crop irrigation. The study mentions fertilizer."});
+ const project=structuredClone(f.store.docs.get("projects/p1"));
+ const d=await f.create();
+ expect(d.status).toBe("drafted");expect(d.draft.text).toBe("The experiment concerns crop irrigation. The study mentions fertilizer. [S1]");
+ expect(d.draft.spans).toHaveLength(2);for(const span of d.draft.spans){expect(d.draft.text.slice(span.start,span.end)).toBe(span.text);expect(span.claimId).toBe(f.claimId);expect(span.directEvidence).toHaveLength(1);expect(span.contextEvidence).toHaveLength(1);expect(span.directEvidence[0].documentHash).toBe(f.payload.expectedHash);}
+ expect(d.draft.citations).toHaveLength(1);expect(d.draft.citations[0]).toMatchObject({doi:"10.1234/example",label:"S1",title:"Synthetic provider response"});
+ expect(d.draft.state).toBe("Draft only");expect(f.store.docs.get("projects/p1")).toEqual(project);
+ expect(await f.create()).toMatchObject({replayed:true,draftDigest:d.draftDigest});
+ expect(await inspectGovernedDraft(f.ctx,{draftId:d.draft.id})).toMatchObject({current:true,review:null});
+ await expect(exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/explicit researcher review/i);
+ await expect(reviewGovernedDraft(f.ctx,{...draftDecision(d),confirmedExactDraft:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ const review=await reviewGovernedDraft(f.ctx,draftDecision(d));expect(review.review).toMatchObject({decision:"Reviewed",manuscriptApproved:false,publicationReady:false});
+ expect(await reviewGovernedDraft(f.ctx,draftDecision(d))).toMatchObject({replayed:true});
+ const exported=await exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(exported.export.draft).toEqual(d.draft);expect(exported.export.format).toMatch(/not manuscript approved/);
+ const revised=await createGovernedDraft(f.ctx,{...f.request,draftKey:"new-revision-key",parentDraftId:d.draft.id});expect(revised.draft.parentDraftId).toBe(d.draft.id);expect(revised.draft.id).not.toBe(d.draft.id);expect(f.store.docs.get("projects/p1")).toEqual(project);
+});
+it("R05a rejects forged claims, wrong section/project/actor, empirical results, unknown payload, duplicates and stale revision",async()=>{
+ const f=await approvedDraftFixture();
+ for(const [request,message] of [
+ [{...f.request,claimIds:["claim-"+"0".repeat(48)]},/approved project claim/],
+ [{...f.request,sectionId:"discussion"},/exact section/],
+ [{...f.request,sectionId:"results"},/Empirical Results/],
+ [{...f.request,expectedVersion:99},/version/],
+ [{...f.request,claimIds:[f.claimId,f.claimId]},/distinct/],
+ [{...f.request,analysisOutputs:[{value:2}]},/Exact section/],
+ ] as const)await expect(createGovernedDraft(f.ctx,request)).rejects.toThrow(message);
+ await expect(createGovernedDraft({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},f.request)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await expect(createGovernedDraft({...f.ctx,projectId:"other"},f.request)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ const d=await f.create();await expect(createGovernedDraft(f.ctx,{...f.request,draftKey:"unreviewed-revision",parentDraftId:d.draft.id})).rejects.toThrow(/Review or hold/);
+ await expect(reviewGovernedDraft(f.ctx,{...draftDecision(d),draftDigest:"0".repeat(64)})).rejects.toThrow(/digest mismatch/);
+});
+it("R05a blocks numeric claims without exact supporting token and embedded unverified citations",async()=>{
+ const f=await approvedDraftFixture({claimText:"The treatment increased yield by 120%."});await expect(f.create()).rejects.toThrow(/numeric token/);
+ const g=await approvedDraftFixture({claimText:"The reported experiment concerns crop irrigation [3]."});await expect(g.create()).rejects.toThrow(/numeric token|embedded/);
+ const h=await approvedDraftFixture({claimText:"See https://example.org for crop irrigation."});await expect(h.create()).rejects.toThrow(/embedded URL/);
+});
+it("R05a blocks drafting/review/export after source revocation, reports historical without content, allows hold",async()=>{
+ const f=await approvedDraftFixture(),d=await f.create();
+ await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent"});
+ const inspected=await inspectGovernedDraft(f.ctx,{draftId:d.draft.id});expect(inspected.current).toBe(false);expect(inspected.draft).not.toHaveProperty("text");
+ await expect(f.create()).rejects.toThrow(/revoked/);await expect(reviewGovernedDraft(f.ctx,draftDecision(d))).rejects.toThrow(/revoked/);
+ expect(await reviewGovernedDraft(f.ctx,draftDecision(d,"Hold"))).toMatchObject({review:{decision:"Hold",manuscriptApproved:false}});
+ await expect(exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/review/);
+});
+it("R05a revalidates contradiction and latest adverse registry after prior reviewed draft, blocks export",async()=>{
+ const f=await approvedDraftFixture(),d=await f.create();await reviewGovernedDraft(f.ctx,draftDecision(d));
+ await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:"contradiction-after-draft",expectedVersion:6,expectedRevision:5,evidenceLinks:[{...f.claimBody.evidenceLinks[0],relationship:"Contradicts"}]});
+ await expect(exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/contradiction/i);
+ const g=await approvedDraftFixture(),e=await g.create();await reviewGovernedDraft(g.ctx,draftDecision(e));
+ await checkGovernedSourceRegistry(g.ctx,checkInput({request:{proposalOperationId:g.op},id:g.id},"draft-after-check"),vi.fn(async()=>new Response("unavailable",{status:503})) as unknown as typeof fetch);
+ await expect(exportGovernedDraft(g.ctx,{draftId:e.draft.id,draftDigest:e.draftDigest})).rejects.toThrow(/current|latest|check/i);
+});
+it("R05a immutable draft digest and claim disposition cannot be forged",async()=>{
+ const f=await approvedDraftFixture(),d=await f.create();
+ const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/manuscriptDrafts/${d.draft.id}`;
+ const raw=f.store.docs.get(path)!;f.store.docs.set(path,{...raw,draft:{...raw.draft as object,text:"Forged content"}});
+ await expect(inspectGovernedDraft(f.ctx,{draftId:d.draft.id})).rejects.toThrow(/corrupt/);
+ const g=await approvedDraftFixture();g.store.docs.delete(`workflowOrchestrationProjects/${digest(g.ctx.projectId)}/claimDispositions/${g.p.proposal.proposalId}`);await expect(g.create()).rejects.toThrow(/disposition/);
 });

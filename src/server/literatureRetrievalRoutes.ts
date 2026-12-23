@@ -603,3 +603,142 @@ export async function proposePublicLiteraturePlan(ctx: Context, body: unknown, g
     verifyPersistedPrerequisites: async tx => { const current = await resolve(tx); if (current.fingerprint !== initial.fingerprint) error("Saved classification or question changed before claim."); },
   });
 }
+
+// R05a: deterministic owner-reviewed literature drafting. No external model/tool,
+// manuscript mutation, automated claim rewriting or inferred numeric evidence.
+const draftPattern=/^draft-[a-f0-9]{48}$/;
+const actualClaimPattern=/^claim-[a-f0-9]{48}$/;
+const draftPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/manuscriptDrafts/${id}`;
+const draftReviewPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/manuscriptDraftReviews/${id}`;
+const draftVersion="exact-claim-spans-v1";
+const sectionName=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
+const numericTokens=(s:string)=>s.match(/[-+]?\d+(?:[.,]\d+)*(?:[eE][-+]?\d+)?%?/g)||[];
+type DraftCitation={label:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
+type DraftSpan={sentenceId:string;text:string;start:number;end:number;claimId:string;claimDigest:string;claimProposalId:string;directEvidence:EvidenceBinding[];contextEvidence:Array<{relationship:ClaimEvidenceRelationship;binding:EvidenceBinding}>;citationLabels:string[]};
+type DraftDocument={id:string;projectId:string;actorUid:string;actorEmail:string;sectionId:string;sectionTitle:string;sectionVersion:number;parentDraftId:string|null;claimIds:string[];spans:DraftSpan[];citations:DraftCitation[];text:string;limitations:string[];algorithmVersion:string;createdAt:string;projectVersion:number;sealRevision:number;sealDigest:string;requestDigest:string;state:"Draft only"};
+async function draftingProject(ctx:Context,tx:WorkflowTransaction){
+ const project=await currentProject(ctx,tx) as unknown as ProjectState;
+ if(project.trustedTransitionIntegrity?.schemaVersion!==2||project.trustedTransitionIntegrity.trustedServerCreated!==true||!validateTrustedTransitionIntegrity(project).valid||project.submissionState==="Submission Ready")return error("Current verified v2 evidence seal and draft project required.");
+ return project;
+}
+function draftingSection(project:ProjectState,id:string){
+ const sections=(project.sections||[]).filter(s=>s.id===id);
+ if(sections.length!==1||!boundedId(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return error("Exact unlocked manuscript section required.");
+ const section=sections[0];
+ if(/\bresults?\b/i.test(section.title))return error("Empirical Results drafting requires separately governed analysis-to-manuscript approval; not enabled here.");
+ return section;
+}
+async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,sectionTitle:string,timestamp:string){
+ const matches=(project.claims||[]).filter(c=>c.id===id);
+ if(matches.length!==1)return error("Exact approved project claim required.");
+ const claim=matches[0],v=claim.governedApproval;
+ if(claim.state!=="Verified"||claim.verificationStatus!=="Verified"||claim.isResearcherApproved!==true||claim.approvalStatus!=="Approved"||claim.isDemo||claim.isSynthetic||claim.claimType==="Researcher result"||!v||!claimProposalPattern.test(v.proposalId)||v.actorUid!==ctx.actor.uid||sectionName(claim.manuscriptSection)!==sectionName(sectionTitle))return error("Claim is not an approved literature claim for this exact section.");
+ const p=readClaimProposal(ctx,await tx.get(claimProposalPath(ctx,v.proposalId)),v.proposalId),raw=await tx.get(claimDispositionPath(ctx,v.proposalId));
+ const disposition=await validateClaimDisposition(ctx,tx,project,p,raw);
+ if(disposition.decision!=="Approve"||disposition.claimId!==id||v.proposalDigest!==digest(p)||claim.claimText!==p.claimText||claim.claimType!==p.claimType||sectionName(p.manuscriptSection)!==sectionName(sectionTitle)||claim.id!==`claim-${digest(p.proposalId).slice(0,48)}`)return error("Immutable exact reviewed claim disposition required.");
+ if(await tx.get(claimConflictPath(ctx,p.claimText))!==null||assessProposedLinks(p.links).status!=="Ready for human review"||digest(assessProposedLinks(p.links))!==digest(p.assessment))return error("Known contradiction or unsupported claim prevents drafting.");
+ await revalidateClaimProposal(ctx,tx,project,p,timestamp);
+ const direct=p.links.filter(l=>l.relationship==="Supports").map(l=>l.binding);
+ // Numeric lexical guard only; it does not independently validate scientific interpretation.
+ const supportNumbers=new Set(direct.flatMap(e=>numericTokens(e.exactPassage)));
+ if(numericTokens(claim.claimText).some(token=>!supportNumbers.has(token)))return error("A numeric token in the claim is absent from its exact supporting passages. Review/revise the claim before drafting.");
+ // Disallow researcher text that attempts to embed citations/links in the generated citation field.
+ if(/https?:\/\/|\b10\.\d{4,9}\//i.test(claim.claimText)||/\[\s*(?:S?\d+\s*(?:[,;–-]\s*S?\d+\s*)*)\]/i.test(claim.claimText))return error("Claim already contains an embedded URL, DOI or numbered citation; revise as plain exact claim wording.");
+ return {claim,p,direct,context:p.links.filter(l=>l.relationship!=="Supports").map(l=>({relationship:l.relationship,binding:l.binding}))};
+}
+async function assembleDraft(ctx:Context,tx:WorkflowTransaction,project:ProjectState,sectionId:string,claimIds:string[],timestamp:string){
+ const section=draftingSection(project,sectionId),citations:DraftCitation[]=[],spans:DraftSpan[]=[],blocks:string[]=[];
+ for(const id of claimIds){
+  const {claim,p,direct,context}=await approvedDraftClaim(ctx,tx,project,id,section.title,timestamp);
+  const labels:string[]=[];
+  for(const e of direct){
+   let citation=citations.find(c=>c.sourceId===e.sourceId);
+   if(!citation){
+    const source=(project.sources||[]).find(s=>s.id===e.sourceId);
+    if(!source||!source.doi||normalizeDoi(source.doi)!==normalizeDoi(e.sourceDoi||"")||!normalizeDoi(source.doi)||source.title!==e.sourceTitle||!source.governedVerification||source.governedVerification.checkId!==e.sourceCheckId)return error("Current verified DOI and source metadata required for citation.");
+    citation=JSON.parse(JSON.stringify({label:`S${citations.length+1}`,sourceId:source.id,title:source.title,authors:source.authors,year:source.year,venue:source.journalOrVenue,doi:normalizeDoi(source.doi),sourceCheckId:e.sourceCheckId,sourceDigest:source.governedVerification.sourceDigest}));
+    citations.push(citation!);
+   }
+   if(!labels.includes(citation!.label))labels.push(citation!.label);
+  }
+  const base=blocks.join("\n\n").length+(blocks.length?2:0);
+  // Segment exact approved text, preserving original offsets; no paraphrasing.
+  const segments=[...new Intl.Segmenter("en",{granularity:"sentence"}).segment(claim.claimText)];
+  for(const s of segments){
+   if(!s.segment.trim())continue;
+   const start=base+s.index,end=start+s.segment.length;
+   spans.push({sentenceId:`sentence-${digest({sectionId,claimId:id,start,end,text:s.segment}).slice(0,48)}`,text:s.segment,start,end,claimId:id,claimDigest:digest(claim),claimProposalId:p.proposalId,directEvidence:direct,contextEvidence:context,citationLabels:labels});
+  }
+  blocks.push(claim.claimText+` [${labels.join(", ")}]`);
+ }
+ const assembledText=blocks.join("\n\n");
+ if(!spans.length||spans.some(s=>assembledText.slice(s.start,s.end)!==s.text))return error("Sentence provenance assembly failed.");
+ const limitations=["Draft only: exact researcher-approved claim wording, no AI paraphrase or independent scientific validation.","Citations are internal source labels for direct support; contextual and partially supporting passages remain separate in provenance. Not an exact journal citation style.","Numeric token matching is lexical only, not independent verification of scientific interpretation.","Only selected claims are assembled; missing evidence, methods, results, transitions and other section requirements may remain. No experimental results or manuscript-ready status."];
+ const result={sectionId,sectionTitle:section.title,sectionVersion:section.version,claimIds,spans,citations,text:assembledText,limitations};
+ if(Buffer.byteLength(JSON.stringify(result),"utf8")>560_000)return error("Draft exceeds safe storage bounds. Choose fewer exact claims.");
+ return result;
+}
+const draftRequest=(b:Record<string,unknown>)=>({sectionId:b.sectionId,claimIds:b.claimIds,parentDraftId:b.parentDraftId});
+function readDraft(ctx:Context,raw:unknown,id:string):DraftDocument{
+ if(!obj(raw)||!obj(raw.draft)||raw.immutable!==true||raw.draftDigest!==digest(raw.draft))return error("Immutable draft missing or corrupt.");
+ const d=raw.draft as unknown as DraftDocument;
+ if(d.id!==id||d.projectId!==ctx.projectId||d.actorUid!==ctx.actor.uid||d.actorEmail!==ctx.actor.email||d.algorithmVersion!==draftVersion||d.state!=="Draft only")return error("Exact draft scope or version invalid.","UNAUTHORIZED_SCOPE");
+ return d;
+}
+async function verifyDraftCurrent(ctx:Context,tx:WorkflowTransaction,project:ProjectState,d:DraftDocument,timestamp:string){
+ const next=await assembleDraft(ctx,tx,project,d.sectionId,d.claimIds,timestamp);
+ const recorded={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,claimIds:d.claimIds,spans:d.spans,citations:d.citations,text:d.text,limitations:d.limitations};
+ if(digest(next)!==digest(recorded))return error("Draft inputs changed; a new reviewed draft version is required.");
+ return next;
+}
+async function getDraftReview(ctx:Context,tx:WorkflowTransaction,d:DraftDocument){
+ const existing=await tx.get(draftReviewPath(ctx,d.id));
+ if(existing===null)return null;
+ if(!obj(existing)||existing.projectId!==ctx.projectId||existing.draftId!==d.id||existing.draftDigest!==digest(d)||existing.actorUid!==ctx.actor.uid||existing.actorEmail!==ctx.actor.email||existing.immutable!==true||!["Reviewed","Hold","Reject"].includes(String(existing.decision))||existing.manuscriptApproved!==false)return error("Draft review provenance invalid.");
+ return existing;
+}
+export async function createGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftKey","sectionId","claimIds","parentDraftId","confirmedExactAssembly","expectedRevision","expectedVersion"])||typeof body.draftKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.draftKey)||!boundedId(body.sectionId)||!Array.isArray(body.claimIds)||body.claimIds.length<1||body.claimIds.length>8||body.claimIds.some(c=>typeof c!=="string"||!actualClaimPattern.test(c))||new Set(body.claimIds).size!==body.claimIds.length||!(body.parentDraftId===null||typeof body.parentDraftId==="string"&&draftPattern.test(body.parentDraftId))||body.confirmedExactAssembly!==true||!revisions(body))return error("Exact section, 1–8 distinct approved claim IDs, explicit assembly confirmation and current version required.","INVALID_OPERATION_REQUEST");
+ const id=`draft-${digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.draftKey}).slice(0,48)}`,timestamp=now(),requestDigest=digest(draftRequest(body));
+ return requireStore(ctx).transaction(async tx=>{
+  const project=await draftingProject(ctx,tx),path=draftPath(ctx,id),prior=await tx.get(path);
+  if(prior!==null){const d=readDraft(ctx,prior,id);if(d.requestDigest!==requestDigest)return error("Draft key already bound to different exact inputs.","OPERATION_IDENTITY_CONFLICT");await verifyDraftCurrent(ctx,tx,project,d,timestamp);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:true};}
+  requireVersion(project,body);
+  const parentId=body.parentDraftId as string|null;
+  if(parentId){const parent=readDraft(ctx,await tx.get(draftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id)return error("Revision must reference an existing draft for the same section.");const review=await getDraftReview(ctx,tx,parent);if(!review)return error("Review or hold/reject the previous draft before producing a revision.");}
+  const assembled=await assembleDraft(ctx,tx,project,body.sectionId as string,body.claimIds as string[],timestamp);
+  const d:DraftDocument={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,algorithmVersion:draftVersion,createdAt:timestamp,projectVersion:project.version||1,sealRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,requestDigest,state:"Draft only"};
+  tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});
+  return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
+ });
+}
+export async function inspectGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftId"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId))return error("Exact draft ID required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
+ const project=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,id)),id),review=await getDraftReview(ctx,tx,d);
+ try{await verifyDraftCurrent(ctx,tx,project,d,now());return {status:"ok",current:true,draft:d,draftDigest:digest(d),review};}catch{return {status:"ok",current:false,draft:{id:d.id,sectionId:d.sectionId,sectionTitle:d.sectionTitle,parentDraftId:d.parentDraftId,claimIds:d.claimIds,state:"Draft only"},draftDigest:digest(d),review,reason:"Draft evidence, registry or section no longer current. Review/hold or revise; export blocked."};}
+ });
+}
+export async function reviewGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftId","draftDigest","confirmedExactDraft","decision","rationale","expectedRevision","expectedVersion"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!SHA256.test(body.draftDigest)||body.confirmedExactDraft!==true||!["Reviewed","Hold","Reject"].includes(String(body.decision))||!text(body.rationale)||!revisions(body))return error("Explicit separate exact draft review, decision, rationale and project revision required.","INVALID_OPERATION_REQUEST");
+ const id=body.draftId as string,timestamp=now();return requireStore(ctx).transaction(async tx=>{
+ const project=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,id)),id),old=await getDraftReview(ctx,tx,d);
+ if(body.draftDigest!==digest(d))return error("Exact draft digest mismatch.");
+ if(body.decision==="Reviewed")await verifyDraftCurrent(ctx,tx,project,d,timestamp);
+ const rationale=String(body.rationale).trim();
+ if(old){if(old.decision!==body.decision||old.rationale!==rationale)return error("Immutable draft disposition already exists.","OPERATION_IDENTITY_CONFLICT");return {status:"reviewed",review:old,replayed:true};}
+ requireVersion(project,body);
+ const review={projectId:ctx.projectId,draftId:id,draftDigest:digest(d),actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,decision:body.decision,rationale,reviewedAt:timestamp,immutable:true,manuscriptApproved:false,publicationReady:false};
+ tx.create(draftReviewPath(ctx,id),review);return {status:"reviewed",review,replayed:false};
+ });
+}
+export async function exportGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftId","draftDigest"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!SHA256.test(body.draftDigest))return error("Exact draft ID and digest required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{
+ const project=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,body.draftId as string)),body.draftId as string);
+ if(body.draftDigest!==digest(d))return error("Exact draft digest mismatch.");
+ const review=await getDraftReview(ctx,tx,d);if(review?.decision!=="Reviewed")return error("Explicit researcher review of the draft required before export.");
+ await verifyDraftCurrent(ctx,tx,project,d,now());
+ return {status:"draft-export",export:{format:"Reviewed draft only — not manuscript approved or publication ready",draft:d,draftDigest:digest(d),review,exportedAt:now()}};
+ });
+}

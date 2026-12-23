@@ -53,7 +53,7 @@ describe("trusted sensitive transitions", () => {
     project = seal(project, 0);
     expect(()=>applyTrustedTransition(project,request("ANALYSIS_APPROVED_FOR_MANUSCRIPT","output-1"),actor)).toThrow(/governed result/);
     const sectionProject = baseProject(); sectionProject.sections = [{ ...sectionProject.sections[0], state: "Approved", status: "Approved" }];
-    expect(applyTrustedTransition(sectionProject, request("MANUSCRIPT_LOCKED", sectionProject.sections[0].id), actor).project.sections[0].state).toBe("Locked");
+    expect(()=>applyTrustedTransition(sectionProject,request("MANUSCRIPT_LOCKED",sectionProject.sections[0].id),actor)).toThrow(/governed sentence provenance/);
   });
 
   it("covers ethics approval, author sign-off, and Submission Ready prerequisites", () => {
@@ -80,7 +80,7 @@ describe("trusted sensitive transitions", () => {
   it("detects direct edits to locked manuscript content", () => {
     const project = baseProject();
     project.sections = [{ ...project.sections[0], state: "Approved", status: "Approved", content: "Approved content" }];
-    const locked = applyTrustedTransition(project, request("MANUSCRIPT_LOCKED", project.sections[0].id), actor).project;
+    const locked = seal({...project,sections:project.sections.map(s=>({...s,state:"Locked" as const}))},1);
     const forged = { ...locked, sections: locked.sections.map((section) => ({ ...section, content: "Client rewrite after lock" })) };
     expect(validateTrustedTransitionIntegrity(forged).valid).toBe(false);
   });

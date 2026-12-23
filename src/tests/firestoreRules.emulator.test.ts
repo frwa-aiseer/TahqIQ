@@ -144,6 +144,8 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
       "workflowOrchestrationProjects/project-hash/claimConflictIndex/claim-hash",
       "workflowOrchestrationProjects/project-hash/governedAnalysis/run-hash",
       "workflowOrchestrationProjects/project-hash/governedAnalysis/run-hash/decisions/result",
+      "workflowOrchestrationProjects/project-hash/manuscriptDrafts/draft-hash",
+      "workflowOrchestrationProjects/project-hash/manuscriptDraftReviews/draft-hash",
       "aiOpenRouterSpendProjects/project-hash/reservations/operation-hash",
     ];
     await environment.withSecurityRulesDisabled(async (context) => {
