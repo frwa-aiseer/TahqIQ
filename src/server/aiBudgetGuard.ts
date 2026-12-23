@@ -16,7 +16,7 @@ export interface AiBudgetUsage {
   inputTokens: number; outputTokens: number; estimatedCostUsd: number; reservedCostUsd: number;
   providerModels: Record<string, number>; loopIterations: Record<string, number>;
 }
-export interface AiBudgetReservation { id: string; projectId: string; actorUid: string; provider: string; model: string; pricingVersion: string; estimatedMaximumCostUsd: number; maxProviderCalls: number; premiumReview: boolean; softLimitReached: boolean }
+export interface AiBudgetReservation { id: string; projectId: string; actorUid: string; provider: string; model: string; pricingVersion: string; estimatedMaximumCostUsd: number; maxProviderCalls: number; premiumReview: boolean; softLimitReached: boolean; expiresAt?: number }
 
 const finiteNonNegative = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const roundUsd = (value: number) => Math.round(value * 1_000_000_000) / 1_000_000_000;
@@ -92,14 +92,14 @@ export class AiBudgetGuard {
     return roundUsd((inputTokens * price.inputUsdPerMillionTokens + outputTokens * price.outputUsdPerMillionTokens) / 1_000_000);
   }
   authorize(input: { projectId: string; actorUid: string; provider: string; model: string; tier: AiModelTier; declaration: AiBudgetDeclaration }): AiBudgetReservation {
+    if (input.provider === "openrouter") throw new Error("OpenRouter requires the durable spend gate; process-local accounting is prohibited.");
     const { declaration } = input;
     if (!Number.isInteger(declaration.estimatedInputTokens) || declaration.estimatedInputTokens < 1 || !Number.isInteger(declaration.maxOutputTokens) || declaration.maxOutputTokens < 1 || !declaration.loopId.trim() || !Number.isInteger(declaration.loopIteration) || declaration.loopIteration < 1 || typeof declaration.premiumReview !== "boolean") throw new Error("AI budget declaration is invalid.");
     const usage = this.store.get(input.projectId, input.actorUid);
     const remaining = this.policy.hardLimitUsd - usage.estimatedCostUsd - usage.reservedCostUsd;
     const threshold = this.policy.minimumRemainingUsdByTier[input.tier] || 0;
     if (remaining < threshold) throw new Error(`AI ${input.tier} routing threshold reached.`);
-    // OpenRouter uses one exact attempted call. No automatic retry or model fallback.
-    const maxProviderCalls = input.provider === "openrouter" ? 1 : this.policy.maxProviderCallsPerRequest;
+    const maxProviderCalls = this.policy.maxProviderCallsPerRequest;
     const estimatedMaximumCostUsd = roundUsd(this.estimate(input.provider, input.model, declaration.estimatedInputTokens, declaration.maxOutputTokens) * maxProviderCalls);
     const reservation: AiBudgetReservation = Object.freeze({ id: this.createId(), projectId: input.projectId, actorUid: input.actorUid, provider: input.provider, model: input.model, pricingVersion: this.pricing.version, estimatedMaximumCostUsd, maxProviderCalls, premiumReview: declaration.premiumReview, softLimitReached: usage.estimatedCostUsd + estimatedMaximumCostUsd > this.policy.softLimitUsd });
     this.store.reserve(reservation, declaration, this.policy);
@@ -108,11 +108,13 @@ export class AiBudgetGuard {
   /** Charge the reserved estimate when the broker cannot supply trustworthy token usage.
    * The ledger retains null token counts; this is conservative estimation, not measured billing. */
   settleUnknownUsage(reservation: AiBudgetReservation, providerCalls: number) {
+    if (reservation.provider === "openrouter") throw new Error("OpenRouter requires durable settlement.");
     const estimatedCostUsd = reservation.estimatedMaximumCostUsd;
     this.store.settle(reservation, 0, 0, estimatedCostUsd, providerCalls);
     return { estimatedCostUsd, pricingVersion: reservation.pricingVersion, softLimitReached: reservation.softLimitReached, providerCalls, premiumReview: reservation.premiumReview };
   }
   settle(reservation: AiBudgetReservation, usage: { inputTokens: number | null; outputTokens: number | null }, providerCalls: number) {
+    if (reservation.provider === "openrouter") throw new Error("OpenRouter requires durable settlement.");
     const inputTokens = usage.inputTokens || 0;
     const outputTokens = usage.outputTokens || 0;
     const estimatedCostUsd = this.estimate(reservation.provider, reservation.model, inputTokens, outputTokens);

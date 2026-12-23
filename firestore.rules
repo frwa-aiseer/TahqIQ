@@ -49,6 +49,11 @@ service cloud.firestore {
         request.resource.data.get('submissionState', 'Draft') == resource.data.get('submissionState', 'Draft');
     }
 
+    // Durable broker accounting is accessible only to the Admin SDK; even owners cannot change counters.
+    match /aiOpenRouterSpendProjects/{document=**} {
+      allow read, write: if false;
+    }
+
     match /users/{userId} {
       allow read, create, update, delete: if isSignedIn() && request.auth.uid == userId;
     }

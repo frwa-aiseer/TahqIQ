@@ -4,7 +4,8 @@ import type { ProjectRole } from "../types";
 import { agentRegistry, type AgentId } from "./agentRegistry";
 import { isExactOpenRouterModel, type AiModelRouter, type AiTaskMode } from "./modelRouter";
 import type { AiTaskPrivacyDeclaration, PrivacyAwareTaskRouter } from "./privacyTaskRouter";
-import type { AiBudgetDeclaration, AiBudgetGuard } from "./aiBudgetGuard";
+import type { AiBudgetDeclaration, AiBudgetGuard, AiBudgetReservation } from "./aiBudgetGuard";
+import { digestOpenRouterRequest, type OpenRouterSpendGate, type TrustedOpenRouterInput } from "./openRouterSpendGate";
 
 export interface AiGatewayActor {
   uid: string;
@@ -201,6 +202,12 @@ export class OpenRouterAiProvider implements AiProvider {
   }
 }
 
+export interface OpenRouterTrustBinding {
+  spendGate: OpenRouterSpendGate;
+  // This callback must come from a trusted server classifier, not an HTTP request field.
+  verifyInput?: (input: { projectId: string; actorUid: string; requestDigest: string; sensitivity: string }) => Promise<TrustedOpenRouterInput | null>;
+}
+
 export class AiGateway {
   constructor(
     private readonly router: AiModelRouter,
@@ -210,6 +217,7 @@ export class AiGateway {
     private readonly recordEvent: AiGatewayEventRecorder,
     private readonly now: () => string = () => new Date().toISOString(),
     private readonly createTraceId: () => string = () => randomUUID(),
+    private readonly brokerTrust?: OpenRouterTrustBinding,
   ) {}
 
   async execute<T>(request: AiGatewayRequest<T>): Promise<AiGatewayResult<T>> {
@@ -245,23 +253,41 @@ export class AiGateway {
     }
     const provider = this.providers.get(route.provider);
     if (!provider) throw new AiGatewayError(`AI provider '${route.provider}' is Not Configured.`, "PROVIDER_NOT_CONFIGURED");
+    let trustedInput: TrustedOpenRouterInput | null = null;
     if (route.provider === "openrouter") {
       if (taskMode === "Controlled Tools") throw new AiGatewayError("OpenRouter controlled tools are not configured; no tool execution occurred.", "CONTROLLED_TOOLS_NOT_CONFIGURED");
       // Reject invalid preflight before a budget reservation or attempted provider call.
       openRouterSchema(request.responseSchema);
+      if (!this.brokerTrust?.spendGate) throw new AiGatewayError("OpenRouter durable spend gate is Not Configured.", "DURABLE_BUDGET_NOT_CONFIGURED");
+      if (!this.brokerTrust.verifyInput) throw new AiGatewayError("OpenRouter trusted input classification is Not Configured.", "TRUSTED_INPUT_REQUIRED");
+      const requestDigest = digestOpenRouterRequest({ projectId: request.projectId, actorUid: request.actor.uid, agentId: request.agentId, model: route.model, promptVersion: request.promptVersion, responseSchemaId: request.responseSchemaId, responseSchema: request.responseSchema, systemInstruction: request.systemInstruction, contents: request.contents, artifacts: request.inputArtifacts, privacy: request.privacy, budget: request.budget });
+      try { trustedInput = await this.brokerTrust.verifyInput({ projectId: request.projectId, actorUid: request.actor.uid, requestDigest, sensitivity: route.sensitivity }); }
+      catch { throw new AiGatewayError("OpenRouter trusted input classification failed.", "TRUSTED_INPUT_REQUIRED"); }
+      if (!trustedInput || trustedInput.source !== "TrustedServer" || trustedInput.projectId !== request.projectId || trustedInput.actorUid !== request.actor.uid || trustedInput.requestDigest !== requestDigest || trustedInput.sensitivity !== route.sensitivity || !["Public", "Internal"].includes(trustedInput.sensitivity) || trustedInput.includesRawUploads !== false || typeof trustedInput.operationId !== "string" || !trustedInput.operationId.trim() || trustedInput.operationId.length > 200) throw new AiGatewayError("OpenRouter requires exact trusted input classification and operation identity.", "TRUSTED_INPUT_REQUIRED");
     }
-    let reservation;
+    let reservation: AiBudgetReservation;
     try {
-      reservation = this.budgetGuard.authorize({ projectId: request.projectId, actorUid: request.actor.uid, provider: route.provider, model: route.model, tier: route.tier, declaration: request.budget });
+      reservation = route.provider === "openrouter"
+        ? await this.brokerTrust!.spendGate.reserve({ projectId: request.projectId, actorUid: request.actor.uid, model: route.model, tier: route.tier, declaration: request.budget, operationId: trustedInput!.operationId, requestDigest: trustedInput!.requestDigest })
+        : this.budgetGuard.authorize({ projectId: request.projectId, actorUid: request.actor.uid, provider: route.provider, model: route.model, tier: route.tier, declaration: request.budget });
     } catch (error) {
       const message = error instanceof Error ? error.message : "AI budget authorization failed.";
-      const code = message.includes("hard budget") ? "HARD_BUDGET_EXCEEDED" : message.includes("loop limit") ? "AGENT_LOOP_LIMIT_REACHED" : message.includes("routing threshold") ? "BUDGET_ROUTING_THRESHOLD" : "BUDGET_CONFIGURATION_ERROR";
+      const code = message.includes("replay") || message.includes("identity conflict") ? "BROKER_OPERATION_REPLAY" : message.includes("hard budget") ? "HARD_BUDGET_EXCEEDED" : message.includes("loop limit") ? "AGENT_LOOP_LIMIT_REACHED" : message.includes("routing threshold") ? "BUDGET_ROUTING_THRESHOLD" : "BUDGET_CONFIGURATION_ERROR";
       throw new AiGatewayError(message, code);
     }
     let usage = emptyUsage();
     let providerCalls = 0;
-    let budgetResult: ReturnType<AiBudgetGuard["settle"]> | undefined;
+    let budgetResult: (ReturnType<AiBudgetGuard["settle"]> & { settlementState?: string }) | undefined;
+    let durableSettlementAttempted = false;
+    const settleBudget = async () => {
+      if (route.provider !== "openrouter") return this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls);
+      // A failed/ambiguous transaction cannot permit a response or a retry of the provider.
+      durableSettlementAttempted = true;
+      try { return await this.brokerTrust!.spendGate.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }); }
+      catch { throw new AiGatewayError("Durable OpenRouter settlement uncertain; reservation retained and proposal withheld.", "DURABLE_SETTLEMENT_UNCERTAIN"); }
+    };
     try {
+      if (route.provider === "openrouter" && (!Number.isSafeInteger(reservation.expiresAt) || Date.now() >= reservation.expiresAt!)) throw new AiGatewayError("OpenRouter reservation expired before provider use; proposal withheld.", "BUDGET_RESERVATION_EXPIRED");
       let response: AiProviderResponse | undefined;
       let lastProviderError: unknown;
       for (let attempt = 0; attempt < reservation.maxProviderCalls; attempt += 1) {
@@ -282,8 +308,9 @@ export class AiGateway {
       if (!response.text) throw new AiGatewayError("AI provider returned no output.", "EMPTY_PROVIDER_OUTPUT");
       const validated = request.validateResponse(response.text);
       if (validated.valid === false) throw new AiGatewayError(`AI response validation failed: ${validated.errors.join("; ")}`, "SCHEMA_VALIDATION_FAILED");
-      const budget = this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls);
+      const budget = await settleBudget();
       budgetResult = budget;
+      if ("settlementState" in budget && budget.settlementState === "ExpiredCharged") throw new AiGatewayError("OpenRouter reservation expired; proposal withheld.", "BUDGET_RESERVATION_EXPIRED");
       if (route.provider === "openrouter" && budget.estimatedCostUsd > reservation.estimatedMaximumCostUsd) throw new AiGatewayError("Measured token cost exceeded the reservation; proposal withheld.", "BUDGET_RESERVATION_OVERRUN");
       const outputArtifact: AiGatewayOutputArtifact<T> = {
         id: `ai-output-${traceId}`, projectId: request.projectId, agentId: request.agentId, traceId,
@@ -303,9 +330,8 @@ export class AiGateway {
       await this.recordEvent(ledgerEvent, outputArtifact);
       return { outputArtifact, ledgerEvent, provider: ledgerEvent.provider, model: ledgerEvent.model, promptVersion: request.promptVersion, traceId, usage, budget };
     } catch (error) {
-      const budget = budgetResult || (route.provider === "openrouter" && (usage.promptTokens === null || usage.outputTokens === null) && providerCalls > 0
-        ? this.budgetGuard.settleUnknownUsage(reservation, providerCalls)
-        : this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls));
+      if (route.provider === "openrouter" && durableSettlementAttempted && !budgetResult) throw new AiGatewayError("Durable OpenRouter settlement uncertain; reservation retained and proposal withheld.", "DURABLE_SETTLEMENT_UNCERTAIN");
+      const budget = budgetResult || await settleBudget();
       const gatewayError = error instanceof AiGatewayError ? error : new AiGatewayError("AI provider execution failed.", "PROVIDER_FAILURE");
       const ledgerEvent: AiGatewayLedgerEvent = {
         id: `ai-ledger-${traceId}`, traceId, timestamp, projectId: request.projectId, actorUid: request.actor.uid,

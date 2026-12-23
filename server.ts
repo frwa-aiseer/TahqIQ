@@ -46,6 +46,7 @@ import { createEndpointProviderRegistryFromEnv, LocalGeneralLlmEndpointAdapter }
 import { createModelRouterFromEnv, readAiModelConfiguration } from "./src/server/modelRouter";
 import { PrivacyAwareTaskRouter, readAiPrivacyMode, readLocalProviderLocation, type AiTaskPrivacyDeclaration } from "./src/server/privacyTaskRouter";
 import { AiBudgetGuard, InMemoryAiBudgetStore, parseAiBudgetPolicy, parseAiPricingConfiguration, validateAiBudgetPolicy } from "./src/server/aiBudgetGuard";
+import { DurableOpenRouterSpendGate, FirestoreAtomicSpendStore, parseOpenRouterSpendPolicy } from "./src/server/openRouterSpendGate";
 
 dotenv.config();
 
@@ -79,8 +80,14 @@ async function startServer() {
     ]);
     const projectBudgetPolicy = req.projectAuth!.project.aiBudgetPolicy;
     const budgetPolicy = projectBudgetPolicy === undefined ? parseAiBudgetPolicy(process.env.TEHQIQ_AI_BUDGET_POLICY_JSON) : validateAiBudgetPolicy(projectBudgetPolicy);
-    const budgetGuard = new AiBudgetGuard(parseAiPricingConfiguration(process.env.TEHQIQ_AI_PRICING_CONFIG_JSON), budgetPolicy, aiBudgetStore);
+    const pricing = parseAiPricingConfiguration(process.env.TEHQIQ_AI_PRICING_CONFIG_JSON);
+    const budgetGuard = new AiBudgetGuard(pricing, budgetPolicy, aiBudgetStore);
     const projectRef = req.projectAuth!.projectRef as any;
+    // Admin-only server policy (project document policy is currently client-editable).
+    const brokerTrust = models.openRouter && process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON?.trim() && projectRef.firestore?.runTransaction
+      ? { spendGate: new DurableOpenRouterSpendGate(new FirestoreAtomicSpendStore(projectRef.firestore), pricing, parseOpenRouterSpendPolicy(process.env.TEHQIQ_OPENROUTER_SPEND_POLICY_JSON)) }
+      : undefined;
+    // No verifyInput callback is wired until R01c trusted classification is implemented.
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -92,6 +99,7 @@ async function startServer() {
         if (outputArtifact) batch.create(projectRef.collection("aiOutputArtifacts").doc(outputArtifact.id), outputArtifact);
         await batch.commit();
       },
+      undefined, undefined, brokerTrust,
     );
   }
 
