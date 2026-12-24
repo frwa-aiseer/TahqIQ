@@ -33,6 +33,15 @@ function blankProject(discipline: string, projectType: ResearchProjectType): Pro
 }
 
 describe("TQ-VSC-003 domain-neutral methodology workspace", () => {
+  it("cannot approve an AI proposal that has not been received",()=>{
+    const project=blankProject("Engineering","Engineering experiment");
+    project.methodologyWorkspace={sourceMode:"AI Proposal",reviewState:"AI Suggested",fields:createBlankMethodologyFields(),updatedAt:"2026-08-22"};
+    const update=vi.fn();
+    render(<ProtocolBuilderView project={project} onUpdateProject={update} currentUserUid="researcher-1"/>);
+    expect(screen.getByText("Proposal not received")).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Approve as researcher"})).toBeDisabled();
+    expect(update).not.toHaveBeenCalled();
+  });
   it.each([
     ["Economics", "Original quantitative research"],
     ["Engineering", "Engineering experiment"],
@@ -133,7 +142,8 @@ Analysis plan: Researcher-defined regression specification
     project.methodologyWorkspace = {
       sourceMode: "AI Proposal",
       reviewState: "AI Suggested",
-      fields: createBlankMethodologyFields(),
+      fields: { ...createBlankMethodologyFields(), design:"Synthetic reviewed design" },
+      aiProposal: {generatedAt:"2026-08-22T00:00:00.000Z",model:"synthetic fixture",promptVersion:"tq-vsc-003-v1"},
       updatedAt: "2026-08-22T00:00:00.000Z",
     };
     const onUpdateProject = vi.fn();

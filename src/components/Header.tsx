@@ -58,35 +58,35 @@ export const Header: React.FC<HeaderProps> = ({
     switch (autosaveState) {
       case "Saving":
         return (
-          <div className="flex items-center space-x-1.5 bg-blue-500/10 border border-blue-500/30 text-blue-400 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
+          <div className="flex items-center space-x-1.5 bg-blue-500/10 border border-blue-500/30 text-blue-800 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
             <RefreshCw className="w-3.5 h-3.5 animate-spin" />
             <span>Saving...</span>
           </div>
         );
       case "Saved":
         return (
-          <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
+          <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
             <CheckCircle className="w-3.5 h-3.5" />
             <span>Saved {lastSavedTime ? `(${lastSavedTime})` : ""}</span>
           </div>
         );
       case "Offline":
         return (
-          <div className="flex items-center space-x-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-400 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
+          <div className="flex items-center space-x-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-800 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
             <CloudOff className="w-3.5 h-3.5" />
             <span>Offline</span>
           </div>
         );
       case "Conflict":
         return (
-          <div className="flex items-center space-x-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-400 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
+          <div className="flex items-center space-x-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-800 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
             <AlertCircle className="w-3.5 h-3.5" />
             <span>Version Conflict</span>
           </div>
         );
       case "Failed":
         return (
-          <div className="flex items-center space-x-1.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
+          <div className="flex items-center space-x-1.5 bg-rose-500/10 border border-rose-500/30 text-rose-800 px-2.5 py-1 rounded-2xl text-[11px] font-bold">
             <AlertTriangle className="w-3.5 h-3.5" />
             <span>Save Failed</span>
           </div>
@@ -212,6 +212,14 @@ export const Header: React.FC<HeaderProps> = ({
               <BookOpen className="w-4 h-4 text-emerald-800" />
             </button>
           </div>
+        </div>
+      </div>
+
+      <div aria-label="Current project" role="region" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-3">
+        <div className="flex flex-wrap gap-x-2 gap-y-1 items-baseline border-t border-stone-200 pt-2 min-w-0">
+          <span className="text-xs font-semibold text-stone-600">Current project:</span>
+          <span className="font-semibold text-sm text-[#053B2E] min-w-0 break-words [overflow-wrap:anywhere]">{project.title || "Untitled project"}</span>
+          <span className="text-xs text-stone-700 rounded-md bg-stone-100 px-2 py-1">{project.isDemoProject ? "Synthetic demo" : project.projectType}</span>
         </div>
       </div>
 

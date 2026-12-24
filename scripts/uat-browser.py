@@ -1,5 +1,5 @@
 """Real Chromium + two synthetic Firebase-emulator users. No external browser network."""
-import base64, hashlib, json, os, pathlib, time
+import base64, hashlib, json, os, pathlib, time, re
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
 OUT=pathlib.Path(os.environ.get("TEHQIQ_UAT_OUTPUT","/tmp/ilmora-uat-local"))
@@ -73,6 +73,13 @@ def version(page,project=OWNER):
     p=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');const p=await getProjectById(id,true);return p?{version:p.version||1,revision:p.trustedTransitionIntegrity?.revision||0}:null;}""",project)
     assert p
     return {"expectedVersion":p["version"],"expectedRevision":p["revision"]}
+def await_saved_project(page,project_id,predicate):
+    # Poll actual resolved SDK reads, not a Promise returned to JS waitForFunction.
+    for attempt in range(60):
+        current=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');return await getProjectById(id,true);}""",project_id)
+        if current and predicate(current):return current
+        page.wait_for_timeout(500)
+    raise AssertionError("Exact saved project readback not observed")
 def open_project(page,title):
     page.get_by_role("button",name="My Projects",exact=True).click()
     expect(page.get_by_role("heading",name=title,exact=True)).to_be_visible(timeout=20000)
@@ -171,14 +178,43 @@ with sync_playwright() as pw:
         api(a,OWNER,base+"/review",{"proposalOperationId":op,"selectedSourceIds":[source],"rationale":"Review synthetic fixture metadata"})
         api(a,OWNER,base+"/import",{"proposalOperationId":op,"confirmedImport":True,**version(a)})
         doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer."
-        d=api(a,OWNER,base+"/documents",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1","filename":"uat-fixture.txt","fileBase64":base64.b64encode(doc).decode(),"expectedHash":hashlib.sha256(doc).hexdigest(),"rightsBasis":"Synthetic UAT document created for testing","confirmedRights":True,"confirmedSourceMatch":True})
-        docid=d["document"]["documentId"]
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        a.set_viewport_size({"width":390,"height":844})
+        a.get_by_label("Proposal operation ID (recover saved workflow)").fill(op)
+        a.get_by_role("button",name="Check saved workflow",exact=True).click()
+        evui=a.get_by_role("region",name="Governed text evidence");expect(evui).to_be_visible(timeout=30000)
+        evui.get_by_label("Imported source").select_option(source)
+        uploader=evui.get_by_role("button",name="Index lawful document")
+        evui.get_by_label("Lawful text file").set_input_files({"name":"uat-fixture.txt","mimeType":"text/plain","buffer":doc})
+        evui.get_by_label("Rights basis").fill("Synthetic fixture made for this test")
+        expect(uploader).to_be_disabled();evui.get_by_label("I have the right to store",exact=False).check();expect(uploader).to_be_disabled()
+        evui.get_by_label("I confirm this exact file matches",exact=False).check();uploader.click()
+        expect(evui.get_by_text("Indexed 2 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
+        docid=evui.get_by_label("Indexed document IDs",exact=False).input_value()
+        d=api(a,OWNER,base+"/document-inspect",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1"})
+        check("actual mobile evidence upload lawful and exact immutable bytes",d["document"]["documentId"]==docid and d["document"]["documentHash"]==hashlib.sha256(doc).hexdigest())
+        evui.get_by_label("Evidence query",exact=True).fill("irrigation crop yield")
+        evui.get_by_role("button",name="Search indexed evidence (lexical)",exact=True).click()
+        expect(evui.get_by_text("Irrigation improves crop yield in the experimental field.",exact=True)).to_be_visible(timeout=30000)
         found=api(a,OWNER,base+"/evidence-query",{"proposalOperationId":op,"documentIds":[docid],"query":"irrigation crop yield","limit":5})
         hit=found["results"][0]
-        api(a,OWNER,base+"/passage-review",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"decision":"Relevant","rationale":"Synthetic exact passage is relevant"})
-        reg=api(a,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-registry-001","confirmedPublicRegistryLookup":True})
-        check("fixture registry exact match",reg["result"]["status"]=="Match")
-        api(a,OWNER,base+"/source-approve",{"proposalOperationId":op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Synthetic registry fixture exact identity reviewed",**version(a)})
+        card=evui.locator("article").filter(has_text="Irrigation improves crop yield in the experimental field.")
+        expect(card.get_by_role("button",name="Relevant",exact=True)).to_be_disabled()
+        card.get_by_label("Relevance rationale for",exact=False).fill("Synthetic exact passage is relevant")
+        card.get_by_role("button",name="Relevant",exact=True).click()
+        expect(card.get_by_text("Relevance recorded: Relevant (unverified evidence).")).to_be_visible(timeout=30000)
+        check("actual mobile lexical evidence locator and separate relevance control",card.get_by_text("paragraph:1",exact=False).is_visible() and a.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"))
+        check("mobile exact passage consent target at least 16px",card.get_by_label("I checked the exact passage",exact=False).evaluate("e=>e.getBoundingClientRect().width>=16"))
+        card.scroll_into_view_if_needed();a.screenshot(path=str(OUT/"novice-mobile-evidence.png"),full_page=False)
+        registry=evui.get_by_role("button",name="Check exact DOI registry");expect(registry).to_be_disabled()
+        evui.get_by_label("I authorize sending the exact public DOI",exact=False).check();registry.click()
+        expect(evui.get_by_text("Registry outcome: Match",exact=True)).to_be_visible(timeout=30000)
+        approve=evui.get_by_role("button",name="Approve verified source metadata");expect(approve).to_be_disabled()
+        evui.get_by_label("I reviewed the exact returned bibliographic identity",exact=False).check();evui.get_by_label("Source approval rationale").fill("Synthetic registry fixture exact identity reviewed");approve.click()
+        expect(evui.get_by_text("Source metadata approved; passage evidence still requires separate review.")).to_be_visible(timeout=30000)
+        expect(evui.get_by_text("Source metadata verified by exact registry",exact=False)).to_be_visible(timeout=30000)
+        check("actual mobile separate source approval and registry consent",True)
+        a.set_viewport_size({"width":1400,"height":1000})
         semantic_query={"proposalOperationId":op,"documentIds":[docid],"query":"water supply to plants","limit":5,"confirmedLocalProcessing":True}
         if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
             semantic_query["filters"]={"yearFrom":2024,"yearTo":2024,"sourceVerification":"Registry verified"}
@@ -206,8 +242,19 @@ with sync_playwright() as pw:
             missing=api(a,OWNER,base+"/evidence-semantic",semantic_query,403)
             check("local model unavailable fails closed without semantic or lexical results","Not Configured" in missing.get("error","") and not missing.get("results"))
         api(b,OWNER,base+"/evidence-semantic",semantic_query,403)
-        ev=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(a)})
-        eid=ev["evidence"]["evidenceId"]
+        if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
+            ev=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(a)})
+            eid=ev["evidence"]["evidenceId"]
+        else:
+            a.set_viewport_size({"width":390,"height":844})
+            accept=card.get_by_role("button",name="Approve exact passage evidence");expect(accept).to_be_disabled()
+            card.get_by_label("I checked the exact passage",exact=False).check();card.get_by_label("Passage approval rationale").fill("Synthetic exact passage and hash reviewed");accept.click()
+            expect(card.get_by_text("Researcher Verified:",exact=False)).to_be_visible(timeout=30000)
+            expect(evui.get_by_text("Researcher-verified evidence saved.",exact=False)).to_be_visible(timeout=30000)
+            checked=api(a,OWNER,base+"/evidence-query",{"proposalOperationId":op,"documentIds":[docid],"query":"irrigation crop yield","limit":5})["results"][0]
+            eid=checked["evidenceId"]
+            check("actual mobile explicit passage approval has exact saved evidence and no claim",checked["verification"]=="Researcher Verified" and checked["documentHash"]==hit["documentHash"] and checked["chunkHash"]==hit["chunkHash"] and eid)
+            a.set_viewport_size({"width":1400,"height":1000})
         if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
             approved_hit=api(a,OWNER,base+"/evidence-semantic",semantic_query)["results"][0]
             check("semantic current evidence ID requires exact separate human approval",approved_hit["evidenceId"]==eid and approved_hit["verification"]=="Researcher Verified" and approved_hit["evidenceStatus"]=="Current exact approval")
@@ -442,8 +489,11 @@ with sync_playwright() as pw:
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
+        b.set_viewport_size({"width":390,"height":844})
         qual=b.get_by_role("region",name="Governed qualitative coding")
         expect(qual).to_be_visible(timeout=20000)
+        expect(b.get_by_role("region",name="Current project").get_by_text("UAT Other Synthetic Research",exact=True)).to_be_visible()
+        check("actual mobile qualitative workspace width and current project",b.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"))
         expect(b.get_by_role("region",name="Governed statistics")).not_to_be_visible()
         qual.get_by_label("Approved research question").select_option("rq-uat")
         corpus="Synthetic supportive tool statement.\nSynthetic contradictory tool statement."
@@ -457,6 +507,9 @@ with sync_playwright() as pw:
         expect(qual.get_by_text("Immutable corpus / codebook receipt")).to_be_visible(timeout=30000)
         qid=qual.get_by_label("Saved qualitative receipt ID").input_value()
         check("actual qualitative owner UI created exact receipt, no numerical analysis",qid.startswith("qual-"))
+        qual.get_by_text("Immutable corpus / codebook receipt").scroll_into_view_if_needed();b.screenshot(path=str(OUT/"novice-mobile-qualitative.png"),full_page=False)
+        check("actual mobile qualitative receipt fits",b.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"))
+        b.set_viewport_size({"width":1400,"height":1000})
         qual.get_by_label("I reviewed the exact corpus",exact=False).check()
         qual.get_by_label("Qualitative approval rationale").fill("Reviewed exact fictional corpus, codebook and limits.")
         qual.get_by_role("button",name="Approve qualitative inputs").click()
@@ -701,8 +754,12 @@ with sync_playwright() as pw:
         retrieved=api(a,REVIEW,base,{"proposalOperationId":review_op})
         check("actual systematic two-provider synthetic retrieval",retrieved["status"]=="Completed" and len(retrieved["result"]["records"])==5)
         a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        a.set_viewport_size({"width":390,"height":844})
         sr=a.get_by_role("region",name="Governed systematic review");expect(sr).to_be_visible(timeout=30000)
+        expect(a.get_by_role("region",name="Current project").get_by_text("UAT Systematic Synthetic Review",exact=True)).to_be_visible()
         sr.get_by_text("Create or revise screening cohort").click()
+        check("actual mobile systematic cohort form width and project",a.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"))
+        sr.get_by_text("Create or revise screening cohort").scroll_into_view_if_needed();a.screenshot(path=str(OUT/"novice-mobile-systematic.png"),full_page=False)
         sr.get_by_label("Completed proposal operation IDs",exact=False).fill(review_op)
         sr.get_by_label("Independent existing Reviewer").select_option("uat-other-synthetic")
         sr.get_by_label("Title screening inclusion criterion").fill("Relevant synthetic review title")
@@ -713,6 +770,7 @@ with sync_playwright() as pw:
         review_id=sr.get_by_label("Review cohort ID").input_value()
         st=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
         ids=[c["id"] for c in st["receipt"]["candidates"]]
+        check("actual mobile systematic saved cohort fits",a.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"));a.set_viewport_size({"width":1400,"height":1000})
         check("actual systematic cohort five records deduplicate to four candidates",st["flow"]["duplicatesRemoved"]==1 and len(ids)==4 and st["flow"]["includedStudies"] is None)
         for n,i in enumerate(ids):
             sr.get_by_label("Decision "+i).select_option("Advance" if n<2 else "Exclude")
@@ -941,6 +999,45 @@ with sync_playwright() as pw:
         created=b.evaluate("""async()=>{const {getUserProjects}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');return (await getUserProjects(getFirebaseServices().auth.currentUser.uid)).filter(p=>p.title==='UAT browser-created synthetic project').map(p=>({id:p.id,owner:p.ownerUid}));}""")
         check("actual second-user UI creates and persists owned project",len(created)==1 and created[0]["owner"]=="uat-other-synthetic")
         api(a,created[0]["id"],"publication/sections",{},403)
+        newid=created[0]["id"]
+        b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        header=b.get_by_role("button",name="Choose target journal or conference")
+        header.focus();header.press("Enter")
+        picker=b.get_by_role("region",name="Choose an outlet")
+        query=picker.get_by_label("Search outlet catalogue");query.fill("Nature")
+        choice=picker.get_by_role("button",name=re.compile(r"^Nature\b")).first
+        expect(choice).to_be_visible();expect(choice.get_by_text("Margins Unverified",exact=False)).to_be_visible()
+        choice.focus();choice.press("Enter");expect(header).to_be_focused();expect(picker).not_to_be_visible()
+        saved_project=await_saved_project(b,newid,lambda p:(p.get("selectedTargetOutlet") or {}).get("title","").startswith("Nature"))
+        outlet=saved_project["selectedTargetOutlet"]
+        check("actual keyboard outlet selection saved identity; no invented format",outlet["title"].startswith("Nature") and outlet["citationStyle"]=="Unverified" and not outlet.get("pageMargins") and not outlet.get("columnLayout"))
+        b.goto(BASE+"/#step-5",wait_until="domcontentloaded");b.set_viewport_size({"width":390,"height":844})
+        methods=b.get_by_test_id("methodology-workspace");expect(methods).to_be_visible()
+        expect(b.get_by_role("main").get_by_text("Nature",exact=True).first).to_be_visible()
+        check("selected catalogue outlet title remains visible on mobile across workspaces",True)
+        expect(b.get_by_role("region",name="Current project").get_by_text("UAT browser-created synthetic project",exact=True)).to_be_visible()
+        methods.get_by_role("button",name="Enter existing methodology",exact=False).click()
+        methods.get_by_label("Design",exact=True).fill("Synthetic researcher-entered design")
+        await_saved_project(b,newid,lambda p:(p.get("methodologyWorkspace") or {}).get("fields",{}).get("design")=="Synthetic researcher-entered design")
+        check("actual mobile methodology manual draft saves exact researcher text",True)
+        methods.get_by_role("button",name="Upload existing protocol",exact=False).click()
+        methods.get_by_label("Upload methodology protocol").set_input_files({"name":"synthetic-protocol.txt","mimeType":"text/plain","buffer":b"Design: Synthetic uploaded study design\nData source: Synthetic fixture only\nUnlabelled invented 300 participants must not be extracted."})
+        expect(methods.get_by_text("Extracted 2 explicitly labelled field(s). Every field remains Needs Review.")).to_be_visible(timeout=30000)
+        saved=await_saved_project(b,newid,lambda p:(p.get("methodologyWorkspace") or {}).get("fields",{}).get("design")=="Synthetic uploaded study design")["methodologyWorkspace"]
+        check("actual protocol upload exact labelled fields, missing retained, needs review",saved["reviewState"]=="Needs Review" and not saved.get("researcherApproval") and saved["fields"]["sampling"]=="" and "300 participants" not in json.dumps(saved))
+        methods.get_by_role("button",name="Approve as researcher",exact=True).click()
+        await_saved_project(b,newid,lambda p:(p.get("methodologyWorkspace") or {}).get("reviewState")=="Researcher Approved")
+        check("actual distinct methodology human approval server readback",True)
+        methods.get_by_role("button",name="Request AI proposal",exact=False).first.click()
+        expect(methods.get_by_text("Proposal not received",exact=True)).to_be_visible()
+        expect(methods.get_by_role("button",name="Approve as researcher",exact=True)).to_be_disabled()
+        methods.get_by_role("button",name="Request AI proposal",exact=True).last.click()
+        expect(methods.get_by_text("Non-fixture API disabled in isolated UAT.",exact=True)).to_be_visible(timeout=30000)
+        expect(methods.get_by_role("button",name="Approve as researcher",exact=True)).to_be_disabled()
+        check("actual unconfigured methodology AI proposal reports blocked, no fabricated approval",b.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"))
+        methods.get_by_text("Proposal not received",exact=True).scroll_into_view_if_needed();b.screenshot(path=str(OUT/"novice-mobile-methodology.png"),full_page=False)
+        b.set_viewport_size({"width":1400,"height":1000})
+
         check("browser external network blocked by route guard",True)
         print("UAT_BROWSER_PASS",flush=True)
     except Exception:

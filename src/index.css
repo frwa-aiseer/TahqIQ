@@ -40,3 +40,6 @@
 @media (max-width: 639px) {
   #research-workspace :where(input:not([type=checkbox]):not([type=radio]), textarea, select) { max-width:100%; }
 }
+
+/* Protect native consent targets in narrow flex layouts. */
+#research-workspace input:is([type=checkbox], [type=radio]) { flex: 0 0 auto; width: 1rem; height: 1rem; min-width: 1rem; accent-color: #0b5d4b; }

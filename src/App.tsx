@@ -330,7 +330,7 @@ function MainAppContent() {
             </div>
             {project.selectedTargetOutlet && (
               <div className="self-start sm:self-center bg-stone-50 border border-stone-200 rounded-xl px-3 py-1.5 text-xs font-semibold text-stone-700">
-                Outlet: <strong className="text-[#053B2E]">{project.selectedTargetOutlet.journalName}</strong>
+                Outlet: <strong className="text-[#053B2E]">{project.selectedTargetOutlet.title || project.selectedTargetOutlet.journalName || "Unverified outlet title"}</strong>
               </div>
             )}
           </div>

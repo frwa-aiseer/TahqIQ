@@ -170,6 +170,10 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   };
 
   const approveWorkspace = () => {
+    if (workspace.sourceMode === "AI Proposal" && !workspace.aiProposal) {
+      setNotice({type:"error",message:"A methodology proposal must be received before review."});
+      return;
+    }
     if (!currentUserUid) {
       setNotice({ type: "error", message: "Researcher sign-in is required to approve methodology." });
       return;
@@ -201,10 +205,11 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
         </div>
         <div className="text-right">
           <div className="text-[10px] uppercase tracking-wider text-stone-500">Review state</div>
-          <div className="text-xs font-bold text-[#053B2E]">{workspace.reviewState}</div>
+          <div className="text-xs font-bold text-[#053B2E]">{workspace.sourceMode==="AI Proposal"&&!workspace.aiProposal?"Proposal not received":workspace.reviewState}</div>
         </div>
       </div>
 
+      <p className="text-sm text-stone-700">Choose one methodology source. Switching source starts a new draft and clears the previous fields and approval. Save a copy of any wording you need first.</p>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-label="Methodology source path">
         {SOURCE_PATHS.map(({ mode, title, description, icon: Icon }) => (
           <button
@@ -291,7 +296,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
           <button
             type="button"
             onClick={approveWorkspace}
-            disabled={workspace.reviewState === "Researcher Approved"}
+            disabled={workspace.reviewState === "Researcher Approved" || (workspace.sourceMode==="AI Proposal" && !workspace.aiProposal)}
             className="px-4 py-2 rounded-lg border border-[#053B2E] text-[#053B2E] disabled:opacity-50 text-xs font-semibold"
           >
             {workspace.reviewState === "Researcher Approved" ? "Researcher Approved" : "Approve as researcher"}
