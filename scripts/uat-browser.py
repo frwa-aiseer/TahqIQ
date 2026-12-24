@@ -934,12 +934,27 @@ with sync_playwright() as pw:
             dec.get_by_label(email,exact=False).first.check()
             dec.get_by_label("Publication name for "+email).fill(name)
             dec.get_by_label("Contribution for "+email).fill("Synthetic fixture research contribution, author reported only.")
+            dec.get_by_label("Affiliation for "+email).fill("Synthetic reported affiliation "+name)
+            if email=="uat-owner@example.invalid":
+                dec.get_by_label("Corresponding author designation for "+email,exact=False).check()
+                dec.get_by_label("Optional ORCID for "+email).fill("0000-0000-0000-0002")
+                expect(dec.get_by_text("ORCID checksum or format invalid",exact=False)).to_be_visible()
+                dec.get_by_label("Optional ORCID for "+email).fill("0000-0000-0000-0001")
+            cr=dec.get_by_text("CRediT roles for "+email+" (optional)",exact=True);cr.click();cr.locator("xpath=..").get_by_label("Validation",exact=True).check()
         for category in ["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"]:
             dec.get_by_label(category+" status").select_option("Unknown")
             dec.get_by_label(category+" rationale").fill("Synthetic fixture status unknown, no independent verification.")
         dec.get_by_label("I confirm this exact Public draft",exact=False).check()
         dec.get_by_role("button",name="Save reported declarations").click()
         expect(dec.get_by_text("Immutable declaration version saved",exact=False)).to_be_visible(timeout=30000)
+        expect(dec.get_by_text("Formal author metadata: Reported complete",exact=False)).to_be_visible()
+        roster=api(a,OWNER,"publication/declarations-inspect",{})
+        assert roster["declaration"]["authorSchemaVersion"]==2 and roster["authorMetadataComplete"] and not roster["attestations"]
+        assert roster["declaration"]["authors"][0]["correspondingAuthor"] and roster["declaration"]["authors"][0]["orcid"]=="0000-0000-0000-0001" and roster["declaration"]["authors"][1]["creditRoles"]==["Validation"]
+        forged_att={"declarationDigest":roster["declarationDigest"],"decision":"Reviewed","personalConflict":"Synthetic reported conflicts unknown.","rationale":"Synthetic personal exact manuscript review.","confirmedOwnIdentity":True,"confirmedReviewOnly":True}
+        api(a,OWNER,"publication/declarations-attest",{**forged_att,"actorUid":"uat-other-synthetic"},400)
+        api(b,OWNER,"publication/declarations-attest",{**forged_att,"declarationDigest":"f"*64},403)
+        check("formal author profile fields, corresponding designation independent of role, no auto-signature and forged actor denied",True)
         def attest_ui(view):
             view.get_by_label("My personal conflict disclosure").fill("Synthetic fixture only, no conflicts independently verified.")
             view.get_by_label("My decision").select_option("Reviewed")
@@ -948,6 +963,11 @@ with sync_playwright() as pw:
             view.get_by_role("button",name="Record my attestation").click()
             expect(view.get_by_text("Own personal attestation recorded.")).to_be_visible(timeout=30000)
         attest_ui(dec)
+        adigest=roster["declarationDigest"];projectDigest=hashlib.sha256(json.dumps(OWNER,separators=(",",":")).encode()).hexdigest()
+        otherDigest=hashlib.sha256(json.dumps("uat-other-synthetic",separators=(",",":")).encode()).hexdigest()
+        fpath="workflowOrchestrationProjects/"+projectDigest+"/declarationRegister/current/versions/"+adigest+"/attestations/"+otherDigest
+        forged_direct=a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{method:'PATCH',headers:{Authorization:'Bearer '+await u.getIdToken(),'Content-Type':'application/json'},body:JSON.stringify({fields:{immutable:{booleanValue:true}}})});return r.status;}""",fpath)
+        check("actual owner SDK/REST cannot forge another author's immutable attestation",forged_direct==403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Owner Synthetic Research");b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         co=b.get_by_role("region",name="Governed author declarations")
         expect(co).to_be_visible(timeout=30000);co.get_by_role("button",name="Inspect current declarations").click()
@@ -957,7 +977,7 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=30000) as item:co.get_by_role("button",name="Download declarations review-only JSON").click()
         item.value.save_as(str(OUT/"declarations-review-only.json"))
         declaration=json.loads((OUT/"declarations-review-only.json").read_text())
-        check("actual two personally authenticated authors attest exact reviewed package; still Hold",declaration["publicationReady"] is False and len(declaration["attestations"])==2 and declaration["declaration"]["officialEthicsVerified"] is False and declaration["allAuthorsAttested"] is True)
+        check("actual two personally authenticated authors attest exact reviewed package; still Hold",declaration["publicationReady"] is False and len(declaration["attestations"])==2 and declaration["declaration"]["officialEthicsVerified"] is False and declaration["allAuthorsAttested"] is True and declaration["authorMetadataComplete"] and all(x["attestation"]["identityBasis"]=="Verified Firebase account; personal reported review only" and x["attestation"]["manuscriptSha256"]==declaration["declaration"]["manuscriptSha256"] and x["attestation"]["reviewedAt"] for x in declaration["attestations"]))
         co.get_by_label("Withdrawal rationale").fill("Withdraw my synthetic attestation for regression.")
         co.get_by_role("button",name="Withdraw my attestation").click()
         expect(co.get_by_text("My attestation: Withdrawn")).to_be_visible(timeout=30000)
@@ -970,6 +990,7 @@ with sync_playwright() as pw:
         current_package=api(a,OWNER,"publication/inspect",{"packageId":package_id})
         assignment=api(a,OWNER,"publication/specialist-assign",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Synthetic exact Public quantitative package only."})
         revctx=browser.new_context(viewport={"width":1400,"height":1000});revctx.route("**/*",route_guard);revpage=revctx.new_page();signin(revpage,"uat-specialist@example.invalid","UAT Owner Synthetic Research");revpage.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        api(revpage,OWNER,"publication/declarations-attest",forged_att,403)
         revpanel=revpage.get_by_role("region",name="Independent manuscript reviewer");revpanel.get_by_role("button",name="Load assigned manuscript").click();expect(revpanel.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
         for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
             revpanel.get_by_label(category+" section reference").select_option(sid);revpanel.get_by_label(category+" disposition").select_option(decision);revpanel.get_by_label(category+" critique").fill("Synthetic bounded empirical reviewer assessment; no independent scientific certification.")
@@ -1993,7 +2014,7 @@ with sync_playwright() as pw:
         api(b,newid,"membership/role",{"email":"uat-specialist@example.invalid","role":"Reviewer","expectedVersion":version(b,newid)["expectedVersion"],"rationale":"Exact scoped synthetic review-only project reviewer."})
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         ndec=b.get_by_role("region",name="Governed author declarations");ndec.get_by_label("Exact reviewed package ID").fill(npkgid);ndec.get_by_role("button",name="Load exact package references").click();expect(ndec.get_by_label("Ethics reviewed section reference")).to_be_visible(timeout=30000);ndec.get_by_label("Ethics reviewed section reference").select_option(index=1)
-        ndec.get_by_label("uat-other@example.invalid",exact=False).first.check();ndec.get_by_label("Publication name for uat-other@example.invalid").fill("Synthetic independent author");ndec.get_by_label("Contribution for uat-other@example.invalid").fill("Synthetic fixture design and interpretation; author reported only.")
+        ndec.get_by_label("uat-other@example.invalid",exact=False).first.check();ndec.get_by_label("Publication name for uat-other@example.invalid").fill("Synthetic independent author");ndec.get_by_label("Contribution for uat-other@example.invalid").fill("Synthetic fixture design and interpretation; author reported only.");ndec.get_by_label("Affiliation for uat-other@example.invalid").fill("Synthetic reported institution");ndec.get_by_label("Corresponding author designation for uat-other@example.invalid",exact=False).check()
         for category in ["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"]:
             ndec.get_by_label(category+" status").select_option("Unknown");ndec.get_by_label(category+" rationale").fill("Synthetic fixture only; no official certification.")
         ndec.get_by_label("I confirm this exact Public draft",exact=False).check();ndec.get_by_role("button",name="Save reported declarations").click();expect(ndec.get_by_text("Immutable declaration version saved",exact=False)).to_be_visible(timeout=30000)
@@ -2016,7 +2037,7 @@ with sync_playwright() as pw:
             idx=json.loads(z.read("archive-manifest-REVIEW-ONLY.json"));mf=json.loads(z.read("manifest-REVIEW-ONLY.json"));go=json.loads(z.read("governance-REVIEW-ONLY.json"))
             assert idx["packageId"]==npkgid and idx["packageDigest"]==nb["packageDigest"] and mf["projectId"]==newid and len(mf["selectedSections"])==6 and not idx["publicationReady"] and not mf["publicationReady"]
             for f in idx["files"]:assert hashlib.sha256(z.read(f["filename"])).hexdigest()==f["sha256"] and len(z.read(f["filename"]))==f["size"]
-            assert go["declarations"]["allAuthorsAttested"] and go["specialist"]["reviews"][0]["overall"]=="Hold"
+            assert go["declarations"]["allAuthorsAttested"] and go["declarations"]["authorMetadataComplete"] and go["declarations"]["authors"][0]["identityVerified"] and go["specialist"]["reviews"][0]["overall"]=="Hold"
             with zipfile.ZipFile(io.BytesIO(z.read("manuscript-REVIEW-ONLY.docx"))) as dz:
                 assert dz.testzip() is None
                 dt=" ".join(n.text or "" for n in ET.fromstring(dz.read("word/document.xml")).iter() if n.tag.endswith("}t"))

@@ -25,7 +25,7 @@ class Store implements AtomicWorkflowStore {
 async function fixture(qualitative=false) {
   const store = new Store();
   const projectId = "p1";
-  const actor = { uid: "owner", email: "owner@example.org", role: "Owner" as const };
+  const actor = { uid: "owner", email: "owner@example.org", role: "Owner" as const, emailVerified:true };
   const ctx = { projectId, actor, store };
   const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:qualitative?"Original qualitative research":"Original quantitative research", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public",...(qualitative?{approvedByUid:actor.uid}:{})}] };
   store.docs.set("projects/p1", project);
@@ -848,14 +848,18 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  expect(await inspectSpecialistReviewer(reviewer,{assignmentId:null})).toMatchObject({assignment:{id:next.assignment.id},previous:{assignmentId:a.assignment.id,response:{issuesClosed:false}}});
  const reReview=await submitSpecialistReview(reviewer,{...body,assignmentId:next.assignment.id,packageDigest:newPkg.packageDigest});expect(reReview.review.overall).toBe("Hold");
  const liveAuthors=f.store.docs.get("projects/p1")!;(liveAuthors.members as Record<string,string>).coauthor="Co-author";(liveAuthors.memberList as any[]).push({uid:"coauthor",email:"coauthor@example.invalid",role:"Co-author"});
- const coauthor={...f.ctx,actor:{uid:"coauthor",email:"coauthor@example.invalid",role:"Co-author" as const}},authorInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest,priorDigest:null,authors:[{uid:"owner",publicationName:"Synthetic Owner",contribution:"Fixture study design"},{uid:"coauthor",publicationName:"Synthetic Coauthor",contribution:"Fixture data review"}],declarations:["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"].map(category=>({category,state:"Unknown",rationale:"Unknown for synthetic fixture; no independent verification.",sectionId:null,sectionSha256:null})),confirmedPublicScope:true,confirmedReportedOnly:true};
+ const coauthor={...f.ctx,actor:{uid:"coauthor",email:"coauthor@example.invalid",role:"Co-author" as const,emailVerified:true}},authorInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest,priorDigest:null,authors:[{uid:"owner",publicationName:"Synthetic Owner",contribution:"Fixture study design",affiliation:"Synthetic affiliation",orcid:null,correspondingAuthor:true,creditRoles:["Conceptualization"]},{uid:"coauthor",publicationName:"Synthetic Coauthor",contribution:"Fixture data review",affiliation:"Other synthetic affiliation",orcid:null,correspondingAuthor:false,creditRoles:["Validation"]}],declarations:["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"].map(category=>({category,state:"Unknown",rationale:"Unknown for synthetic fixture; no independent verification.",sectionId:null,sectionSha256:null})),confirmedPublicScope:true,confirmedReportedOnly:true};
  await expect(saveDeclarations(coauthor,authorInput)).rejects.toThrow(/Owner/);
- await expect(saveDeclarations(f.ctx,{...authorInput,authors:[...authorInput.authors,{uid:"reviewer",publicationName:"Synthetic Reviewer",contribution:"Not eligible author"}]})).rejects.toThrow(/eligible author/);
+ await expect(saveDeclarations(f.ctx,{...authorInput,authors:[...authorInput.authors,{uid:"reviewer",publicationName:"Synthetic Reviewer",contribution:"Not eligible author",affiliation:null,orcid:null,correspondingAuthor:false,creditRoles:[]}]})).rejects.toThrow(/eligible author/);
  await expect(saveDeclarations(f.ctx,{...authorInput,declarations:authorInput.declarations.map(x=>({...x,sectionId:"fake",sectionSha256:"f".repeat(64)}))})).rejects.toThrow(/accessible/);
+ await expect(saveDeclarations(f.ctx,{...authorInput,authors:[{...authorInput.authors[0],orcid:"0000-0000-0000-0002"},authorInput.authors[1]]})).rejects.toThrow(/formal author profile/);
+ await expect(saveDeclarations(f.ctx,{...authorInput,authors:[{...authorInput.authors[0],creditRoles:["Invented role"]},authorInput.authors[1]]})).rejects.toThrow(/formal author profile/);
+ await expect(saveDeclarations({...f.ctx,actor:{...f.ctx.actor,emailVerified:false}},authorInput)).rejects.toThrow(/Verified authenticated account/);
  const declaration=await saveDeclarations(f.ctx,authorInput),attest={declarationDigest:declaration.declarationDigest,decision:"Reviewed",personalConflict:"No conflicts reported in synthetic fixture.",rationale:"Personally reviewed exact synthetic declaration.",confirmedOwnIdentity:true,confirmedReviewOnly:true};
  await expect(attestDeclarations(f.ctx,{...attest,actorUid:"coauthor"})).rejects.toThrow(/proxy/);
  await expect(inspectDeclarations(reviewer,{})).rejects.toThrow(/author role/);
- await attestDeclarations(f.ctx,attest);expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
+ await expect(attestDeclarations({...coauthor,actor:{...coauthor.actor,emailVerified:false}},attest)).rejects.toThrow(/Verified authenticated account/);
+ const personal=await attestDeclarations(f.ctx,attest);expect(personal.attestation).toMatchObject({actorUid:"owner",manuscriptSha256:declaration.declaration.manuscriptSha256,authorProfileDigest:digest(declaration.declaration.authors[0]),identityBasis:"Verified Firebase account; personal reported review only"});expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
  await attestDeclarations(coauthor,attest);expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:true,publicationReady:false});
  const exportInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest};
  const pf=await inspectSubmissionPreflight(f.ctx,exportInput);expect(pf.packageCurrent).toBe(true);expect(pf.gates.find(g=>g.category==="citation-validity")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="author-reviewer-signoff")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="applicable-ethics")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(pf.publicationReady).toBe(false);
@@ -889,7 +893,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
 
  for(const info of index.files){const bytes=await zip.file(info.filename)!.async("nodebuffer");expect(bytes.length).toBe(info.size);expect(createHash("sha256").update(bytes).digest("hex")).toBe(info.sha256);}
  const gov=JSON.parse(await zip.file("governance-REVIEW-ONLY.json")!.async("string"));
- expect(gov.declarations.allAuthorsAttested).toBe(true);expect(gov.specialist.reviews[0].overall).toBe("Hold");expect(JSON.stringify(gov)).not.toContain("Specific synthetic section critique");
+ expect(gov.declarations.allAuthorsAttested).toBe(true);expect(gov.declarations.authorMetadataComplete).toBe(true);expect(gov.declarations.authors[0]).toMatchObject({affiliation:"Synthetic affiliation",orcid:null,correspondingAuthor:true,creditRoles:["Conceptualization"],identityVerified:true});expect(gov.specialist.reviews[0].overall).toBe("Hold");expect(JSON.stringify(gov)).not.toContain("Specific synthetic section critique");
  expect(JSON.stringify(gov)).not.toContain("coauthor@example.invalid");
  const doc=await JSZip.loadAsync(await zip.file("manuscript-REVIEW-ONLY.docx")!.async("nodebuffer"),{checkCRC32:true});
  const xml=await doc.file("word/document.xml")!.async("string");expect(xml).toContain("REVIEW ONLY");expect(xml).toContain("10.1234/example");expect(xml).not.toContain("score,group");

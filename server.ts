@@ -212,12 +212,12 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   const protectedProjectRoute = (
     allowedRoles: readonly ProjectRole[],
     maxBodyBytes: number,
-    requireEmail = false
+    requireEmail = false, requireVerifiedEmail = false
   ) => createAuthenticatedProjectMiddleware({
     getAdminServices: getTrustedFirebaseAdmin,
     allowedRoles,
     maxBodyBytes,
-    requireEmail,
+    requireEmail,requireVerifiedEmail,
     rateLimitHook: apiRateLimit,
     auditHook: (record) => console.info("[TehqIQ API Audit]", JSON.stringify(record)),
   });
@@ -462,7 +462,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     const auth = req.projectAuth!;
     try {
       const firestore = (auth.projectRef as any).firestore;
-      const result = await action({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: workflowStoreFor(firestore,auth,req) }, req.body);
+      const result = await action({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role, ...([saveDeclarations,attestDeclarations,withdrawDeclarations,inspectDeclarations].some(fn=>fn===action)?{emailVerified:auth.actor.emailVerified}:{}) }, store: workflowStoreFor(firestore,auth,req) }, req.body);
       res.status(result.status === "Failed" ? 502 : 200).json(result);
     } catch (error) {
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
@@ -573,9 +573,9 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   app.post("/api/projects/:projectId/publication/visual-review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewComparisonVisuals));
   app.post("/api/projects/:projectId/publication/format-options",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(listReviewExportOptions));
   app.post("/api/projects/:projectId/publication/export-job-inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectReviewExportJob));
-  app.post("/api/projects/:projectId/publication/declarations-save",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(saveDeclarations));
+  app.post("/api/projects/:projectId/publication/declarations-save",protectedProjectRoute(["Owner"],64*1024,true,true),literatureRoute(saveDeclarations));
   for(const [name,action] of Object.entries({"declarations-inspect":inspectDeclarations,"declarations-attest":attestDeclarations,"declarations-withdraw":withdrawDeclarations})){
-    app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner","Co-author","Corresponding Author"],64*1024,true),literatureRoute(action));
+    app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner","Co-author","Corresponding Author"],64*1024,true,true),literatureRoute(action));
   }
   for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,progress:inspectResearchProgress,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage,"submission-preflight":inspectSubmissionPreflight,"submission-export":denySubmissionExport})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{

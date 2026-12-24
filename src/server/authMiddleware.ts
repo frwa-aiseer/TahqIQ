@@ -11,6 +11,7 @@ export const PROJECT_WRITER_ROLES: ProjectRole[] = [
 interface DecodedFirebaseActor {
   uid: string;
   email?: string;
+  email_verified?: boolean;
 }
 
 interface ProjectSnapshotLike {
@@ -25,12 +26,12 @@ interface ProjectReferenceLike {
 }
 
 export interface AdminSecurityServices {
-  adminAuth: { verifyIdToken(token: string): Promise<DecodedFirebaseActor> };
+  adminAuth: { verifyIdToken(token: string, checkRevoked?:boolean): Promise<DecodedFirebaseActor> };
   adminDb: { collection(name: string): { doc(id: string): ProjectReferenceLike } };
 }
 
 export interface AuthenticatedProjectContext {
-  actor: { uid: string; email: string | null };
+  actor: { uid: string; email: string | null; emailVerified?: boolean };
   projectId: string;
   role: ProjectRole;
   project: Record<string, unknown>;
@@ -64,6 +65,7 @@ export interface ProjectMiddlewareOptions {
   allowedRoles?: readonly ProjectRole[];
   maxBodyBytes?: number;
   requireEmail?: boolean;
+  requireVerifiedEmail?: boolean;
   rateLimitHook?: RateLimitHook;
   auditHook?: SecurityAuditHook;
 }
@@ -103,7 +105,7 @@ export function createAuthenticatedProjectMiddleware(options: ProjectMiddlewareO
     let services: AdminSecurityServices;
     try {
       services = options.getAdminServices();
-      decoded = await services.adminAuth.verifyIdToken(match[1]);
+      decoded = await (options.requireVerifiedEmail?services.adminAuth.verifyIdToken(match[1],true):services.adminAuth.verifyIdToken(match[1]));
     } catch (error) {
       const unavailable = String((error as Error)?.message || "").includes("Not Configured");
       return fail(response, unavailable ? 503 : 401, unavailable ? "Authentication service is Not Configured." : "Invalid or expired Firebase ID token.");
@@ -111,6 +113,7 @@ export function createAuthenticatedProjectMiddleware(options: ProjectMiddlewareO
 
     if (!decoded.uid) return fail(response, 401, "Invalid or expired Firebase ID token.");
     const email = typeof decoded.email === "string" && decoded.email.trim() ? decoded.email.trim() : null;
+    if (options.requireVerifiedEmail && (!email || decoded.email_verified!==true)) return fail(response,403,"Verified authenticated email required for personal author review.");
     if (options.requireEmail && !email) return fail(response, 403, "Authenticated email claim required.");
 
     const projectId = requestProjectId(req);
@@ -133,7 +136,7 @@ export function createAuthenticatedProjectMiddleware(options: ProjectMiddlewareO
         if (!allowed) return fail(response, 429, "Request rate limit exceeded. Retry later.");
       }
 
-      req.projectAuth = { actor: { uid: decoded.uid, email }, projectId, role, project, projectRef };
+      req.projectAuth = { actor: { uid: decoded.uid, email, emailVerified:decoded.email_verified===true }, projectId, role, project, projectRef };
       if (options.auditHook) {
         response.once("finish", () => {
           void Promise.resolve(options.auditHook!({

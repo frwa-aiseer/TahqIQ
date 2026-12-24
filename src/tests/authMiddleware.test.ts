@@ -10,7 +10,8 @@ import {
 
 function harness(options: {
   authorization?: string;
-  decoded?: { uid: string; email?: string };
+  decoded?: { uid: string; email?: string; email_verified?:boolean };
+  requireVerifiedEmail?:boolean;
   tokenError?: Error;
   project?: Record<string, unknown> | null;
   allowedRoles?: typeof PROJECT_WRITER_ROLES;
@@ -52,7 +53,7 @@ function harness(options: {
       adminDb: { collection: () => ({ doc: () => projectRef }) },
     }),
     allowedRoles: options.allowedRoles || PROJECT_WRITER_ROLES,
-    rateLimitHook: options.rateLimitHook,
+    rateLimitHook: options.rateLimitHook,requireVerifiedEmail:options.requireVerifiedEmail,
   });
   return { middleware, req, res, next, verifyIdToken };
 }
@@ -101,6 +102,12 @@ describe("reusable authenticated project middleware", () => {
     expect(result.verifyIdToken).toHaveBeenCalledWith("valid-token");
   });
 
+  it("requires verified email and revocation check for personal author action only",async()=>{
+    const denied=await run(harness({authorization:"Bearer valid",requireVerifiedEmail:true,decoded:{uid:"member-1",email:"member@example.test",email_verified:false}}));
+    expect(denied.res.statusCode).toBe(403);expect(denied.next).not.toHaveBeenCalled();expect(denied.verifyIdToken).toHaveBeenCalledWith("valid",true);
+    const allowed=await run(harness({authorization:"Bearer valid",requireVerifiedEmail:true,decoded:{uid:"member-1",email:"member@example.test",email_verified:true}}));
+    expect(allowed.next).toHaveBeenCalledOnce();expect(allowed.req.projectAuth.actor.emailVerified).toBe(true);
+  });
   it("provides a reusable rate-limit hook", async () => {
     const limiter = createInMemoryRateLimitHook(1, 60_000);
     const first = await limiter({ actorUid: "u", projectId: "p", route: "/r", now: 100 });
