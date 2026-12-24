@@ -5,7 +5,7 @@ import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
 import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
 import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
-type Citation={label:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
+type Citation={label:string;sourceScope?:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
 type File={filename:string;mime:string;bytes:Buffer};
 type Snapshot={package:Awaited<ReturnType<typeof resolveCurrentSpecialistPackage>>;declarations:Awaited<ReturnType<typeof resolveDeclarationExportSummary>>;specialist:Awaited<ReturnType<typeof resolveSpecialistExportSummary>>};
 const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
@@ -20,13 +20,15 @@ const csvFree=(s:string)=>s.replace(/[\r\n\t]+/g," ");
 const file=(filename:string,mime:string,bytes:Buffer|string):File=>({filename,mime,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes,"utf8")});
 const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex"};
 function references(s:Snapshot){
- const unique=new Map<string,Citation>(),mapping:{sectionId:string;label:string;key:string;sourceId:string;sourceDigest:string}[]=[];
+ const unique=new Map<string,Citation>(),mapping:{sectionId:string;sourceScope?:string;label:string;key:string;sourceId:string;sourceDigest:string}[]=[];
  for(const section of s.package.manifest.selectedSections)for(const raw of section.citations){
   const c=raw as Citation;
   if(!c||typeof c.doi!=="string"||!/^10\.\d{4,9}\/[^\s]+$/i.test(c.doi)||typeof c.sourceId!=="string"||typeof c.title!=="string"||!Array.isArray(c.authors)||!c.authors.every(x=>typeof x==="string")||typeof c.venue!=="string"||!c.sourceCheckId||!c.sourceDigest||!c.label)return fail("Unsupported or malformed bound literature citation; cannot create bibliography.");
   const doi=c.doi.toLowerCase(),prior=unique.get(doi);
   if(prior&&digest({title:prior.title,authors:prior.authors,year:prior.year??null,venue:prior.venue,sourceId:prior.sourceId,sourceDigest:prior.sourceDigest})!==digest({title:c.title,authors:c.authors,year:c.year??null,venue:c.venue,sourceId:c.sourceId,sourceDigest:c.sourceDigest}))return fail("Conflicting current metadata for same DOI; reconcile source before bibliography.");
-  unique.set(doi,c);const key="ref"+sha(Buffer.from(doi)).slice(0,24);mapping.push({sectionId:section.sectionId,label:c.label,key,sourceId:c.sourceId,sourceDigest:c.sourceDigest});
+  unique.set(doi,c);const key="ref"+sha(Buffer.from(doi)).slice(0,24);
+  if(c.sourceScope){const prior=mapping.find(x=>x.sectionId===section.sectionId&&x.sourceScope===c.sourceScope&&x.label===c.label);if(prior){if(prior.key!==key||prior.sourceId!==c.sourceId||prior.sourceDigest!==c.sourceDigest)return fail("Conflicting source-scoped citation mapping.");continue;}}
+  mapping.push({sectionId:section.sectionId,...(c.sourceScope?{sourceScope:c.sourceScope}:{}),label:c.label,key,sourceId:c.sourceId,sourceDigest:c.sourceDigest});
  }
  return {entries:[...unique].sort(([a],[b])=>a.localeCompare(b)).map(([doi,c])=>({...c,key:"ref"+sha(Buffer.from(doi)).slice(0,24)})),mapping};
 }

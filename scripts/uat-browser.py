@@ -28,16 +28,29 @@ def verify_review_archive(path,mode):
         for f in index["files"]:
             b=archive.read(f["filename"]);assert len(b)==f["size"] and hashlib.sha256(b).hexdigest()==f["sha256"]
         gov=json.loads(archive.read("governance-REVIEW-ONLY.json"))
+        manifest=json.loads(archive.read("manifest-REVIEW-ONLY.json"))
+        expected_doi="10.1234/uat-fixture"
+        if mode=="systematic":
+            sr=manifest["systematicReview"]
+            assert sr["flow"]["includedReports"]==2 and sr["flow"]["includedStudies"] is None and sr["gap"]["decision"]=="Evidence-limited gap" and not sr["publicationReady"]
+            assert len(sr["sections"])==6 and all(x["status"]=="Current reviewed" for x in sr["sections"]) and all(x["sourceScope"] for x in gov["citationMapping"])
+            expected_dois=sorted(set(x["doi"] for s in manifest["selectedSections"] for x in s["citations"]));assert len(expected_dois)==2;expected_doi=expected_dois[0]
+            assert expected_doi.startswith("10.1234/review-") and "Synthetic systematic review report. This test document is not real scientific research." not in json.dumps(manifest)
+            assert "Synthetic section-specific systematic reviewer critique" not in json.dumps(gov)
+            for forbidden in ["Fixture B describes no increase","The synthetic fixtures agree on an increase."]:
+                assert forbidden not in json.dumps(manifest) and forbidden not in archive.read("manuscript-REVIEW-ONLY.md").decode()
+
         assert gov["publicationReady"] is False and "exactPassage" not in json.dumps(gov) and "uat-other@example.invalid" not in json.dumps(gov)
         if mode=="quantitative":assert gov["declarations"]["allAuthorsAttested"] is False and any(a["status"]=="Withdrawn" for a in gov["declarations"]["authors"])
         else:assert gov["specialist"]["reviews"][0]["overall"]=="Hold" and gov["specialist"]["reviews"][0]["unresolved"]
         with zipfile.ZipFile(io.BytesIO(archive.read("manuscript-REVIEW-ONLY.docx"))) as doc:
             assert doc.testzip() is None and "[Content_Types].xml" in doc.namelist()
             root=ET.fromstring(doc.read("word/document.xml"));text=" ".join(x.text or "" for x in root.iter() if x.tag.endswith("}t"))
-            assert "REVIEW ONLY" in text and "10.1234/uat-fixture" in text and "score,group" not in text and "Synthetic supportive tool statement." not in text
+            assert "REVIEW ONLY" in text and expected_doi in text and "score,group" not in text and "Synthetic supportive tool statement." not in text
         tex=archive.read("manuscript-REVIEW-ONLY.tex").decode();bib=archive.read("references-REVIEW-ONLY.bib").decode()
         assert tex.startswith("\\documentclass") and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
-        assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==1 and "10.1234/uat-fixture" in bib
+        assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==(2 if mode=="systematic" else 1) and expected_doi in bib
+        if mode=="systematic":assert all(x in bib and x in text for x in expected_dois)
         # Actual local BibTeX parser with a minimal test-only style, no external files.
         # Full XeLaTeX distribution is optional; cannot claim render when article/fontspec absent.
         with tempfile.TemporaryDirectory(prefix="ilmora-review-format-") as d:
@@ -47,7 +60,8 @@ def verify_review_archive(path,mode):
             (d/"fixture-check.bst").write_text("ENTRY { title doi author year howpublished } {} {}\nFUNCTION {misc} { cite$ write$ newline$ title write$ newline$ doi write$ newline$ }\nREAD\nITERATE {call.type$}\n")
             p=subprocess.run(["bibtex","fixture-check"],cwd=d,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=15)
             assert p.returncode==0,p.stdout
-            assert "10.1234/uat-fixture" in (d/"fixture-check.bbl").read_text()
+            assert expected_doi in (d/"fixture-check.bbl").read_text()
+            if mode=="systematic":assert all(x in (d/"fixture-check.bbl").read_text() for x in expected_dois)
             if shutil.which("xelatex") and shutil.which("kpsewhich") and all(subprocess.run(["kpsewhich",x],capture_output=True).returncode==0 for x in ["article.cls","fontspec.sty","plain.bst"]):
                 for cmd in [["xelatex","-no-shell-escape","-interaction=nonstopmode","-halt-on-error","manuscript-REVIEW-ONLY.tex"],["bibtex","manuscript-REVIEW-ONLY"],["xelatex","-no-shell-escape","-interaction=nonstopmode","-halt-on-error","manuscript-REVIEW-ONLY.tex"]]:
                     p=subprocess.run(cmd,cwd=d,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30);assert p.returncode==0,p.stdout
@@ -605,7 +619,7 @@ with sync_playwright() as pw:
         review_op=proposal["orchestration"]["operationId"]
         api(a,REVIEW,base+"/approve",{"proposalOperationId":review_op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic exact review search approved"})
         retrieved=api(a,REVIEW,base,{"proposalOperationId":review_op})
-        check("actual systematic two-provider synthetic retrieval",retrieved["status"]=="Completed" and len(retrieved["result"]["records"])==4)
+        check("actual systematic two-provider synthetic retrieval",retrieved["status"]=="Completed" and len(retrieved["result"]["records"])==5)
         a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         sr=a.get_by_role("region",name="Governed systematic review");expect(sr).to_be_visible(timeout=30000)
         sr.get_by_text("Create or revise screening cohort").click()
@@ -619,10 +633,10 @@ with sync_playwright() as pw:
         review_id=sr.get_by_label("Review cohort ID").input_value()
         st=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
         ids=[c["id"] for c in st["receipt"]["candidates"]]
-        check("actual systematic cohort four records deduplicate to three candidates",st["flow"]["duplicatesRemoved"]==1 and len(ids)==3 and st["flow"]["includedStudies"] is None)
+        check("actual systematic cohort five records deduplicate to four candidates",st["flow"]["duplicatesRemoved"]==1 and len(ids)==4 and st["flow"]["includedStudies"] is None)
         for n,i in enumerate(ids):
-            sr.get_by_label("Decision "+i).select_option("Advance" if n==0 else "Exclude")
-            sr.get_by_label("Criterion "+i).select_option("criterion-1" if n==0 else "criterion-2")
+            sr.get_by_label("Decision "+i).select_option("Advance" if n<2 else "Exclude")
+            sr.get_by_label("Criterion "+i).select_option("criterion-1" if n<2 else "criterion-2")
             sr.get_by_label("Reason "+i).fill("Owner independently reviewed synthetic metadata")
         sr.get_by_label("I independently reviewed exact returned",exact=False).check()
         sr.get_by_role("button",name="Submit independent screening").click()
@@ -634,43 +648,49 @@ with sync_playwright() as pw:
         blinded=api(b,REVIEW,"systematic-review/inspect",{"id":review_id})
         check("actual independent reviewer blind to first decision",blinded["ownDecision"] is None and blinded["comparison"] is None)
         for n,i in enumerate(ids):
-            br.get_by_label("Decision "+i).select_option("Advance" if n<2 else "Exclude")
-            br.get_by_label("Criterion "+i).select_option("criterion-1" if n<2 else "criterion-2")
+            br.get_by_label("Decision "+i).select_option("Advance" if n<3 else "Exclude")
+            br.get_by_label("Criterion "+i).select_option("criterion-1" if n<3 else "criterion-2")
             br.get_by_label("Reason "+i).fill("Reviewer independently reviewed synthetic metadata")
         br.get_by_label("I independently reviewed exact returned",exact=False).check()
         br.get_by_role("button",name="Submit independent screening").click()
         expect(br.get_by_text("Your immutable screening is recorded.",exact=False)).to_be_visible(timeout=30000)
         api(b,REVIEW,"systematic-review/resolve",{"id":review_id},403)
         sr.get_by_role("button",name="Inspect current or exact cohort").click()
-        expect(sr.get_by_text("Independent comparison: 2 agreements, 1 requiring resolution")).to_be_visible(timeout=30000)
-        sr.get_by_label("Decision "+ids[1]).select_option("Advance");sr.get_by_label("Criterion "+ids[1]).select_option("criterion-1");sr.get_by_label("Reason "+ids[1]).fill("Owner resolved reviewed discrepancy")
+        expect(sr.get_by_text("Independent comparison: 3 agreements, 1 requiring resolution")).to_be_visible(timeout=30000)
+        sr.get_by_label("Decision "+ids[2]).select_option("Advance");sr.get_by_label("Criterion "+ids[2]).select_option("criterion-1");sr.get_by_label("Reason "+ids[2]).fill("Owner resolved reviewed discrepancy")
         sr.get_by_label("I reviewed both independent decisions",exact=False).check();sr.get_by_role("button",name="Finalize title screening").click()
         expect(sr.get_by_text("Title screening finalized.",exact=False)).to_be_visible(timeout=30000)
         final=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
-        check("actual systematic final metadata flow, no invented fulltext inclusion",final["flow"]["independentlyScreened"]==3 and final["flow"]["finalTitleExcluded"]==1 and final["flow"]["eligibleForFullTextAssessment"]==2 and final["flow"]["fullTextAssessed"] is None and final["publicationReady"] is False)
+        check("actual systematic final metadata flow, no invented fulltext inclusion",final["flow"]["independentlyScreened"]==4 and final["flow"]["finalTitleExcluded"]==1 and final["flow"]["eligibleForFullTextAssessment"]==3 and final["flow"]["fullTextAssessed"] is None and final["publicationReady"] is False)
         # Exact imported lawful synthetic document, separate unavailable report and blinded full-text UI.
         record=next(c for c in final["receipt"]["candidates"] if c["id"]==ids[0])["records"][0]
         source=record["sourceId"]
-        api(a,REVIEW,base+"/review",{"proposalOperationId":review_op,"selectedSourceIds":[source],"rationale":"Exact synthetic report selected"})
+        record2=next(c for c in final["receipt"]["candidates"] if c["id"]==ids[1])["records"][0];source2=record2["sourceId"]
+        api(a,REVIEW,base+"/review",{"proposalOperationId":review_op,"selectedSourceIds":[source,source2],"rationale":"Exact synthetic report selected"})
         api(a,REVIEW,base+"/import",{"proposalOperationId":review_op,"confirmedImport":True,**version(a,REVIEW)})
-        doc=b"Synthetic systematic review report. This test document is not real scientific research."
+        doc=b"Synthetic systematic review report. This test document is not real scientific research. Fixture A describes an increase."
         d=api(a,REVIEW,base+"/documents",{"proposalOperationId":review_op,"sourceId":source,"documentVersion":"v1","filename":"review-fixture.txt","fileBase64":base64.b64encode(doc).decode(),"expectedHash":hashlib.sha256(doc).hexdigest(),"rightsBasis":"Synthetic fixture created for testing","confirmedRights":True,"confirmedSourceMatch":True})
+        doc2=b"Second synthetic systematic review report. Fixture B describes no increase. This test document is not real scientific research."
+        d2=api(a,REVIEW,base+"/documents",{"proposalOperationId":review_op,"sourceId":source2,"documentVersion":"v1","filename":"review-fixture-second.txt","fileBase64":base64.b64encode(doc2).decode(),"expectedHash":hashlib.sha256(doc2).hexdigest(),"rightsBasis":"Second synthetic fixture created for testing","confirmedRights":True,"confirmedSourceMatch":True})
         query={"proposalOperationId":review_op,"documentIds":[d["document"]["documentId"]],"query":"synthetic systematic review report","limit":5}
         api(a,REVIEW,base+"/evidence-query",query,403)
         a.goto(BASE+"/#step-2",wait_until="domcontentloaded");sr=a.get_by_role("region",name="Governed systematic review");expect(sr).to_be_visible(timeout=30000)
         sr.get_by_label("Review cohort ID").fill(review_id);sr.get_by_role("button",name="Inspect current or exact cohort").click()
         ft=sr.get_by_role("region",name="Full-text report assessment");expect(ft).to_be_visible(timeout=30000)
         ft.get_by_label("Proposal operation ID "+ids[0]).fill(review_op);ft.get_by_label("Imported source ID "+ids[0]).fill(source);ft.get_by_label("Indexed document ID "+ids[0]).fill(d["document"]["documentId"])
-        ft.get_by_label("Report not retrieved "+ids[1]).check();ft.get_by_label("Not retrieved reason "+ids[1]).fill("No lawful copy available")
+        ft.get_by_label("Proposal operation ID "+ids[1]).fill(review_op);ft.get_by_label("Imported source ID "+ids[1]).fill(source2);ft.get_by_label("Indexed document ID "+ids[1]).fill(d2["document"]["documentId"])
+        ft.get_by_label("Report not retrieved "+ids[2]).check();ft.get_by_label("Not retrieved reason "+ids[2]).fill("No lawful copy available")
         ft.get_by_label("I confirm exact lawfully held copies",exact=False).check();ft.get_by_role("button",name="Prepare full-text stage").click()
-        expect(ft.get_by_text("Exact version v1",exact=False)).to_be_visible(timeout=30000)
+        expect(ft.get_by_text("Exact version v1",exact=False).first).to_be_visible(timeout=30000)
         ft.get_by_label("Full-text decision "+ids[0]).select_option("Advance");ft.get_by_label("Full-text criterion "+ids[0]).select_option("criterion-1");ft.get_by_label("Full-text reason "+ids[0]).fill("Owner exact synthetic document review")
+        ft.get_by_label("Full-text decision "+ids[1]).select_option("Advance");ft.get_by_label("Full-text criterion "+ids[1]).select_option("criterion-1");ft.get_by_label("Full-text reason "+ids[1]).fill("Owner reviewed second exact synthetic document")
         ft.get_by_label("I independently assessed",exact=False).check();ft.get_by_role("button",name="Submit independent full-text screening").click()
         expect(ft.get_by_text("Owner full-text: Recorded",exact=False)).to_be_visible(timeout=30000)
-        br.get_by_role("button",name="Inspect current or exact cohort").click();bt=br.get_by_role("region",name="Full-text report assessment");expect(bt.get_by_text("Exact version v1",exact=False)).to_be_visible(timeout=30000)
+        br.get_by_role("button",name="Inspect current or exact cohort").click();bt=br.get_by_role("region",name="Full-text report assessment");expect(bt.get_by_text("Exact version v1",exact=False).first).to_be_visible(timeout=30000)
         blinded=api(b,REVIEW,"systematic-review/inspect",{"id":review_id})
         check("full-text reviewer blind and raw fixture not exposed",blinded["fullText"]["ownDecision"] is None and blinded["fullText"]["comparison"] is None and doc.decode() not in json.dumps(blinded))
         bt.get_by_label("Full-text decision "+ids[0]).select_option("Exclude");bt.get_by_label("Full-text criterion "+ids[0]).select_option("criterion-2");bt.get_by_label("Full-text reason "+ids[0]).fill("Reviewer exact synthetic document exclusion")
+        bt.get_by_label("Full-text decision "+ids[1]).select_option("Advance");bt.get_by_label("Full-text criterion "+ids[1]).select_option("criterion-1");bt.get_by_label("Full-text reason "+ids[1]).fill("Reviewer independently reviewed second exact document")
         bt.get_by_label("I independently assessed",exact=False).check();bt.get_by_role("button",name="Submit independent full-text screening").click()
         expect(bt.get_by_text("Reviewer full-text: Recorded",exact=False)).to_be_visible(timeout=30000)
         sr.get_by_role("button",name="Inspect current or exact cohort").click();expect(ft.get_by_text("Full-text discrepancies: 1")).to_be_visible(timeout=30000)
@@ -678,10 +698,10 @@ with sync_playwright() as pw:
         ft.get_by_label("I explicitly resolve",exact=False).check();ft.get_by_role("button",name="Finalize full-text screening").click()
         expect(ft.get_by_text("Full-text report screening finalized",exact=False)).to_be_visible(timeout=30000)
         assessed=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
-        check("actual full-text flow includes one report, one unavailable, no fabricated study grouping",assessed["flow"]["reportsSought"]==2 and assessed["flow"]["reportsNotRetrieved"]==1 and assessed["flow"]["fullTextAssessed"]==1 and assessed["flow"]["includedReports"]==1 and assessed["flow"]["includedStudies"] is None)
+        check("actual full-text flow includes two reports, one unavailable, no fabricated study grouping",assessed["flow"]["reportsSought"]==3 and assessed["flow"]["reportsNotRetrieved"]==1 and assessed["flow"]["fullTextAssessed"]==2 and assessed["flow"]["includedReports"]==2 and assessed["flow"]["includedStudies"] is None)
         api(a,REVIEW,base+"/evidence-query",query,403)
         cov=api(a,REVIEW,"systematic-review/evidence-coverage",{})
-        check("systematic included-report workflow gap before registry/evidence",cov["uncoveredReportCount"]==1 and cov["unlinkedReportCount"]==1)
+        check("systematic included-report workflow gap before registry/evidence",cov["uncoveredReportCount"]==2 and cov["unlinkedReportCount"]==2)
         reg=api(a,REVIEW,base+"/source-check",{"proposalOperationId":review_op,"sourceId":source,"checkKey":"uat-systematic-registry","confirmedPublicRegistryLookup":True})
         check("systematic exact synthetic registry matched",reg["result"]["status"]=="Match")
         api(a,REVIEW,base+"/source-approve",{"proposalOperationId":review_op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Exact synthetic report identity reviewed",**version(a,REVIEW)})
@@ -689,8 +709,17 @@ with sync_playwright() as pw:
         api(b,REVIEW,base+"/evidence-query",query,403)
         api(a,REVIEW,base+"/passage-review",{"proposalOperationId":review_op,"documentId":d["document"]["documentId"],"chunkId":hit["chunkId"],"decision":"Relevant","rationale":"Included report exact synthetic passage"})
         ev=api(a,REVIEW,base+"/evidence-approve",{"proposalOperationId":review_op,"documentId":d["document"]["documentId"],"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Exact passage and inclusion reviewed",**version(a,REVIEW)})
-        cp=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-claim","claimText":"The synthetic review fixture describes a test report.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Exact test wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"}],**version(a,REVIEW)})
-        check("claim binds exact included report and document hash",cp["proposal"]["links"][0]["binding"]["systematicProof"]["reviewId"]==review_id and cp["proposal"]["links"][0]["binding"]["systematicProof"]["documentHash"]==hit["documentHash"])
+        reg2=api(a,REVIEW,base+"/source-check",{"proposalOperationId":review_op,"sourceId":source2,"checkKey":"uat-systematic-registry-second","confirmedPublicRegistryLookup":True})
+        check("second distinct synthetic registry exact match",reg2["result"]["status"]=="Match")
+        api(a,REVIEW,base+"/source-approve",{"proposalOperationId":review_op,"sourceId":source2,"checkId":reg2["checkId"],"confirmedIdentity":True,"rationale":"Exact second synthetic source identity",**version(a,REVIEW)})
+        found2=api(a,REVIEW,base+"/evidence-query",{"proposalOperationId":review_op,"documentIds":[d2["document"]["documentId"]],"query":"synthetic report no increase","limit":5});hit2=found2["results"][0]
+        api(a,REVIEW,base+"/passage-review",{"proposalOperationId":review_op,"documentId":d2["document"]["documentId"],"chunkId":hit2["chunkId"],"decision":"Relevant","rationale":"Exact second included report passage"})
+        ev2=api(a,REVIEW,base+"/evidence-approve",{"proposalOperationId":review_op,"documentId":d2["document"]["documentId"],"chunkId":hit2["chunkId"],"expectedDocumentHash":hit2["documentHash"],"expectedChunkHash":hit2["chunkHash"],"confirmedExactPassage":True,"rationale":"Exact second passage and inclusion reviewed",**version(a,REVIEW)})
+        contradiction=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-cross-source-conflict","claimText":"The synthetic fixtures agree on an increase.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Explicit comparison of differently stated synthetic effects only","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Fixture A explicitly describes an increase"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Contradicts","rationale":"Fixture B explicitly describes no increase"}],**version(a,REVIEW)})
+        check("actual distinct included report evidence comparison flags contradiction",contradiction["proposal"]["assessment"]["status"]=="Contradiction reported" and len(set(x["binding"]["sourceId"] for x in contradiction["proposal"]["links"]))==2)
+        api(a,REVIEW,base+"/claim-decide",{"proposalId":contradiction["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Must block contradicted claim",**version(a,REVIEW)},403)
+        cp=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-claim","claimText":"The two synthetic review fixtures describe test reports.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Exact test wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
+        check("claim binds exact included report and document hash",all(x["binding"]["systematicProof"]["reviewId"]==review_id for x in cp["proposal"]["links"]) and {x["binding"]["systematicProof"]["documentHash"] for x in cp["proposal"]["links"]}=={hit["documentHash"],hit2["documentHash"]})
         introclaim=api(a,REVIEW,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separate exact human claim review",**version(a,REVIEW)})
         cov=api(a,REVIEW,"systematic-review/evidence-coverage",{})
         check("systematic current coverage includes verified evidence and approved claim",cov["uncoveredReportCount"]==0 and cov["unlinkedReportCount"]==0)
@@ -701,7 +730,7 @@ with sync_playwright() as pw:
         a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         expect(a.get_by_text("Systematic review evidence pathway",exact=True)).to_be_visible(timeout=30000)
         check("systematic no empirical dataset UI forced",not a.get_by_text("Governed local statistical analysis",exact=True).count())
-        cp2=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-findings","claimText":"The synthetic report is a test fixture.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Exact test finding wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"}],**version(a,REVIEW)})
+        cp2=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-findings","claimText":"Both included synthetic reports are test fixtures.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Exact test finding wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
         rc=api(a,REVIEW,base+"/claim-decide",{"proposalId":cp2["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separate exact human finding review",**version(a,REVIEW)})
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Systematic Synthetic Review")
         a.goto(BASE+"/#step-4",wait_until="domcontentloaded")
@@ -711,7 +740,7 @@ with sync_playwright() as pw:
             sys.get_by_label("Systematic draft kind").select_option(kind)
             sys.get_by_label("Systematic manuscript section").select_option(section)
             sys.get_by_label("Finalized systematic review cohort ID").fill(review_id)
-            if kind=="Results":sys.get_by_label("The synthetic report is a test fixture.",exact=True).check()
+            if kind=="Results":sys.get_by_label("Both included synthetic reports are test fixtures.",exact=True).check()
             sys.get_by_role("button",name="Preview systematic manuscript inputs").click()
             expect(sys.get_by_text("Input SHA-256",exact=False)).to_be_visible(timeout=30000)
             if kind=="Results":
@@ -768,11 +797,45 @@ with sync_playwright() as pw:
         reporting=api(a,REVIEW,"systematic-review/reporting",{})
         check("actual six systematic reviewed sections and reporting checklist, no publication readiness",len(reporting["sections"])==6 and all(x["status"]=="Current reviewed" for x in reporting["sections"]) and not reporting["publicationReady"] and reporting["flow"]["includedStudies"] is None)
         api(b,REVIEW,"systematic-review/reporting",{},403)
+        a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        spub=a.get_by_role("region",name="Governed publication package");expect(spub).to_be_visible(timeout=30000)
+        spub.get_by_role("button",name="Load latest section drafts").click();expect(spub.get_by_label("Methods",exact=True)).to_be_enabled(timeout=20000)
+        for title in ["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]:spub.get_by_label(title,exact=True).check()
+        spub.get_by_label("I selected the exact latest reviewed drafts",exact=False).check();spub.get_by_role("button",name="Assemble review package").click()
+        expect(spub.get_by_text("Incomplete review package — not for submission",exact=True)).to_be_visible(timeout=60000)
+        spkgid=spub.get_by_label("Recover review package ID").input_value()
+        spub.get_by_label("I reviewed the exact package",exact=False).check();spub.get_by_label("I acknowledge this package is NOT",exact=False).check();spub.get_by_label("Full package review rationale").fill("Exact systematic review-only synthetic package, no publication readiness.")
+        spub.get_by_role("button",name="Record package review").click();expect(spub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=60000)
+        sp=api(a,REVIEW,"publication/inspect",{"packageId":spkgid});spkgdigest=sp["packageDigest"]
+        check("actual systematic full package includes exact reporting and gap audit",sp["current"] and sp["package"]["manifest"]["systematicReview"]["gap"]["decision"]=="Evidence-limited gap" and sp["package"]["manifest"]["publicationReady"] is False)
+        own=a.get_by_role("region",name="Specialist review and owner response");expect(own).to_be_visible(timeout=30000)
+        own.get_by_label("Exact reviewed package ID").fill(spkgid);own.get_by_label("Existing Reviewer",exact=True).select_option("uat-other-synthetic")
+        own.get_by_label("I authorize this existing Reviewer",exact=False).check();own.get_by_label("Scoped assignment rationale").fill("Exact Public synthetic review-only systematic manuscript scoped to existing reviewer.")
+        own.get_by_role("button",name="Assign current reviewed package").click();expect(own.get_by_text("Existing reviewer assigned exact Public review package",exact=False)).to_be_visible(timeout=60000)
+        said=own.get_by_label("Specialist assignment ID").input_value()
+        b.goto(BASE+"/#step-10",wait_until="domcontentloaded");ind=b.get_by_role("region",name="Independent manuscript reviewer");expect(ind).to_be_visible(timeout=30000)
+        ind.get_by_role("button",name="Load assigned manuscript").click();expect(ind.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=60000)
+        for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Revise"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Revise"),("Compliance","sec-6","Hold")]:
+            ind.get_by_label(category+" section reference").select_option(sid);ind.get_by_label(category+" disposition").select_option(decision);ind.get_by_label(category+" critique").fill("Synthetic section-specific systematic reviewer critique; no scientific certification.")
+        ind.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();ind.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check()
+        ind.get_by_role("button",name="Record specialist critique").click();expect(ind.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=60000)
+        check("actual separate systematic reviewer critique on exact package",True)
+        api(b,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
+        with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"systematic-review-package.zip"));verify_review_archive(OUT/"systematic-review-package.zip","systematic")
+        for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)"),("docx","Download review DOCX"),("bib","Download review BibTeX"),("tex","Download review LaTeX")]:
+            with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button).click()
+            item.value.save_as(str(OUT/("systematic-review."+ext)))
+        sm=json.loads((OUT/"systematic-review.json").read_text())
+        check("actual systematic separate Markdown/JSON/DOCX/BibTeX/LaTeX downloads",hashlib.sha256((OUT/"systematic-review.md").read_bytes()).hexdigest()==sm["manuscriptSha256"] and (OUT/"systematic-review.docx").read_bytes()[:2]==b"PK" and "@misc" in (OUT/"systematic-review.bib").read_text() and r"\end{document}" in (OUT/"systematic-review.tex").read_text())
+
 
         api(a,REVIEW,base+"/revoke",{"proposalOperationId":review_op,"reason":"Synthetic review scope withdrawn"})
         api(b,REVIEW,"systematic-review/inspect",{"id":review_id},403)
         stale=api(a,REVIEW,"manuscript/systematic-inspect",{"draftId":draftids[1]});check("systematic draft held after search revocation",stale["current"] is False and "assembly" not in stale["draft"])
         stale_syn=api(a,REVIEW,"manuscript/synthesis-inspect",{"draftId":synthids[2]});check("systematic Abstract held after search revocation",stale_syn["current"] is False and "assembly" not in stale_syn["draft"])
+        api(a,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
+        api(b,REVIEW,"publication/specialist-reviewer-inspect",{"assignmentId":said},403)
         # Real project creation through the second authenticated browser's UI.
         b.get_by_role("button",name="My Projects",exact=True).click()
         b.get_by_role("button",name="Create New Project",exact=True).click()

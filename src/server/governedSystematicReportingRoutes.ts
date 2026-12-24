@@ -1,4 +1,4 @@
-import {WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
+import {WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {readPublicationDraftHead} from "./publicationDraftHeads";
 import {resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {resolvePublicationLiteratureDraft} from "./literatureRetrievalRoutes";
@@ -20,17 +20,22 @@ export async function inspectSystematicReporting(c:Context,b:unknown){
  const p=raw as unknown as ProjectState;
  if(p.projectType!=="Systematic review"||p.dataSensitivity!=="Public"||p.isDemoProject||!validateTrustedTransitionIntegrity(p).valid)return fail("Current Public systematic draft project required.");
  try{assertTrustedBootstrap(p);}catch{return fail("Legacy privileged state without trusted authority.");}
- const r=await resolveCurrentIncludedSystematicReports(c,t),timestamp=new Date().toISOString(),sections:Array<{kind:string;sectionId:string|null;draftId:string|null;status:"Current reviewed"|"Missing or held";citations:Array<{scope:string;label:string;doi:string;sourceId:string;sourceCheckId:string}>}>=[];let gapCurrent=false;
- try{await resolveCurrentSystematicGap(c,t,p,timestamp);gapCurrent=true;}catch{/* not established until owner records */}
- for(const kind of names){const ss=p.sections.filter(s=>kindFor(s.title)===kind),s=ss[0],section={kind,sectionId:ss.length===1?s.id:null,draftId:null as string|null,status:"Missing or held" as "Current reviewed"|"Missing or held",citations:[] as Array<{scope:string;label:string;doi:string;sourceId:string;sourceCheckId:string}>};
+ return resolveSystematicReporting(c,t,p,new Date().toISOString());
+ });
+}
+// Internal same-transaction reporting snapshot for package assembly/export.
+export async function resolveSystematicReporting(c:Context,t:WorkflowTransaction,p:ProjectState,timestamp:string){
+ const r=await resolveCurrentIncludedSystematicReports(c,t),sections:Array<{kind:string;sectionId:string|null;draftId:string|null;draftDigest:string|null;reviewDigest:string|null;status:"Current reviewed"|"Missing or held";citations:Array<{scope:string;label:string;doi:string;sourceId:string;sourceCheckId:string}>}>=[];let gap:null|{id:string;receiptDigest:string;decision:string;systematicBinding:string}=null;
+ try{const g=await resolveCurrentSystematicGap(c,t,p,timestamp);gap={id:g.receipt.id,receiptDigest:g.receiptDigest,decision:g.receipt.assembly.decision,systematicBinding:g.receipt.assembly.systematicBinding};}catch{/* not established until owner records */}
+ for(const kind of names){const ss=p.sections.filter(s=>kindFor(s.title)===kind),s=ss[0],section={kind,sectionId:ss.length===1?s.id:null,draftId:null as string|null,draftDigest:null as string|null,reviewDigest:null as string|null,status:"Missing or held" as "Current reviewed"|"Missing or held",citations:[] as Array<{scope:string;label:string;doi:string;sourceId:string;sourceCheckId:string}>};
  if(ss.length===1){try{
-  const h=await readPublicationDraftHead(c,t,s.id);if(!h)throw Error("missing");section.draftId=h.draftId;
+  const h=await readPublicationDraftHead(c,t,s.id);if(!h)throw Error("missing");section.draftId=h.draftId;section.draftDigest=h.draftDigest;
   const add=(scope:string,refs:any[])=>{for(const x of refs){if(typeof x.doi!=="string"||!x.doi||typeof x.sourceCheckId!=="string"||typeof x.sourceId!=="string"||typeof x.label!=="string")throw Error("citation missing");section.citations.push({scope,label:x.label,doi:x.doi,sourceId:x.sourceId,sourceCheckId:x.sourceCheckId});}};
-  if(kind==="Introduction"&&h.kind==="Literature"){const d=await resolvePublicationLiteratureDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.sectionId!==s.id)throw Error("section");add(s.id,d.draft.citations);}
-  else if((kind==="Methods"||kind==="Results")&&h.kind===kind&&h.draftId.startsWith("sysdraft-")){const d=await resolvePublicationSystematicDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.assembly.sectionId!==s.id)throw Error("section");add(s.id,d.draft.assembly.citations);}
-  else if(["Discussion","Conclusion","Abstract"].includes(kind)&&h.kind===kind){const d=await resolvePublicationSynthesisDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.sectionId!==s.id)throw Error("section");for(const base of d.draft.assembly.basis)add(base.sectionId,base.citations);}
+  if(kind==="Introduction"&&h.kind==="Literature"){const d=await resolvePublicationLiteratureDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.sectionId!==s.id)throw Error("section");section.reviewDigest=d.reviewDigest;add(s.id,d.draft.citations);}
+  else if((kind==="Methods"||kind==="Results")&&h.kind===kind&&h.draftId.startsWith("sysdraft-")){const d=await resolvePublicationSystematicDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.assembly.sectionId!==s.id)throw Error("section");section.reviewDigest=d.reviewDigest;add(s.id,d.draft.assembly.citations);}
+  else if(["Discussion","Conclusion","Abstract"].includes(kind)&&h.kind===kind){const d=await resolvePublicationSynthesisDraft(c,t,h.draftId,h.draftDigest,timestamp);if(d.draft.sectionId!==s.id)throw Error("section");section.reviewDigest=d.reviewDigest;for(const base of d.draft.assembly.basis)add(base.sectionId,base.citations);}
   else throw Error("wrong family");section.status="Current reviewed";
- }catch{section.citations=[];}}
+ }catch{section.citations=[];section.reviewDigest=null;}}
  sections.push(section);}
  const complete=(kind:string)=>sections.find(x=>x.kind===kind)?.status==="Current reviewed";
  const checklist=[
@@ -42,10 +47,9 @@ export async function inspectSystematicReporting(c:Context,b:unknown){
  {item:"Unique study grouping",status:"Not established",detail:"Included report count is not study count; related reports not grouped."},
  {item:"Risk of bias and certainty of evidence",status:"Not established",detail:"No validated assessment or independent certainty rating."},
  {item:"Protocol registration and amendments",status:"Not established",detail:"Official registration/independent protocol validation has not been verified."},
- {item:"Author-qualified scientific gap and limitations",status:gapCurrent?"Recorded":"Needs review",detail:"Human source-scoped judgement or explicit not established, not comprehensive novelty evidence."},
+ {item:"Author-qualified scientific gap and limitations",status:gap?"Recorded":"Needs review",detail:"Human source-scoped judgement or explicit not established, not comprehensive novelty evidence."},
  {item:"Review-specific findings and manuscript coverage",status:sections.every(s=>s.status==="Current reviewed")?"Recorded":"Needs review",detail:"Six current review-only sections required; no numerical meta-analysis assumed."},
  {item:"Citation audit of selected current sections",status:sections.every(s=>s.status==="Current reviewed")?"Recorded":"Needs review",detail:"Exact current source registry/receipt/span dependencies rechecked; not independent citation adequacy or outlet formatting."},
  {item:"Funding, conflicts, authorship, journal and reporting compliance",status:"Needs review",detail:"Separate declarations, requirements, specialist review and correct official checklist needed."}];
- return {status:"ok",reviewId:r.reviewId,stageDigest:r.stageDigest,resolutionDigest:r.resolutionDigest,flow:r.flow,sections,checklist,reportingScope:"PRISMA-inspired local checklist, not official compliance or complete systematic review certification.",publicationReady:false};
- });
+ return {status:"ok",reviewId:r.reviewId,stageDigest:r.stageDigest,resolutionDigest:r.resolutionDigest,flow:r.flow,gap,sections,checklist,reportingScope:"PRISMA-inspired local checklist, not official compliance or complete systematic review certification.",publicationReady:false};
 }

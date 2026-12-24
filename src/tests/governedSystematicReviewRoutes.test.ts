@@ -1,3 +1,5 @@
+import {createPublicationPackage,reviewPublicationPackage,exportPublicationPackage,inspectPublicationPackage} from "../server/governedPublicationRoutes";
+import {exportReviewFormats} from "../server/governedReviewFormats";
 import {inspectSystematicReporting} from "../server/governedSystematicReportingRoutes";
 import {inspectSystematicGap,saveSystematicGap} from "../server/governedSystematicGapRoutes";
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,reviewSynthesisDraft,inspectSynthesisDraft} from "../server/governedSynthesisRoutes";
@@ -15,7 +17,7 @@ class Store implements AtomicWorkflowStore{
 }
 async function fixture(partial=false,conflict=false){
  const store=new Store(),projectId="sys",ctx={projectId,actor:{uid:"owner",email:"owner@example.invalid",role:"Owner" as const},store},reviewer={...ctx,actor:{uid:"reviewer",email:"reviewer@example.invalid",role:"Reviewer" as const}},other={...ctx,actor:{uid:"other",email:"other@example.invalid",role:"Reviewer" as const}};
- const p=createEmptyProject({id:projectId,ownerUid:"owner",members:{owner:"Owner",reviewer:"Reviewer",other:"Reviewer"},dataSensitivity:"Public",discipline:"Agronomy",projectType:"Systematic review",researchQuestions:[{id:"q",question:"Synthetic review scope",type:"Primary",isApproved:true,approvalDate:"2026-01-01",approvedByUid:"owner",dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}]});store.docs.set("projects/sys",p);
+ const p=createEmptyProject({id:projectId,ownerUid:"owner",members:{owner:"Owner",reviewer:"Reviewer",other:"Reviewer"},memberList:[{uid:"owner",email:"owner@example.invalid",displayName:"Synthetic Owner",role:"Owner",joinedAt:"2026-01-01"},{uid:"reviewer",email:"reviewer@example.invalid",displayName:"Synthetic Reviewer",role:"Reviewer",joinedAt:"2026-01-01"},{uid:"other",email:"other@example.invalid",displayName:"Synthetic Other Reviewer",role:"Reviewer",joinedAt:"2026-01-01"}],dataSensitivity:"Public",discipline:"Agronomy",projectType:"Systematic review",researchQuestions:[{id:"q",question:"Synthetic review scope",type:"Primary",isApproved:true,approvalDate:"2026-01-01",approvedByUid:"owner",dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}]});store.docs.set("projects/sys",p);
  const proposal=await runSearchStrategyAgent(projectId,{projectId,researchQuestion:"Synthetic review scope",field:"Agronomy",studyType:"Systematic review",existingKeywords:[],providers:["Crossref","OpenAlex"],filters:{maxResultsPerProvider:5}},{attribution:{provider:"synthetic",model:"fixture",promptVersion:"test"},propose:async()=>({concepts:[{concept:"synthetic review",synonyms:[]}],controlledVocabularySuggestions:[],inclusionConcepts:[],exclusionConcepts:[],ambiguities:[]})});
  const op=deriveWorkflowOperationId({projectId,actorUid:"owner",agentId:"search-planning",idempotencyKey:"systematic-fixture-001"});store.docs.set("workflowOrchestrationProjects/"+digest(projectId)+"/runs/"+digest(op),{projectId,operationId:op,agentId:"search-planning",state:"Completed",approvalState:"Pending Researcher Review",prerequisiteArtifactId:"q",outputArtifactId:proposal.proposalId,outputPayload:proposal,completionDigest:digest({outputArtifactId:proposal.proposalId,outputPayload:proposal})});
  await approvePersistedLiteraturePlan(ctx,{proposalOperationId:op,proposalId:proposal.proposalId,confirmedReviewed:true,confirmedPublicExternalSearch:true,rationale:"Synthetic reviewed search"});
@@ -131,8 +133,22 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  }
  const report=await inspectSystematicReporting(f.ctx,{});expect(report.sections.every(x=>x.status==="Current reviewed")).toBe(true);expect(report.checklist.find(x=>x.item==="Unique study grouping")?.status).toBe("Not established");expect(report.publicationReady).toBe(false);
  await expect(inspectSystematicReporting(f.reviewer,{})).rejects.toThrow(/owner/);
+ const synthDrafts=await Promise.all(synthIds.map(draftId=>inspectSynthesisDraft(f.ctx,{draftId})));
+ const packageSelections=[{sectionId:"sec-2",kind:"Literature",draftId:intro.draft.id,draftDigest:intro.draftDigest},{sectionId:"sec-3",kind:"Methods",draftId:md.draft.id,draftDigest:md.draftDigest},{sectionId:"sec-4",kind:"Results",draftId:rd.draft.id,draftDigest:rd.draftDigest},...synthDrafts.map((x,i)=>({sectionId:["sec-5","sec-6","sec-1"][i],kind:["Discussion","Conclusion","Abstract"][i],draftId:synthIds[i],draftDigest:x.draftDigest}))];
+ const packageInput={packageKey:"systematic-full-package",selections:packageSelections,profileId:null,confirmedDraftOnly:true,...revision()};
+ await expect(createPublicationPackage(f.ctx,{...packageInput,selections:packageSelections.slice(0,5)})).rejects.toThrow(/all six/);
+ const pkg=await createPublicationPackage(f.ctx,packageInput);expect(pkg.package.manifest.systematicReview).toMatchObject({flow:{includedReports:1,includedStudies:null},gap:{decision:"Evidence-limited gap"},publicationReady:false});
+ expect(pkg.package.manifest.selectedSections.map(x=>x.title)).toEqual(["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]);
+ expect(JSON.stringify(pkg.package.manifest)).not.toContain(bytes.toString());expect(pkg.package.markdown).toContain("Systematic review reporting audit");
+ await reviewPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest,confirmedExactPackage:true,confirmedNotReady:true,decision:"Reviewed",rationale:"Exact systematic review-only package",...revision()});
+ const exp=await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(exp.publicationReady).toBe(false);expect(exp.files).toHaveLength(2);
+ await expect(exportPublicationPackage(f.reviewer,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/owner/);
+ const formats=await exportReviewFormats(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(formats.publicationReady).toBe(false);expect(formats.files.map(f=>f.filename)).toContain("manuscript-package-REVIEW-ONLY.zip");
+ const gov=JSON.parse(Buffer.from(formats.files.find(f=>f.filename==="governance-REVIEW-ONLY.json")!.contentBase64,"base64").toString());expect(gov.citationMapping.every((x:any)=>!!x.sourceScope)).toBe(true);
  await saveSystematicGap(f.ctx,{...gi,decision:"Not established",claimIds:[],parentId:gr.id,rationale:"Revised explicit conservative gap judgement"});
  expect((await inspectSynthesisDraft(f.ctx,{draftId:synthIds[2]})).current).toBe(false);
+ expect((await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).current).toBe(false);
+ await expect(exportReviewFormats(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
  // New version of same approved source is not included by the existing review.
  const d2=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v2",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
  await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,documentIds:[d2.document.documentId]})).rejects.toThrow(/not a currently included/);
