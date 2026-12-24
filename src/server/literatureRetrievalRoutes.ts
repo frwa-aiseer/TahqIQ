@@ -629,6 +629,7 @@ function draftingSection(project:ProjectState,id:string){
  const section=sections[0];
  if(/\bresults?\b/i.test(section.title))return error("Empirical Results drafting requires separately governed analysis-to-manuscript approval; not enabled here.");
  if(/^(methods|materials and methods|methodology)$/i.test(section.title.trim()))return error("Methods requires separately governed protocol and analysis approval; use Methods workflow.");
+ if(/^(discussion|conclusion|abstract)$/i.test(section.title.trim()))return error("Downstream sections require current reviewed source-section dependencies; use synthesis workflow.");
  return section;
 }
 async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,sectionTitle:string,timestamp:string){

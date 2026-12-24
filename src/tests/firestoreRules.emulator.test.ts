@@ -170,6 +170,8 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
       "workflowOrchestrationProjects/project-hash/manuscriptDraftHeads/section-hash",
       "workflowOrchestrationProjects/project-hash/methodsDrafts/draft-hash",
       "workflowOrchestrationProjects/project-hash/methodsDraftReviews/draft-hash",
+      "workflowOrchestrationProjects/project-hash/synthesisDrafts/draft-hash",
+      "workflowOrchestrationProjects/project-hash/synthesisDraftReviews/draft-hash",
       "workflowOrchestrationProjects/project-hash/publicationOutletProfiles/profile-hash",
       "workflowOrchestrationProjects/project-hash/publicationPackages/package-hash",
       "workflowOrchestrationProjects/project-hash/publicationPackageReviews/package-hash",

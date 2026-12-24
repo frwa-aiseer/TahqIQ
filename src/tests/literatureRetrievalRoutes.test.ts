@@ -184,9 +184,13 @@ it("records disposition of a sealed project without altering its trusted digest 
   expect(hashPrivilegedState(persisted as unknown as ProjectState)).toBe(integrity.digest);
 });
 
-async function importFixture(sealed=false){
+async function importFixture(sealed=false,extended=false){
   const f=await fixture();
   const state={...f.project,version:1,sources:[],ethicsInfo:{approvalRequired:false,consentObtained:false},claims:[],authors:[],datasets:[],analysisOutputs:[],sections:[{id:"intro",title:"Introduction",order:1,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"discussion",title:"Discussion",order:5,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"results",title:"Results",order:4,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"}],submissionState:"Draft"};
+  if(extended){
+   state.sections.find(x=>x.id==="intro")!.order=2;
+   for(const [id,title,order] of [["methods","Methods",3],["abstract","Abstract",1],["conclusion","Conclusion",6]] as const)state.sections.push({id,title,order,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"});
+  }
   const project={...state,...(sealed?{trustedTransitionIntegrity:{revision:1,digest:hashPrivilegedState(state as unknown as ProjectState),trustedServerCreated:true,lastTransitionId:"prior-transition"}}:{})};
   f.store.docs.set("projects/p1",project);
   if(sealed) f.store.docs.set("projects/p1/stateTransitions/prior-transition",{id:"prior-transition",projectId:"p1",trustedServerCreated:true,immutable:true,afterHash:project.trustedTransitionIntegrity!.digest});
@@ -253,8 +257,8 @@ it("does not merge the same title when stable DOI differs",async()=>{
   expect((f.store.docs.get("projects/p1")?.sources as any[])[0]).toEqual(existing);
 });
 
-async function corpusFixture(){
-  const f=await importFixture();await f.review();await importReviewedLiterature(f.ctx,f.body);
+async function corpusFixture(extended=false){
+  const f=await importFixture(false,extended);await f.review();await importReviewedLiterature(f.ctx,f.body);
   const content="Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.";
   const bytes=Buffer.from(content,"utf8");
   const payload={...f.request,sourceId:f.id,documentVersion:"v1",filename:"author-copy.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Author retained manuscript rights",confirmedRights:true,confirmedSourceMatch:true};
@@ -379,8 +383,8 @@ it.skipIf(process.platform!=="linux" || process.arch!=="x64")("PDF upload author
 const registryRecord={DOI:"10.1234/example",title:["Synthetic provider response"],author:[{family:"Example",given:"A."}],published:{"date-parts":[[2024]]},"container-title":["Synthetic journal"],relation:{},"update-to":[]};
 const registryMock=(record:Record<string,unknown>=registryRecord)=>vi.fn(async()=>new Response(JSON.stringify({message:record}),{status:200}));
 function checkInput(f:Pick<Awaited<ReturnType<typeof corpusFixture>>,"request"|"id">,key="fixture-check-1"){return {...f.request,sourceId:f.id,checkKey:key,confirmedPublicRegistryLookup:true};}
-async function approvedRegistryFixture(){
-  const f=await corpusFixture(),mock=registryMock();
+async function approvedRegistryFixture(extended=false){
+  const f=await corpusFixture(extended),mock=registryMock();
   const checked=await checkGovernedSourceRegistry(f.ctx,checkInput(f),mock as unknown as typeof fetch);
   expect((f.store.docs.get("projects/p1")?.sources as any[])[0].verificationState).toBe("Unverified");
   const approve={...f.request,sourceId:f.id,checkId:checked.checkId,confirmedIdentity:true,rationale:"Reviewed exact immutable bibliographic identity",expectedVersion:2,expectedRevision:1};
@@ -468,8 +472,8 @@ it("R03c import preserves v2 verified source seal, audit ancestry and exact exis
   const after=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(after.sources[0]).toEqual(before.sources[0]);expect(after.sources[1].verificationState).toBe("Unverified");expect(after.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(after).valid).toBe(true);
 });
 
-async function governedClaimFixture(){
-  const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+async function governedClaimFixture(extended=false){
+  const f=await approvedRegistryFixture(extended),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
   const found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation fertilizer control",limit:5});
   const hits=found.results;expect(hits.length).toBe(2);const evidenceInputs:unknown[]=[], evidenceIds:string[]=[];
   for(let i=0;i<hits.length;i++){
@@ -542,8 +546,8 @@ it("known researcher-reported contradiction blocks same exact wording even if om
   await expect(decideGovernedClaim(f.ctx,decideBody(omitted.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });
 
-async function approvedDraftFixture(overrides:Record<string,unknown>={}){
- const f=await governedClaimFixture();
+async function approvedDraftFixture(overrides:Record<string,unknown>={},extended=false){
+ const f=await governedClaimFixture(extended);
  const p=await proposeGovernedClaim(f.ctx,{...f.claimBody,...overrides});
  const approved=await decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId));
  const claimId=String((approved.disposition as Record<string,unknown>).claimId);
@@ -573,7 +577,7 @@ it("R05a rejects forged claims, wrong section/project/actor, empirical results, 
  const f=await approvedDraftFixture();
  for(const [request,message] of [
  [{...f.request,claimIds:["claim-"+"0".repeat(48)]},/approved project claim/],
- [{...f.request,sectionId:"discussion"},/exact section/],
+ [{...f.request,sectionId:"discussion"},/Downstream sections/],
  [{...f.request,sectionId:"results"},/Empirical Results/],
  [{...f.request,expectedVersion:99},/version/],
  [{...f.request,claimIds:[f.claimId,f.claimId]},/distinct/],
@@ -625,18 +629,30 @@ import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,c
 import {proposeAnalysis,approveAnalysis,executeAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,reviewResultDraft} from "../server/governedAnalysisRoutes";
 import {BOOTSTRAP_METHOD} from "../lib/governedStatistics";
 const outletInput={title:"Synthetic fixture outlet",type:"Journal",publisher:"Fixture publisher",sourceUrl:"https://www.nature.com/nature/for-authors",sourceDate:"2026-01-01",requiredSections:["Introduction","Results","Methods"],requirements:{articleType:"Synthetic test only",manuscriptWordLimit:10,abstractWordLimit:null,referenceStyle:null,aiPolicy:null,ethics:null,dataSharing:null,apc:null},confirmedReviewedSource:true,rationale:"Synthetic fixture metadata; no actual guideline verified."};
-async function publicationFixture(includeResults=true){
- const f=await approvedDraftFixture(),d=await f.create();await reviewGovernedDraft(f.ctx,draftDecision(d));
+async function publicationFixture(includeResults=true,includeSynthesis=false){
+ const f=await approvedDraftFixture({},includeSynthesis),d=await f.create();await reviewGovernedDraft(f.ctx,draftDecision(d));
  const selections=[{sectionId:"intro",kind:"Literature",draftId:d.draft.id,draftDigest:d.draftDigest}];
  let analysisId:string|undefined;
  if(includeResults){
   const p=f.store.docs.get("projects/p1")!;p.analysisPlans=[{id:"plan-results",title:"Synthetic fixture resampling",statisticalMethod:BOOTSTRAP_METHOD,bootstrapSimulation:{seed:7,replicates:100},outcomeVariable:"score",predictorVariables:["group"],significanceThreshold:.05,missingDataStrategy:"Complete cases",status:"Draft"}];
+  if(includeSynthesis){
+   (p.analysisPlans as any[])[0].researchQuestionId="q1";(p.analysisPlans as any[])[0].assumptions=["Independent supplied groups"];
+   p.methodologyWorkspace={sourceMode:"Researcher Entered",reviewState:"Researcher Approved",researcherApproval:{approvedByUid:"owner",approvedAt:"2026-01-01"},fields:{...createBlankMethodologyFields(),design:"Planned synthetic comparison",populationOrDataSource:"Synthetic supplied fixture",analysisPlan:"Planned independent bootstrap"}};
+
+  }
   const a=await proposeAnalysis(f.ctx,{planId:"plan-results",filename:"fixture.csv",csv:"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B",dataKind:"Synthetic",confirmedDeidentified:true,rationale:"Synthetic fixture arbitrary score units"});
   analysisId=a.id;await approveAnalysis(f.ctx,{id:a.id,datasetHash:a.datasetHash,planHash:a.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed fixture data"});
   const executed=await executeAnalysis(f.ctx,{id:a.id});await reviewAnalysis(f.ctx,{id:a.id,resultHash:executed.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Reviewed exact numerical fixture"});
   const w=await proposeResultWording(f.ctx,{analysisId:a.id}),approval=await approveResultWording(f.ctx,{analysisId:a.id,wordingDigest:w.wordingDigest,resultHash:executed.resultHash,confirmedExactWording:true,confirmedOriginAndLimits:true,rationale:"Reviewed synthetic origin and resampling limits"});
   const aid=String((approval.approval as Record<string,unknown>).approvalId),r=await createResultDraft(f.ctx,{draftKey:"result-publication-fixture",sectionId:"results",approvalIds:[aid],parentDraftId:null,confirmedExactAssembly:true,expectedVersion:6,expectedRevision:5});
   await reviewResultDraft(f.ctx,{draftId:r.draft.id,draftDigest:r.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Reviewed exact synthetic draft provenance",expectedVersion:6,expectedRevision:5});selections.push({sectionId:"results",kind:"Results",draftId:r.draft.id,draftDigest:r.draftDigest});
+  if(includeSynthesis){
+   const ids={sectionId:"methods",questionId:"q1",analysisId:a.id},mp=await previewMethods(f.ctx,ids);
+   const md=await createMethodsDraft(f.ctx,{...ids,inputDigest:mp.inputDigest,confirmedExactInputs:true,confirmedReportedNotPerformed:true,rationale:"Reviewed exact protocol input snapshot.",draftKey:"methods-synthesis-fixture",parentDraftId:null,expectedVersion:6,expectedRevision:5});
+   await reviewMethodsDraft(f.ctx,{draftId:md.draft.id,draftDigest:md.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Reviewed exact planned protocol wording.",expectedVersion:6,expectedRevision:5});
+   selections.push({sectionId:"methods",kind:"Methods",draftId:md.draft.id,draftDigest:md.draftDigest});
+  }
+
  }
  const profile=await savePublicationOutlet(f.ctx,outletInput);
  const request={packageKey:"review-package-fixture",selections,profileId:profile.profile.id,confirmedDraftOnly:true,expectedVersion:6,expectedRevision:5};
@@ -696,4 +712,55 @@ it("R06 legacy draft without authoritative latest head is never assumed current 
  const f=await publicationFixture(false),headPath=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/manuscriptDraftHeads/${digest("intro")}`;
  f.store.docs.delete(headPath);expect((await listPublicationSections(f.ctx,{})).sections.find(s=>s.sectionId==="intro")?.head).toBeNull();
  await expect(f.createPackage()).rejects.toThrow(/latest reviewed/);
+});
+
+import {createBlankMethodologyFields} from "../lib/methodologyWorkspace";
+import {previewMethods,createMethodsDraft,reviewMethodsDraft} from "../server/governedMethodsRoutes";
+import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,reviewSynthesisDraft,inspectSynthesisDraft} from "../server/governedSynthesisRoutes";
+describe("governed downstream synthesis dependency chain",()=>{
+ async function prepare(f:Awaited<ReturnType<typeof publicationFixture>>,kind:string){
+  const inputs=await listSynthesisInputs(f.ctx,{kind});
+  const selections=inputs.dependencies.map(x=>({sectionId:x.sectionId,excerptIndex:x.excerpts[0].index,excerptDigest:x.excerpts[0].digest}));
+  const preview=await previewSynthesis(f.ctx,{kind,selections});
+  const body={kind,selections,inputDigest:preview.inputDigest,authorChoice:preview.authorChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:"Exact reviewed excerpt choices confirmed.",draftKey:"synthesis-"+kind+"-fixture",parentDraftId:null,expectedVersion:6,expectedRevision:5};
+  return {inputs,selections,preview,body};
+ }
+ async function make(f:Awaited<ReturnType<typeof publicationFixture>>,kind:string){
+  const p=await prepare(f,kind),d=await createSynthesisDraft(f.ctx,p.body);
+  await reviewSynthesisDraft(f.ctx,{...draftDecision(d),rationale:"Exact downstream source wording separately reviewed."});
+  return {...p,d};
+ }
+ it("blocks Abstract before all reviewed sections; exact three downstream receipts preserve source origin and all six ordered sections",async()=>{
+  const f=await publicationFixture(true,true);
+  await expect(listSynthesisInputs(f.ctx,{kind:"Abstract"})).rejects.toThrow(/Discussion/);
+  const discussion=await make(f,"Discussion"),conclusion=await make(f,"Conclusion"),abstract=await make(f,"Abstract");
+  for(const x of [discussion,conclusion,abstract]){
+   expect(x.d.draft.assembly.origins.join(" ")).toContain("Synthetic input only");
+   expect(x.d.draft.assembly.text).toContain("Author-selected");
+   expect(x.d.draft.assembly.basis).toHaveLength(3);
+   expect(JSON.stringify(x.d.draft)).not.toContain("replicateDifferences");
+   for(const b of x.d.draft.assembly.blocks)expect(digest(b.exactText)).toBe(b.excerptDigest);
+  }
+  const picked=[...f.packageRequest.selections,...[discussion,conclusion,abstract].map(x=>({sectionId:x.d.draft.sectionId,kind:x.d.draft.kind,draftId:x.d.draft.id,draftDigest:x.d.draftDigest}))];
+  const abstractOnly=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:[picked.find(x=>x.kind==="Abstract")!],packageKey:"abstract-only-fixture"});
+  expect(abstractOnly.package.manifest.blockers.some(x=>x.key==="synthetic-results")).toBe(true);
+  const pkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,packageKey:"all-six-reviewed"});
+  expect(pkg.package.manifest.selectedSections.map(x=>x.kind)).toEqual(["Abstract","Literature","Methods","Results","Discussion","Conclusion"]);
+  expect(pkg.package.manifest.publicationReady).toBe(false);expect(JSON.stringify(pkg.package)).not.toContain("score,group");expect(JSON.stringify(pkg.package)).not.toContain("exactPassage");
+  await reviewPublicationPackage(f.ctx,packageDecision(pkg));const output=await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(output.files).toHaveLength(2);expect(output.publicationReady).toBe(false);
+  await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw exact analysis approval"});
+  expect((await inspectSynthesisDraft(f.ctx,{draftId:abstract.d.draft.id})).current).toBe(false);
+  await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
+ });
+ it("rejects unrestricted author claims, fake excerpt, wrong role and recursive contradictory evidence",async()=>{
+  const f=await publicationFixture(true,true),p=await prepare(f,"Discussion");
+  await expect(createSynthesisDraft(f.ctx,{...p.body,authorChoice:"The study proves all treatments work"})).rejects.toThrow(/exact disclosed/);
+  await expect(previewSynthesis(f.ctx,{kind:"Discussion",selections:[{...p.selections[0],excerptDigest:"a".repeat(64)},...p.selections.slice(1)]})).rejects.toThrow(/excerpt/);
+  await expect(listSynthesisInputs({...f.ctx,actor:{...f.ctx.actor,role:"Viewer"}},{kind:"Discussion"})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+  const d=await make(f,"Discussion"),c=await make(f,"Conclusion");
+  await proposeGovernedClaim(f.ctx,{...f.claimBody,proposalKey:"downstream-contradiction",expectedVersion:6,expectedRevision:5,evidenceLinks:[{...f.claimBody.evidenceLinks[0],relationship:"Contradicts"}]});
+  expect((await inspectSynthesisDraft(f.ctx,{draftId:d.d.draft.id})).current).toBe(false);
+  expect((await inspectSynthesisDraft(f.ctx,{draftId:c.d.draft.id})).current).toBe(false);
+  await expect(listSynthesisInputs(f.ctx,{kind:"Abstract"})).rejects.toThrow(/contradiction/);
+ });
 });

@@ -1,3 +1,4 @@
+import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
 import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFile} from "./src/server/privateProjectFiles";
@@ -632,7 +633,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -705,6 +706,9 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   }
 
   for(const [name,action] of Object.entries({"methods-preview":previewMethods,"methods-draft":createMethodsDraft,"methods-inspect":inspectMethodsDraft,"methods-review":reviewMethodsDraft})){
+    app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
+  }
+  for(const [name,action] of Object.entries({"synthesis-inputs":listSynthesisInputs,"synthesis-preview":previewSynthesis,"synthesis-draft":createSynthesisDraft,"synthesis-inspect":inspectSynthesisDraft,"synthesis-review":reviewSynthesisDraft})){
     app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
   }
   for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage})){
