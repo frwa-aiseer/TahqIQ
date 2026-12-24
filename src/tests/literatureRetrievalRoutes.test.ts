@@ -1,4 +1,4 @@
-import {inspectJournalCompliance} from "../server/governedReviewFormats";
+import {inspectJournalCompliance,inspectReviewLayoutPolicy,exportReviewLayout} from "../server/governedReviewFormats";
 import {OUTLET_REQUIREMENT_FIELDS} from "../lib/outletRequirements";
 import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "../server/governedEthicsRoutes";
 import {reviewComparisonVisuals} from "../server/governedResultVisuals";
@@ -903,6 +903,18 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const ev=await saveEthicsScope(f.ctx,eb);expect(ev.receipt).toMatchObject({officialEthicsVerified:false,approvalId:null,publicationReady:false});
  expect((await inspectSubmissionPreflight(f.ctx,exportInput)).gates.find(g=>g.category==="applicable-ethics")).toMatchObject({state:"Blocked"});
  await withdrawEthicsScope(f.ctx,{receiptDigest:ev.receiptDigest,rationale:"Reported required scope withdrawn.",confirmedWithdrawal:true});expect(await inspectEthicsScope(f.ctx,{})).toMatchObject({status:"withdrawn"});
+ const layoutPolicy=await inspectReviewLayoutPolicy(f.ctx,exportInput);
+ expect(layoutPolicy.sections).toHaveLength(6);expect(layoutPolicy.rows).toHaveLength(11);expect(layoutPolicy.rows.every(r=>["Unverified","Unavailable"].includes(r.requirementState))).toBe(true);expect(layoutPolicy.source?.verifiedSource).toBe(false);
+ const layoutChoice={spacing:2,sectionOrder:layoutPolicy.sections.map(x=>x.id).reverse(),titleMetadata:"Include reported authors",styleId:"ieee"},layoutBody={...exportInput,choice:layoutChoice,rationale:"Synthetic researcher explicitly selects custom review layout.",confirmedReviewOnly:true};
+ await expect(exportReviewLayout(coauthor,layoutBody)).rejects.toThrow();
+ await expect(exportReviewLayout(f.ctx,{...layoutBody,choice:{...layoutChoice,sectionOrder:["forged",...layoutChoice.sectionOrder.slice(1)]}})).rejects.toThrow(/exact six/i);
+ await expect(exportReviewLayout(f.ctx,{...layoutBody,choice:{...layoutChoice,titleMetadata:"Blinded"}})).rejects.toThrow(/bounded/);
+ await expect(exportReviewLayout(f.ctx,{...layoutBody,rationale:""})).rejects.toThrow(/rationale/);
+ const layout=await exportReviewLayout(f.ctx,layoutBody);expect(layout.receiptDigest).toBe(digest(layout.receipt));expect(layout.receipt.officialOutletVerified).toBe(false);expect(layout.receipt.anonymityVerified).toBe(false);expect(layout.receipt.choice).toEqual(layoutChoice);expect(layout.receipt.style?.status).toBe("Rendered review-only CSL");
+ const layoutBytes=Buffer.from(layout.file.contentBase64,"base64");expect(createHash("sha256").update(layoutBytes).digest("hex")).toBe(layout.file.sha256);
+ const layoutZip=await JSZip.loadAsync(layoutBytes,{checkCRC32:true});const layoutXml=await layoutZip.file("word/document.xml")!.async("string");expect(layoutXml).toContain('w:line="480"');expect(layoutXml).toContain("Synthetic Owner");expect(layoutXml).toContain("Synthetic affiliation");expect(layoutXml).not.toContain("coauthor@example.invalid");expect(layoutXml).toContain("NOT VERIFIED");expect(layoutXml).toContain("not a blinded");expect(layoutXml).toContain("Explicit CSL citation");
+ const positions=layout.receipt.sectionHashes.map(x=>layoutXml.indexOf(x.textSha256));expect(positions.every((v,i)=>v>0&&(!i||v>positions[i-1]))).toBe(true);
+ const omitted=await exportReviewLayout(f.ctx,{...layoutBody,choice:{...layoutChoice,spacing:1.5,titleMetadata:"Omit",styleId:null}});const omittedXml=await (await JSZip.loadAsync(Buffer.from(omitted.file.contentBase64,"base64"),{checkCRC32:true})).file("word/document.xml")!.async("string");expect(omittedXml).toContain('w:line="360"');expect(omittedXml).not.toContain("Synthetic Owner");expect(omittedXml).toContain("anonymity is NOT established");
  const jc=await inspectJournalCompliance(f.ctx,exportInput),jr=(id:string)=>jc.rows.find(x=>x.id===id)!;
  expect(jr("referenceLimit").state).toBe("BLOCKER");expect(jr("abstractWordLimit").state).toBe("WARNING");expect(jr("figureLimit").observed).toBe("0 explicitly selected reviewed figure files");expect(jr("outlet-source").state).toBe("NOT VERIFIED");expect(jc.officialOutletVerified).toBe(false);
  const pf=await inspectSubmissionPreflight(f.ctx,exportInput);expect(pf.packageCurrent).toBe(true);expect(pf.gates.find(g=>g.category==="citation-validity")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="author-reviewer-signoff")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="applicable-ethics")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(pf.publicationReady).toBe(false);
@@ -968,7 +980,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
  live=f.store.docs.get("projects/p1")!;(live.members as Record<string,string>).reviewer="Reviewer";
 
- await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw synthetic analysis"});await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow();
+ await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw synthetic analysis"});await expect(exportReviewLayout(f.ctx,layoutBody)).rejects.toThrow();await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow();
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
  expect(await inspectDeclarations(f.ctx,{})).toMatchObject({status:"stale",publicationReady:false});
  await expect(exportReviewFormats(f.ctx,exportInput)).rejects.toThrow();

@@ -11,6 +11,8 @@ import {createGovernedAiLedger,assertPublicModelConsent} from "../src/server/gov
  * Start through Firebase CLI emulators:exec; no real credentials or external providers.
  */
 import {spawn} from "node:child_process";
+import {readFileSync} from "node:fs";
+import {join} from "node:path";
 import {initializeApp,getApps,deleteApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getStorage} from "firebase-admin/storage";
@@ -151,7 +153,7 @@ try{
  }
  console.log("Actual independent Admin checks verified required and not-applicable ethics receipts, package hashes and attributable withdrawal; no official approval.");
  must("uat-owner-project",["ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","ETHICS_SCOPE_RECORDED","ETHICS_SCOPE_WITHDRAWN","EXPORT_RECORDED"]);
- must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","REVISION_DECISION_RECORDED","EXPORT_RECORDED"]);
+ must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","REVISION_DECISION_RECORDED","REVIEW_LAYOUT_EXPORTED","EXPORT_RECORDED"]);
  must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ETHICS_SCOPE_RECORDED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);
  if(!genericDispositions.has("AI_ARTIFACT_DISPOSITIONED"))throw Error("Missing actual generic AI disposition audit.");
  const qThemeDecisions=await db.collection("projects/uat-other-project/aiGatewayDispositions").get();const themeDisposition=qThemeDecisions.docs.map(d=>d.data()).find(d=>d.record?.domain==="qualitative-theme");if(!themeDisposition||themeDisposition.immutable!==true||themeDisposition.record.scientificApproval!==false||themeDisposition.receiptDigest!==digestWorkflowPayload(themeDisposition.record))throw Error("Actual exact immutable theme ledger disposition missing.");
@@ -160,6 +162,11 @@ try{
  const addressed=revisionDocs.find(v=>v.record.state==="Addressed—Needs Recheck"),verified=revisionDocs.find(v=>v.record.state==="Verified Resolved");
  if(!addressed||!verified||verified.record.addressedDigest!==addressed.decisionDigest||verified.record.findingId!==addressed.record.findingId||verified.record.packageDigest!==addressed.record.packageDigest||verified.record.recheckReviewDigest!==verified.record.revisionEvidence?.reviewDigest||!verified.record.revisionEvidence?.reviewPass||verified.record.priorSectionTextSha256===verified.record.revisionEvidence?.sectionTextSha256)throw Error("Verified resolution lacks exact separate owner action and distinct changed-section reviewer revalidation.");
  console.log("Actual independent Admin checks four immutable revision decisions, exact changed section and recheck linkage, all review-only.");
+ const layoutRecords=(await db.collectionGroup("reviewLayoutJobs").get()).docs.map(d=>d.data());
+ const layout=layoutRecords[0];if(layoutRecords.length!==1||layout.immutable!==true||layout.receiptDigest!==digestWorkflowPayload(layout.receipt)||layout.receipt.projectId!=="uat-other-project"||layout.receipt.ownerUid!==other.uid||layout.receipt.publicationReady!==false||layout.receipt.officialOutletVerified!==false||layout.receipt.anonymityVerified!==false||layout.receipt.choice.spacing!==2||layout.receipt.choice.titleMetadata!=="Omit"||layout.receipt.style?.status!=="Rendered review-only CSL"||layout.receipt.sectionHashes.length!==6)throw Error("Exact owner-selected layout generation receipt missing.");
+ const layoutBytes=readFileSync(join(process.env.TEHQIQ_UAT_OUTPUT||"/tmp/ilmora-uat-local","researcher-layout-REVIEW-ONLY.docx"));if(layout.receipt.file.sha256!==createHash("sha256").update(layoutBytes).digest("hex")||layout.receipt.file.size!==layoutBytes.length)throw Error("Downloaded review layout hash mismatch.");
+ console.log("Actual independent Admin review layout receipt matches downloaded exact bytes, unverified outlet and explicit owner choice.");
+
  console.log("Actual immutable synthetic theme proposal disposition independently verified, no scientific approval.");
  const qa=await db.collectionGroup("quoteApprovals").get(),qr=await db.collectionGroup("quoteRevocations").get();if(qa.size!==1||qr.size!==1)throw Error("Expected one approved and separately revoked synthetic quotation.");const q=qa.docs[0].data(),rv=qr.docs[0].data();if(q.approvalDigest!==digestWorkflowPayload(q.approval)||q.approval.quote!=="Synthetic supportive tool statement."||q.approval.quoteHash!==createHash("sha256").update(q.approval.quote).digest("hex")||q.approval.locator.sha256!==q.approval.quoteHash||q.approval.scientificApproval!==false||q.approval.reviewOnly!==true||rv.approvalDigest!==q.approvalDigest||rv.id!==q.approval.id||rv.actorUid!==q.approval.actorUid)throw Error("Exact quote approval/revocation provenance mismatch.");console.log("Actual exact synthetic quote approval and distinct revocation independently verified; no participant material.");
  const empiricalGap=await db.collectionGroup("empiricalGapDecisions").get();const gaps=empiricalGap.docs.filter(d=>d.id!=="current").map(d=>d.data());if(gaps.length!==2||!["uat-owner-project",created[0].id].every(pid=>gaps.some(eg=>eg.immutable===true&&eg.receiptDigest===digestWorkflowPayload(eg.receipt)&&eg.receipt.input.decision==="Not established"&&eg.receipt.projectId===pid&&eg.receipt.assembly.evidence.length===1)))throw Error("Both exact empirical gap and reaffirmed question decisions required.");

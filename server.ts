@@ -9,7 +9,7 @@ import {inspectSystematicGap,saveSystematicGap} from "./src/server/governedSyste
 import {inspectSystematicReporting} from "./src/server/governedSystematicReportingRoutes";
 import {previewSystematicDraft,createSystematicDraft,inspectSystematicDraft,reviewSystematicDraft} from "./src/server/governedSystematicDraftRoutes";
 import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "./src/server/governedSystematicReviewRoutes";
-import {inspectJournalCompliance,exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,previewReviewCitationStyle} from "./src/server/governedReviewFormats";
+import {inspectJournalCompliance,exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,previewReviewCitationStyle,inspectReviewLayoutPolicy,exportReviewLayout} from "./src/server/governedReviewFormats";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "./src/server/governedDeclarationsRoutes";
 import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "./src/server/governedEthicsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview,inspectSpecialistAvailability,inspectRevisionWorkspace,recordRevisionDecision} from "./src/server/governedSpecialistReviewRoutes";
@@ -569,6 +569,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   for(const [name,action] of Object.entries({"specialist-reviewer-inspect":inspectSpecialistReviewer,"specialist-reviewer-submit":submitSpecialistReview})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Reviewer"],64*1024,true),literatureRoute(action));
   }
+  app.post("/api/projects/:projectId/publication/review-layout-policy",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectReviewLayoutPolicy));
+  app.post("/api/projects/:projectId/publication/review-layout-export",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(exportReviewLayout));
   app.post("/api/projects/:projectId/publication/citation-style-preview",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(previewReviewCitationStyle));
   app.post("/api/projects/:projectId/publication/journal-compliance",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectJournalCompliance));
   app.post("/api/projects/:projectId/publication/formats",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(exportReviewFormats));

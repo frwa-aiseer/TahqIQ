@@ -54,6 +54,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/declarations-withdraw":["AUTHOR_ATTESTATION_WITHDRAWN","AuthorAttestation"],
  "publication/visual-review":["ARTIFACT_REVIEWED","ScientificVisual"],
  "publication/export":["EXPORT_RECORDED","ReviewPackage",true],
+ "publication/review-layout-export":["REVIEW_LAYOUT_EXPORTED","ReviewLayoutJob"],
  "publication/formats":["EXPORT_RECORDED","ReviewExportJob"],
 };
 export function governedAuditScope(projectId:string,actor:{uid:string;email:string|null;role:ProjectRole},route:string,body:unknown):AuditScope|undefined{

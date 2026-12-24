@@ -188,3 +188,64 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
  await store.transaction(async t=>{if(digest(await read(t))!==digest(s))return fail("Current package, selected artifacts or review status changed during export.");t.create(publicationRoot(c.projectId)+"/reviewExportJobs/"+exportId,{job,jobDigest,immutable:true});});
  return {status:"review-formats-export",publicationReady:false,formatValidation,exportJob:{exportId,jobDigest,archiveManifest:info(index),archive:info(zip),generatedOnly:true},files:[...files,index,zip].map(f=>({...info(f),contentBase64:f.bytes.toString("base64")}))};
 }
+
+// R29a — author-selected review layout, not inferred or official outlet rules.
+// The immutable standard package is untouched; any derivative is separately
+// generated, visibly review-only, and bound to the exact source and owner choice.
+type LayoutChoice={spacing:1|1.5|2;sectionOrder:string[];titleMetadata:"Omit"|"Include reported authors";styleId:null|"ieee"|"chicago-author-date"};
+type LayoutProfile=Awaited<ReturnType<typeof resolvePackageOutletProfile>>;
+function reviewLayoutPolicy(profile:LayoutProfile,pkg:Snapshot["package"]){
+ const source=profile?{id:profile.id,version:profile.version,profileDigest:digest(profile),url:profile.sourceUrl,date:profile.sourceDate,verifiedSource:false}:null;
+ const facets=[
+  ["Title page","titlePage","Optional exact reported author metadata in the separate DOCX derivative only."],
+  ["Blinding",null,"Unavailable: omitting reported author metadata does not prove anonymity in source text, references or project title."],
+  ["Section order",null,"Explicit owner-selected order of all six exact sections only; reported required sections do not establish order."],
+  ["Abstract structure","abstractStructure","Exact previously reviewed text only; no restructuring or invented heading."],
+  ["Spacing",null,"Explicit owner-selected single, 1.5 or double DOCX line spacing; no outlet default."],
+  ["Citation style","referenceStyle","Only explicitly selected genuine pinned local CSL examples and bibliography; original source labels remain unchanged."],
+  ["Figures","figureLimit","Current separately reviewed optional scientific artifact selection in standard archive only; no unverified journal policy enforced."],
+  ["Tables","tableLimit","Current separately reviewed optional scientific artifact selection in standard archive only; no unverified journal policy enforced."],
+  ["Manuscript word limit","manuscriptWordLimit","Current counts in compliance report; never trim or invent wording to fit reported limits."],
+  ["Abstract word limit","abstractWordLimit","Current counts in compliance report; no automatic trimming."],
+  ["Supplements","supplements","Only explicitly selected current reviewed supplements in standard archive; no placeholders."],
+ ] as const;
+ const rows=facets.map(([facet,field,behavior])=>{const r=field?profile?.requirements.find(r=>r.field===field):null;return {facet,requirement:r?.value??null,requirementState:r?.value!==undefined&&r.value!==null?"Unverified":"Unavailable",source:r?.value!==undefined&&r.value!==null?source:null,behavior};});
+ return {status:"Review layout policy",packageId:pkg.id,packageDigest:pkg.packageDigest,source,rows,sections:pkg.manifest.selectedSections.map(s=>({id:s.sectionId,title:s.title,kind:s.kind,textSha256:s.textSha256})),officialOutletVerified:false,publicationReady:false};
+}
+export async function inspectReviewLayoutPolicy(c:Ctx,b:unknown){
+ const input=packageRequest(b);
+ return storeOf(c).transaction(async t=>{const pkg=await resolveCurrentSpecialistPackage(c,t,input.packageId,input.packageDigest),profile=await resolvePackageOutletProfile(c,t,pkg.manifest.outlet);const policy=reviewLayoutPolicy(profile,pkg);return {...policy,policyDigest:digest(policy)};});
+}
+function layoutRequest(b:unknown){
+ if(!obj(b)||Object.keys(b).sort().join("|")!=="choice|confirmedReviewOnly|packageDigest|packageId|rationale"||b.confirmedReviewOnly!==true||typeof b.rationale!=="string"||b.rationale.trim().length<8||b.rationale.length>2000||!obj(b.choice)||Object.keys(b.choice).sort().join("|")!=="sectionOrder|spacing|styleId|titleMetadata"||![1,1.5,2].includes(b.choice.spacing)||!["Omit","Include reported authors"].includes(b.choice.titleMetadata)||![null,"ieee","chicago-author-date"].includes(b.choice.styleId)||!Array.isArray(b.choice.sectionOrder)||b.choice.sectionOrder.length!==6||new Set(b.choice.sectionOrder).size!==6||b.choice.sectionOrder.some((v:unknown)=>typeof v!=="string"||v.length>120))return fail("Explicit bounded researcher layout choice, rationale and review-only confirmation required.","INVALID_OPERATION_REQUEST");
+ const req=packageRequest({packageId:b.packageId,packageDigest:b.packageDigest});return {...req,choice:b.choice as LayoutChoice,rationale:b.rationale.trim()};
+}
+export async function exportReviewLayout(c:Ctx,b:unknown){
+ const input=layoutRequest(b),store=storeOf(c),createdAt=new Date().toISOString(),exportId="reviewlayout-"+randomUUID().replace(/-/g,"");
+ const read=async(original:WorkflowTransaction)=>{const t=cacheReads(original),exact=new Map<string,string>(),pkg=await resolveCurrentSpecialistPackage(c,t,input.packageId,input.packageDigest,undefined,exact),profile=await resolvePackageOutletProfile(c,t,pkg.manifest.outlet),policy=reviewLayoutPolicy(profile,pkg),sections=bindReviewTexts(Object.fromEntries(exact),pkg.manifest.selectedSections);
+  if(input.choice.sectionOrder.some(id=>!sections.some(s=>s.sectionId===id)))return fail("Exact six current sections must appear once in the researcher layout.","INVALID_OPERATION_REQUEST");
+  const declarations=input.choice.titleMetadata==="Include reported authors"?await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest):null;
+  if(declarations&&(!declarations.authorMetadataComplete||!declarations.authors.length||declarations.authors.some(a=>!a.publicationName||!a.affiliation)))return fail("Exact reported author metadata incomplete. Omit title metadata or complete current author declarations.");
+  return {pkg,policy,sections,authorMetadata:declarations?declarations.authors.map(a=>({publicationName:a.publicationName,affiliation:a.affiliation,correspondingAuthor:a.correspondingAuthor,orcid:a.orcid})):[],declarationDigest:declarations?.declarationDigest??null};};
+ const s=await store.transaction(read),r=references({package:s.pkg}),style=input.choice.styleId?renderGovernedCsl(r.entries,r.mapping,resolveGovernedCslStyle(input.choice.styleId,s.pkg.manifest.outlet)):null;
+ if(style&&style.status!=="Rendered review-only CSL")return fail("Explicitly selected citation preview unavailable; no substitution or guessed style.");
+ const line=Math.round(input.choice.spacing*240);
+ const para=(text:string,heading?:typeof HeadingLevel.TITLE|typeof HeadingLevel.HEADING_1|typeof HeadingLevel.HEADING_2,pageBreakBefore=false)=>{assertReviewText(text,"review layout",true);return new Paragraph({...(heading?{heading}:{}),pageBreakBefore,spacing:{line,lineRule:"auto"},children:[new TextRun({text,size:22})]});};
+ const paragraphs=[para("REVIEW ONLY — NOT FOR SUBMISSION",HeadingLevel.TITLE),para("Researcher-selected layout. Official outlet requirements are NOT VERIFIED. This is not a blinded or submission-ready manuscript."),para(s.pkg.manifest.title,HeadingLevel.HEADING_1),para("Source package SHA-256: "+s.pkg.packageDigest),para("Source manuscript SHA-256: "+s.pkg.manuscriptSha256)];
+ if(s.authorMetadata.length){paragraphs.push(para("Reported author title metadata (not independently verified)",HeadingLevel.HEADING_2),...s.authorMetadata.map(a=>para(a.publicationName+" — "+a.affiliation+(a.correspondingAuthor?" — corresponding author (reported)":"")+(a.orcid?" — ORCID "+a.orcid+" (reported)":""))),para("Exact reviewed manuscript",HeadingLevel.HEADING_1,true));}
+ else paragraphs.push(para("Reported author title metadata omitted by researcher choice. Identifying content may remain; anonymity is NOT established."));
+ for(const id of input.choice.sectionOrder){
+  const section=s.sections.find(x=>x.sectionId===id)!;
+  paragraphs.push(para(section.title,HeadingLevel.HEADING_2),...section.text.split(/\r\n|\r|\n/).map(x=>para(x)),para("Exact reviewed section SHA-256: "+section.textSha256));
+ }
+ paragraphs.push(para("Exact source labels and bound references",HeadingLevel.HEADING_2),...r.mapping.map(m=>para(m.sectionId+(m.sourceScope?" / "+m.sourceScope:"")+" ["+m.label+"] → "+m.key)),...r.entries.map(c=>para(c.key+" — "+c.authors.join("; ")+" · "+(c.year??"Year unknown")+" · "+c.title+" · "+c.venue+" · DOI: "+c.doi)));
+ if(style?.status==="Rendered review-only CSL")paragraphs.push(para("Explicit CSL citation and bibliography preview — not final inline replacement",HeadingLevel.HEADING_2),para(style.style.title+" · "+style.processor),...style.inText.map(x=>para(x.sectionId+" ["+x.label+"] → "+x.text)),...style.bibliography.map((x:{text:string})=>para(x.text)));
+ paragraphs.push(para("No outlet-specific abstract restructuring, word trimming, figure/table or supplement insertion, anonymity verification or final release. See current standard review compliance and archive."));
+ const bytes=Buffer.from(await Packer.toBuffer(new Document({title:"REVIEW ONLY researcher layout",creator:"TehqIQ review layout",description:"Explicit researcher choice; not journal-approved",sections:[{children:paragraphs}]})));
+ if(bytes.length<100||bytes.length>4_000_000||!bytes.subarray(0,2).equals(Buffer.from("PK")))return fail("Bounded DOCX review layout unavailable.");
+ const info={filename:"researcher-layout-REVIEW-ONLY.docx",mime:mime.docx,size:bytes.length,sha256:sha(bytes)};
+ const receipt={exportId,projectId:c.projectId,ownerUid:c.actor.uid,ownerEmail:c.actor.email,packageId:s.pkg.id,packageDigest:s.pkg.packageDigest,ownerReviewDigest:s.pkg.reviewDigest,manuscriptSha256:s.pkg.manuscriptSha256,manifestSha256:s.pkg.manifestSha256,profile:s.policy.source,policyDigest:digest(s.policy),choice:input.choice,rationale:input.rationale,sectionHashes:input.choice.sectionOrder.map(id=>({sectionId:id,textSha256:s.sections.find(x=>x.sectionId===id)!.textSha256})),declarationDigest:s.declarationDigest,style:style?{status:style.status,previewDigest:digest(style),...("style" in style?{styleFileSha256:style.style.sha256}:{} )}:null,file:info,createdAt,publicationReady:false,officialOutletVerified:false,anonymityVerified:false};
+ const receiptDigest=digest(receipt);
+ await store.transaction(async t=>{if(digest(await read(t))!==digest(s))return fail("Exact review scope changed while generating derivative.");t.create(publicationRoot(c.projectId)+"/reviewLayoutJobs/"+exportId,{receipt,receiptDigest,immutable:true});});
+ return {status:"review-layout-generated",receipt,receiptDigest,publicationReady:false,file:{...info,contentBase64:bytes.toString("base64")}};
+}

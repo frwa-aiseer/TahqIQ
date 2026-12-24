@@ -1530,6 +1530,34 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=60000) as dl:qjc.get_by_role("button",name="Download current review compliance report").click()
         dl.value.save_as(str(OUT/"synthetic-journal-compliance.json"));jr=json.loads((OUT/"synthetic-journal-compliance.json").read_text());jd=jr.pop("reportDigest");assert hashlib.sha256(json.dumps(jr,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==jd and jr["packageDigest"]==newer["packageDigest"]
         check("actual computed reported profile compliance limits, citation style, ethics/data/AI unknowns, source date and verified report download",True)
+        # Explicit author-selected review DOCX derivative, never automatic outlet style.
+        layout=qpub.get_by_role("region",name="Researcher review layout")
+        layout.get_by_role("button",name="Inspect review layout policy").click()
+        expect(layout.get_by_text("Current layout policy inspected",exact=False)).to_be_visible(timeout=30000)
+        lp=api(b,OTHER,"publication/review-layout-policy",ncbody)
+        assert len(lp["rows"])==11 and all(x["requirementState"] in ["Unverified","Unavailable"] for x in lp["rows"]) and not lp["officialOutletVerified"]
+        api(a,OTHER,"publication/review-layout-policy",ncbody,403)
+        first=lp["sections"][0];layout.get_by_role("button",name="Move "+first["title"]+" down",exact=True).click()
+        layout.get_by_label("Review DOCX line spacing").select_option("2")
+        layout.get_by_label("Reported title metadata").select_option("Omit")
+        layout.get_by_label("Explicit local citation layout preview").select_option("ieee")
+        layout.get_by_label("Researcher layout rationale").fill("Synthetic explicit owner-selected review spacing and order; no actual outlet formatting.")
+        layout.get_by_label("I explicitly select this exact review-only derivative",exact=False).check()
+        ordered=[lp["sections"][1],lp["sections"][0],*lp["sections"][2:]]
+        layoutbody={**ncbody,"choice":{"sectionOrder":[x["id"] for x in ordered],"spacing":2,"titleMetadata":"Omit","styleId":"ieee"},"rationale":"Synthetic explicit layout override.","confirmedReviewOnly":True}
+        api(b,OTHER,"publication/review-layout-export",{**layoutbody,"choice":{**layoutbody["choice"],"titleMetadata":"Blinded"}},400)
+        api(a,OTHER,"publication/review-layout-export",layoutbody,403)
+        with b.expect_download(timeout=60000) as dl:layout.get_by_role("button",name="Download researcher review layout DOCX").click()
+        dl.value.save_as(str(OUT/"researcher-layout-REVIEW-ONLY.docx"))
+        import zipfile
+        with zipfile.ZipFile(OUT/"researcher-layout-REVIEW-ONLY.docx") as z:
+            assert z.testzip() is None
+            lx=z.read("word/document.xml").decode()
+            assert 'w:line="480"' in lx and "NOT VERIFIED" in lx and "anonymity is NOT established" in lx and "Explicit CSL citation" in lx
+            positions=[lx.index(x["textSha256"]) for x in ordered];assert positions==sorted(positions) and all(v>0 for v in positions)
+            assert "uat-other@example.invalid" not in lx and "uat-owner@example.invalid" not in lx
+        expect(layout.get_by_text("Immutable generation receipt",exact=False)).to_be_visible(timeout=30000)
+        check("actual downloaded researcher-defined double spacing, explicit section order, author metadata omission, genuine CSL preview and no outlet/anonymity claim",True)
 
         ownerReview.get_by_label("Exact reviewed package ID").fill(newer["package"]["id"])
         expect(ownerReview.get_by_label("Previous assignment ID",exact=False)).to_have_value(aid)
@@ -1607,6 +1635,7 @@ with sync_playwright() as pw:
         record_revision_ui(revised_limit,"Verified Resolved")
         closure=api(b,OTHER,"publication/revision-inspect",changedscope);assert next(r for r in closure["rows"] if r["id"]==revised_limit["id"])["recordedState"]=="Verified Resolved" and not closure["publicationReady"] and any(r["severity"]=="P0" and r["recordedState"]=="Open" for r in closure["rows"])
         api(b,OTHER,"publication/revision-inspect",ncbody,403)
+        api(b,OTHER,"publication/review-layout-export",layoutbody,403)
         check("actual owner changed Conclusion and dependent Abstract, recorded addressed, distinct reviewer rechecked exact section, owner verified resolved; stale/P0 remain blocked",True)
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")
