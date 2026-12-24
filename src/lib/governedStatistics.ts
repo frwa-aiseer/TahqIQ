@@ -121,3 +121,80 @@ export function anovaExact(groups:readonly {label:string;values:number[]}[]){
  if(Object.values(result).some(x=>!Number.isFinite(x))||summaries.some(g=>!Number.isFinite(g.mean)))throw Error("Nonfinite ANOVA result.");
  return {...result,groups:summaries};
 }
+
+export const MANN_WHITNEY_METHOD="mann-whitney";
+export const MANN_WHITNEY_VERSION="mann-whitney-conditional-rank-v1";
+export const WILCOXON_METHOD="wilcoxon-signed-rank";
+export const WILCOXON_VERSION="wilcoxon-conditional-signed-rank-v1";
+export const KRUSKAL_METHOD="kruskal-wallis";
+export const KRUSKAL_VERSION="kruskal-wallis-tie-gamma-v1";
+const EXACT_RANK_LIMIT=30;
+function finiteRankInput(a:number[]){return a.every(x=>Number.isFinite(x)&&Math.abs(x)<=2e12);}
+function ranks2(values:number[]){
+ const sorted=values.map((value,index)=>({value,index})).sort((a,b)=>a.value-b.value||a.index-b.index);
+ const rank2=Array<number>(values.length);let tieSum=0,tiedObservations=0,tieGroups=0;
+ for(let i=0;i<sorted.length;){let j=i+1;while(j<sorted.length&&sorted[j].value===sorted[i].value)j++;
+  const size=j-i,twice=i+j+1;for(let k=i;k<j;k++)rank2[sorted[k].index]=twice;
+  if(size>1){tieSum+=size**3-size;tiedObservations+=size;tieGroups++;}i=j;
+ }
+ return {rank2,tieSum,tiedObservations,tieGroups};
+}
+/** Regularized upper gamma for chi-square/normal survival, bounded convergent
+ * series or continued fraction; this is deterministic numerical integration. */
+export function gammaUpperRegularized(a:number,x:number){
+ if(!Number.isFinite(a)||a<=0||!Number.isFinite(x)||x<0)throw Error("Invalid gamma-tail parameters.");
+ if(x===0)return 1;
+ const front=Math.exp(a*Math.log(x)-x-logGamma(a)),eps=3e-14,floor=1e-30;
+ if(x<a+1){let ap=a,term=1/a,sum=term;for(let i=1;i<=500;i++){ap++;term*=x/ap;sum+=term;if(Math.abs(term)<=Math.abs(sum)*eps){const q=1-front*sum;return Math.max(0,Math.min(1,q));}}}
+ else{let b=x+1-a,c=1/floor,d=1/b,h=d;for(let i=1;i<=500;i++){const an=-i*(i-a);b+=2;d=an*d+b;if(Math.abs(d)<floor)d=floor;c=b+an/c;if(Math.abs(c)<floor)c=floor;d=1/d;const delta=d*c;h*=delta;if(Math.abs(delta-1)<eps){const q=front*h;if(!Number.isFinite(q))throw Error("Gamma-tail overflow.");return Math.max(0,Math.min(1,q));}}}
+ throw Error("Gamma-tail numerical computation did not converge.");
+}
+function normalTwoSided(z:number){return z===0?1:gammaUpperRegularized(.5,z*z/2);}
+function conditionalP(counts:Float64Array,observed:number){
+ let total=0,lower=0,upper=0;for(let i=0;i<counts.length;i++){const n=counts[i];total+=n;if(i<=observed)lower+=n;if(i>=observed)upper+=n;}
+ if(!Number.isSafeInteger(total)||total<=0||counts[observed]<=0)throw Error("Exact rank permutation count invalid.");
+ return {pValue:Math.min(1,2*Math.min(lower,upper)/total),permutationCount:total};
+}
+/** Exact conditional subset selection over doubled integer midranks for
+ * small samples, including ties; otherwise deterministic normal approximation. */
+export function mannWhitneyGoverned(a:number[],b:number[]){
+ const n1=a.length,n2=b.length,n=n1+n2;
+ if(n1<2||n2<2||n>1000||!finiteRankInput([...a,...b])||[...a,...b].some(x=>Math.abs(x)>1e12))throw Error("Two independent finite bounded groups, at least two observations each, required.");
+ const rank=ranks2([...a,...b]),sum1=rank.rank2.slice(0,n1).reduce((s,x)=>s+x,0);
+ const rankSum1=sum1/2,u1=rankSum1-n1*(n1+1)/2,u2=n1*n2-u1,varianceU=n1*n2/12*(n+1-rank.tieSum/(n*(n-1)));
+ if(!(varianceU>0)||!Number.isFinite(varianceU))throw Error("All observations tied or undefined rank variance.");
+ let pValue:number,permutationCount:number|null=null,zAbs:number|null=null,pMethod:string;
+ if(n<=EXACT_RANK_LIMIT){
+  const maxSum=n*(n+1),dp=Array.from({length:n1+1},()=>new Float64Array(maxSum+1));dp[0][0]=1;
+  for(const r of rank.rank2)for(let k=n1;k>=1;k--)for(let sum=maxSum;sum>=r;sum--)dp[k][sum]+=dp[k-1][sum-r];
+  const exact=conditionalP(dp[n1],sum1);pValue=exact.pValue;permutationCount=exact.permutationCount;pMethod="Exact conditional label permutation (midrank ties included; two-sided doubled smaller inclusive tail)";
+ }else{zAbs=Math.max(0,Math.abs(u1-n1*n2/2)-.5)/Math.sqrt(varianceU);pValue=normalTwoSided(zAbs);pMethod="Asymptotic normal, tie-corrected variance and continuity correction (two-sided)";}
+ return {n1,n2,rankSum1,u1,u2,varianceU,zAbs,pValue,pMethod,permutationCount,tieGroups:rank.tieGroups,tiedObservations:rank.tiedObservations,probabilityOfSuperiority:u1/(n1*n2),rankBiserial:2*u1/(n1*n2)-1};
+}
+/** Exact conditional sign permutations (midrank ties included) or normal
+ * rank approximation; Wilcox zero convention removes zero differences. */
+export function wilcoxonGoverned(a:number[],b:number[]){
+ if(a.length!==b.length||a.length<2||a.length>1000||![...a,...b].every(x=>Number.isFinite(x)&&Math.abs(x)<=1e12))throw Error("Two matched finite bounded measurement columns required.");
+ const differences=a.map((x,i)=>x-b[i]),nonzero=differences.filter(d=>d!==0),n=nonzero.length;
+ if(n<2)throw Error("At least two nonzero complete paired differences required; all-zero or insufficient differences are not a valid signed-rank test.");
+ const rank=ranks2(nonzero.map(Math.abs)),total2=rank.rank2.reduce((s,x)=>s+x,0),positive2=rank.rank2.reduce((s,x,i)=>s+(nonzero[i]>0?x:0),0);
+ const positiveRankSum=positive2/2,negativeRankSum=(total2-positive2)/2,w=Math.min(positiveRankSum,negativeRankSum),varianceW=rank.rank2.reduce((s,x)=>s+x*x,0)/16;
+ if(!(varianceW>0)||!Number.isFinite(varianceW))throw Error("Undefined signed-rank variance.");
+ let pValue:number,pMethod:string,permutationCount:number|null=null,zAbs:number|null=null;
+ if(n<=EXACT_RANK_LIMIT){const dp=new Float64Array(total2+1);dp[0]=1;for(const r of rank.rank2)for(let s=total2;s>=r;s--)dp[s]+=dp[s-r];const exact=conditionalP(dp,positive2);pValue=exact.pValue;permutationCount=exact.permutationCount;pMethod="Exact conditional sign permutation (Wilcox zeros omitted, midrank ties, two-sided doubled smaller inclusive tail)";}
+ else{zAbs=Math.max(0,Math.abs(positiveRankSum-total2/4)-.5)/Math.sqrt(varianceW);pValue=normalTwoSided(zAbs);pMethod="Asymptotic normal, Wilcox zeros omitted, tie-adjusted rank variance and continuity correction (two-sided)";}
+ return {nPairs:a.length,nNonzero:n,zeroDifferences:a.length-n,positiveRankSum,negativeRankSum,w,varianceW,zAbs,pValue,pMethod,permutationCount,tieGroups:rank.tieGroups,tiedObservations:rank.tiedObservations,rankBiserial:(positiveRankSum-negativeRankSum)/(positiveRankSum+negativeRankSum)};
+}
+/** Kruskal–Wallis omnibus rank test using chi-square approximation with
+ * tie correction. Require at least five observations in each group. */
+export function kruskalWallisGoverned(groups:readonly {label:string;values:number[]}[]){
+ const n=groups.reduce((s,g)=>s+g.values.length,0),k=groups.length;
+ if(k<3||k>12||n>1000||new Set(groups.map(g=>g.label)).size!==k||groups.some(g=>!g.label||g.values.length<5||!g.values.every(x=>Number.isFinite(x)&&Math.abs(x)<=1e12)))throw Error("Kruskal–Wallis chi-square approximation requires 3–12 independent groups of at least five finite bounded observations each.");
+ const rank=ranks2(groups.flatMap(g=>g.values));let start=0;
+ const summaries=groups.map(g=>{const rankSum=rank.rank2.slice(start,start+g.values.length).reduce((s,x)=>s+x,0)/2;start+=g.values.length;return {label:g.label,n:g.values.length,rankSum,meanRank:rankSum/g.values.length};});
+ const tieCorrection=1-rank.tieSum/(n**3-n);if(!(tieCorrection>0))throw Error("All observations tied; Kruskal–Wallis statistic undefined.");
+ const uncorrected=12/(n*(n+1))*summaries.reduce((s,g)=>s+g.rankSum**2/g.n,0)-3*(n+1);
+ if(uncorrected< -1e-8)throw Error("Invalid negative uncorrected rank statistic.");
+ const h=Math.max(0,uncorrected)/tieCorrection,df=k-1,pValue=gammaUpperRegularized(df/2,h/2),rankAdjustedEffect=(h-k+1)/(n-k);
+ return {totalCount:n,groupCount:k,h,df,pValue,pMethod:"Asymptotic chi-square, tie-corrected omnibus statistic",tieCorrection,tieGroups:rank.tieGroups,tiedObservations:rank.tiedObservations,rankAdjustedEffect,groups:summaries};
+}

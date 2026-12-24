@@ -235,9 +235,27 @@ describe("R13a exact paired and omnibus governed results",()=>{
   await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw synthetic input approval"});await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow();
  });
  it("blocks unsupported legacy registry methods, malformed matched input, degenerate execution and wrong project",async()=>{
-  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["mann-whitney","wilcoxon-signed-rank","kruskal-wallis","repeated-measures-anova","linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
+  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["repeated-measures-anova","linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
   p.analysisPlans[0].statisticalMethod="paired-t";const proposal=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,2\n2,3"});
   await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed paired inputs"});expect((await executeAnalysis(f.ctx,{id:proposal.id})).status).toBe("failed");
   await expect(executeAnalysis({...f.ctx,projectId:"wrong"},{id:proposal.id})).rejects.toThrow(/owner/);
  });
+});
+
+import {MANN_WHITNEY_VERSION,WILCOXON_VERSION,KRUSKAL_VERSION} from "../lib/governedStatistics";
+describe("R13b exact governed rank methods",()=>{
+ const cases=[{method:"mann-whitney",version:MANN_WHITNEY_VERSION,csv:"score,group\n1,A\n2,A\n2,A\n4,A\n2,B\n3,B\n3,B\n5,B",stat:"u1",value:4,p:2/7,wording:"Mann",invalid:"score,group\n1,A\n1,A\n1,B\n1,B"},{method:"wilcoxon-signed-rank",version:WILCOXON_VERSION,csv:"score,group\n0,0\n1,0\n0,1\n2,0\n0,2\n3,0",stat:"w",value:5,p:.6875,wording:"Wilcoxon",invalid:"score,group\n2,A\n3,B"},{method:"kruskal-wallis",version:KRUSKAL_VERSION,csv:"score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C",stat:"h",value:9.641081081081081,p:.008062427891900086,wording:"Kruskal",invalid:"score,group\n1,A\n2,A\n3,B\n4,B\n5,C\n6,C"}];
+ it.each(cases)("$method exact receipt, independent golden, review, wording and rejection",async c=>{
+  const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod=c.method;
+  await expect(proposeAnalysis(f.ctx,{...f.body,csv:c.invalid})).rejects.toThrow();
+  const receipt=await proposeAnalysis(f.ctx,{...f.body,csv:c.csv});expect(receipt.version).toBe(c.version);
+  await expect(executeAnalysis(f.ctx,{id:receipt.id})).rejects.toThrow(/approval/);
+  await approveAnalysis(f.ctx,{id:receipt.id,datasetHash:receipt.datasetHash,planHash:receipt.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic exact input and rank assumptions reviewed."});
+  const result=await executeAnalysis(f.ctx,{id:receipt.id}),r=result.result as any;expect(result.status).toBe("completed");expect(r.numericResults[c.stat]).toBeCloseTo(c.value,10);expect(r.numericResults.pValue).toBeCloseTo(c.p,10);expect(r.dataKind).toBe("Synthetic");expect(r.numericResults.pMethod).toBeTruthy();expect(r.numericResults.ciLower).toBeUndefined();expect(r.assumptionChecks[0].met).toBe(false);expect((await executeAnalysis(f.ctx,{id:receipt.id})).resultHash).toBe(result.resultHash);
+  await reviewAnalysis(f.ctx,{id:receipt.id,resultHash:result.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic result and method limitations reviewed."});
+  const w=await proposeResultWording(f.ctx,{analysisId:receipt.id});expect(w.wording.text).toContain(c.wording);expect(w.wording.text).toContain("Synthetic input fixture only");
+  await expect(executeAnalysis({...f.ctx,actor:{...f.ctx.actor,uid:"other",role:"Co-author"}},{id:receipt.id})).rejects.toThrow(/owner/);
+  await revokeAnalysis(f.ctx,{id:receipt.id,rationale:"Withdraw synthetic input"});await expect(proposeResultWording(f.ctx,{analysisId:receipt.id})).rejects.toThrow();
+ });
+ it("zero differences fail durably rather than claim effect or p",async()=>{const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod="wilcoxon-signed-rank";const p=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,1\n2,2\n3,3"});await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic input reviewed"});const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("failed");expect((r.result as any).numericResults).toBeUndefined();await expect(reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Invalid review"})).rejects.toThrow();});
 });

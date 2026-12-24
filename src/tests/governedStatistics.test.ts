@@ -44,3 +44,30 @@ describe("R13a SciPy 1.17.0 independently calculated golden comparisons",()=>{
   expect(()=>anovaExact([{label:"A",values:[1,1]},{label:"B",values:[2,3]},{label:"C",values:[3,4]}])).toThrow(/variance/);expect(()=>anovaExact([{label:"A",values:[1,2]},{label:"B",values:[2,3]}])).toThrow();expect(()=>anovaExact([{label:"A",values:[1,2]},{label:"A",values:[2,3]},{label:"C",values:[3,4]}])).toThrow();
  });
 });
+
+import {mannWhitneyGoverned,wilcoxonGoverned,kruskalWallisGoverned} from "../lib/governedStatistics";
+describe("R13b independent SciPy 1.17.0 nonparametric goldens",()=>{
+ it("Mann–Whitney exact no ties and exact tied conditional enumeration; direction and asymptotic reference",()=>{
+  const a=mannWhitneyGoverned([1,3,5],[2,4,6,7]);expect(a.u1).toBe(3);expect(a.u2).toBe(9);expect(a.pValue).toBe(.4);expect(a.permutationCount).toBe(35);expect(a.rankBiserial).toBe(-.5);expect(a.probabilityOfSuperiority).toBe(.25);
+  const t=mannWhitneyGoverned([1,2,2,4],[2,3,3,5]);expect(t.u1).toBe(4);expect(t.pValue).toBeCloseTo(.2857142857142857,12);expect(t.permutationCount).toBe(70);expect(t.tieGroups).toBe(2);
+  const r=mannWhitneyGoverned([2,3,3,5],[1,2,2,4]);expect(r.u1).toBe(12);expect(r.rankBiserial).toBe(.5);expect(r.pValue).toBe(t.pValue);
+  const g=mannWhitneyGoverned(Array.from({length:20},(_,i)=>i%7),Array.from({length:18},(_,i)=>2+i%7));expect(g.u1).toBe(98);expect(g.pValue).toBeCloseTo(.016225229992255643,12);expect(g.rankBiserial).toBeCloseTo(-.4555555555555556,12);expect(g.permutationCount).toBeNull();expect(g.pMethod).toContain("Asymptotic");
+  const boundary=mannWhitneyGoverned(Array.from({length:15},(_,i)=>i),Array.from({length:15},(_,i)=>i+15));expect(boundary.permutationCount).toBe(155117520);expect(boundary.pValue).toBeCloseTo(1.28934500757877e-8,16);expect(mannWhitneyGoverned(Array.from({length:15},(_,i)=>i),Array.from({length:16},(_,i)=>i+15)).pValue).toBeCloseTo(2.316463851638489e-6,12);
+  expect(()=>mannWhitneyGoverned([1,1],[1,1])).toThrow(/tied/);expect(()=>mannWhitneyGoverned([1],[2,3])).toThrow();expect(()=>mannWhitneyGoverned([1,NaN],[2,3])).toThrow();
+ });
+ it("Wilcoxon exact non-ties, tied ranks with zeros omitted, direction and asymptotic reference",()=>{
+  const a=wilcoxonGoverned([1,-2,3,-4,5],[0,0,0,0,0]);expect(a.w).toBe(6);expect(a.pValue).toBe(.8125);expect(a.rankBiserial).toBeCloseTo(.2,12);expect(a.permutationCount).toBe(32);
+  const d=[0,1,-1,2,-2,3],t=wilcoxonGoverned(d,d.map(()=>0));expect(t.w).toBe(5);expect(t.pValue).toBe(.6875);expect(t.zeroDifferences).toBe(1);expect(t.positiveRankSum).toBe(10);expect(t.negativeRankSum).toBe(5);expect(t.rankBiserial).toBeCloseTo(1/3,12);expect(t.nNonzero).toBe(5);
+  const r=wilcoxonGoverned(d.map(()=>0),d);expect(r.rankBiserial).toBeCloseTo(-1/3,12);expect(r.pValue).toBe(t.pValue);
+  const v=Array.from({length:35},(_,i)=>(i%2?-1:1)*(i%7+1)),g=wilcoxonGoverned(v,v.map(()=>0));expect(g.w).toBe(306);expect(g.pValue).toBeCloseTo(.8890150073210608,12);expect(g.permutationCount).toBeNull();expect(g.rankBiserial).toBeCloseTo(.02857142857142857,12);
+  const at30=Array.from({length:30},(_,i)=>(i%2?-1:1)*(i+1)),at31=[...at30,31];expect(wilcoxonGoverned(at30,at30.map(()=>0)).pValue).toBeCloseTo(.8871948085725307,12);expect(wilcoxonGoverned(at31,at31.map(()=>0)).pValue).toBeCloseTo(.8831524731134037,12);
+  expect(()=>wilcoxonGoverned([0,0],[0,0])).toThrow(/nonzero/);expect(()=>wilcoxonGoverned([0,1],[0,0])).toThrow(/nonzero/);expect(()=>wilcoxonGoverned([1,2],[1])).toThrow();
+ });
+ it("Kruskal–Wallis tied and untied SciPy chi-square approximation; all tied and small group reject",()=>{
+  const make=(values:number[][])=>values.map((v,i)=>({label:String(i),values:v}));
+  const t=kruskalWallisGoverned(make([[1,2,3,4,5],[4,5,6,7,8],[6,7,8,9,10]]));expect(t.h).toBeCloseTo(9.641081081081081,12);expect(t.pValue).toBeCloseTo(.008062427891900086,12);expect(t.rankAdjustedEffect).toBeCloseTo(.6367567567567568,12);expect(t.df).toBe(2);expect(t.totalCount).toBe(15);expect(t.tieCorrection).toBeLessThan(1);
+  const u=kruskalWallisGoverned(make([[1,3,5,7,9],[2,4,6,8,10],[11,12,13,14,15]]));expect(u.h).toBeCloseTo(9.5,12);expect(u.pValue).toBeCloseTo(.008651695203120634,12);expect(u.rankAdjustedEffect).toBeCloseTo(.625,12);expect(u.tieCorrection).toBe(1);
+  const v=kruskalWallisGoverned(make([[1,2,3,4,5],[1,2,3,4,5],[1,2,3,4,5]]));expect(v.h).toBe(0);expect(v.pValue).toBe(1);expect(v.rankAdjustedEffect).toBeLessThan(0);
+  expect(()=>kruskalWallisGoverned(make([[1,1,1,1,1],[1,1,1,1,1],[1,1,1,1,1]]))).toThrow(/tied/);expect(()=>kruskalWallisGoverned(make([[1,2],[1,2,3,4,5],[1,2,3,4,5]]))).toThrow(/five/);
+ });
+});

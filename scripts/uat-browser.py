@@ -298,7 +298,10 @@ with sync_playwright() as pw:
         assert stats.get_by_label("Persisted analysis plan").locator("option[value=plan-unsupported-uat]").evaluate("e=>e.disabled===true")
         for planid,csv,stat,value,pval,word in [
             ("plan-paired-uat","first,second\n8,6\n12,9\n7,8\n15,11\n9,6","t",2.5574480523640246,.06280761100070112,"first minus second measurement"),
-            ("plan-anova-uat","score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C","f",9.729253706889486,.004507609728796469,"omnibus")]:
+            ("plan-anova-uat","score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C","f",9.729253706889486,.004507609728796469,"omnibus"),
+            ("plan-mann-uat","score,group\n1,A\n2,A\n2,A\n4,A\n2,B\n3,B\n3,B\n5,B","u1",4,.2857142857142857,"Mann"),
+            ("plan-wilcoxon-uat","first,second\n0,0\n1,0\n0,1\n2,0\n0,2\n3,0","w",5,.6875,"Wilcoxon"),
+            ("plan-kruskal-uat","score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C","h",9.641081081081081,.008062427891900086,"Kruskal")]:
             stats.get_by_label("Persisted analysis plan").select_option(planid)
             stats.get_by_label("CSV file").set_input_files({"name":planid+".csv","mimeType":"text/csv","buffer":csv.encode()})
             stats.get_by_label("Data origin").select_option("Synthetic")
@@ -325,7 +328,7 @@ with sync_playwright() as pw:
             w=api(a,OWNER,"analysis/result-wording",{"analysisId":run_id})
             assert word in w["wording"]["text"] and "Synthetic input fixture only" in w["wording"]["text"]
             mp=api(a,OWNER,"manuscript/methods-preview",{"sectionId":"sec-3","questionId":"rq-uat","analysisId":run_id})
-            assert ("second matched measurement" in mp["assembly"]["text"])==(stat=="t")
+            assert ("second matched measurement" in mp["assembly"]["text"])==(stat in ["t","w"])
             api(b,OWNER,"analysis/execute",{"id":run_id},403)
             check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
             stats.get_by_role("button",name="Start separate proposal").click()
