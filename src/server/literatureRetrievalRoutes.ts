@@ -818,3 +818,20 @@ export async function resolveSystematicDocument(ctx:Context,tx:WorkflowTransacti
  if(doc.sourceId!==sourceId)return error("Document belongs to a different source.");
  return {proposalOperationId:op,sourceId,returnedSourceId:doc.returnedSourceId,sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkCount:doc.chunks.length};
 }
+
+
+// Exact public search methods and current accepted finding provenance, no raw passage export.
+export async function resolveSystematicSearchMethods(ctx:Context,tx:WorkflowTransaction,op:string){
+ const {approval,project}=await verifyApproval(ctx,tx,op),run=await readRetrievalRun(ctx,tx,op);
+ if(project.projectType!=="Systematic review"||!run?.result||!run.resultDigest||run.state!=="Completed")return error("Current systematic retrieval required.");
+ return JSON.parse(JSON.stringify({proposalOperationId:op,planDigest:approval.planDigest,providers:approval.plan.providers,providerSyntax:approval.plan.providerSyntax,filters:approval.plan.filters,startedAt:run.result.startedAt,completedAt:run.result.completedAt,resultDigest:run.resultDigest,providerStatuses:run.result.searchExecution.providerExecutions.map(x=>({provider:x.provider,status:x.status,count:x.count}))}));
+}
+export async function resolveSystematicFindingClaim(ctx:Context,tx:WorkflowTransaction,project:ProjectState,claimId:string,sectionTitle:string,timestamp:string){
+ if(project.projectType!=="Systematic review")return error("Systematic review project required.");
+ const {claim,p,direct,context}=await approvedDraftClaim(ctx,tx,project,claimId,sectionTitle,timestamp);
+ if(!direct.length||direct.some(x=>!x.systematicProof)||context.some(x=>!x.binding.systematicProof))return error("Exact systematic included report proof required.");
+ if(/\b(?:p\s*[<=>]\s*\d|statistically significant|meta-analysis (?:showed|found|proved)|causal(?:ly)? proves|proves causation|generaliz(?:able|es) to)\b/i.test(claim.claimText))return error("No unsupported meta-analytic, causal or generalization claim in review findings.");
+ const safe=(x:EvidenceBinding)=>{const {exactPassage,...rest}=x;return rest;};
+ const citations=direct.map(e=>{const s=project.sources.find(x=>x.id===e.sourceId);if(!s||!s.governedVerification||!s.doi||normalizeDoi(s.doi)!==normalizeDoi(e.sourceDoi||""))return error("Current exact source citation required.");return {sourceId:s.id,title:s.title,authors:s.authors,year:s.year??null,venue:s.journalOrVenue,doi:normalizeDoi(s.doi),sourceCheckId:e.sourceCheckId,sourceDigest:s.governedVerification.sourceDigest};});
+ return {claimId:claim.id,claimDigest:digest(claim),claimProposalId:p.proposalId,text:claim.claimText,directEvidence:direct.map(safe),contextEvidence:context.map(x=>({relationship:x.relationship,binding:safe(x.binding)})),citations};
+}

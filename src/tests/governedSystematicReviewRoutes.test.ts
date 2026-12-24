@@ -1,3 +1,4 @@
+import {previewSystematicDraft,createSystematicDraft,reviewSystematicDraft,inspectSystematicDraft,resolvePublicationSystematicDraft} from "../server/governedSystematicDraftRoutes";
 import {createHash} from "node:crypto";
 import {describe,it,expect} from "vitest";
 import {createEmptyProject} from "../data/demoProject";
@@ -91,10 +92,27 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  const contradiction=await proposeGovernedClaim(f.ctx,{...claimInput,proposalKey:"systematic-contradiction",claimText:"Synthetic assertion with reported conflict.",evidenceLinks:[{evidenceId:ev.evidence.evidenceId,relationship:"Contradicts",rationale:"Explicit reported synthetic discrepancy"}],...revision()});
  expect(contradiction.proposal.assessment.status).toBe("Contradiction reported");
  await expect(decideGovernedClaim(f.ctx,{proposalId:contradiction.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Cannot approve reported conflict",...revision()})).rejects.toThrow(/contradiction/i);
+ const resultInput={...claimInput,proposalKey:"systematic-findings-001",claimText:"The synthetic report is a test fixture.",manuscriptSection:"Results",...revision()};
+ const resultClaim=await proposeGovernedClaim(f.ctx,resultInput),approved=await decideGovernedClaim(f.ctx,{proposalId:resultClaim.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Exact review-only finding",...revision()});
+ const resultClaimId=String((approved.disposition as Record<string,unknown>).claimId);
+ const mi={kind:"Methods",sectionId:"sec-3",reviewId:r.id,claimIds:[]};
+ const ri={kind:"Results",sectionId:"sec-4",reviewId:r.id,claimIds:[resultClaimId]};
+ await expect(previewSystematicDraft(f.reviewer,mi)).rejects.toThrow(/owner/);
+ await expect(previewSystematicDraft(f.ctx,{...ri,claimIds:[String(claim.proposal.proposalId)]})).rejects.toThrow(/selections/);
+ const methods=await previewSystematicDraft(f.ctx,mi),results=await previewSystematicDraft(f.ctx,ri);
+ expect(methods.assembly.text).toContain("Independent title/metadata screening");expect(results.assembly.text).toContain("1 not retrieved");expect(results.assembly.text).toContain("Unique study count: not established");expect(results.assembly.text).toContain("The synthetic report is a test fixture.");
+ expect(results.assembly.citations).toHaveLength(1);expect(JSON.stringify(results.assembly)).not.toContain(bytes.toString());
+ const make=async(i:any,v:any,key:string)=>createSystematicDraft(f.ctx,{...i,inputDigest:v.inputDigest,confirmedExactInputs:true,confirmedLimitations:true,rationale:"Exact review wording and limitations",draftKey:key,parentDraftId:null,...revision()});
+ const md=await make(mi,methods,"systematic-methods-draft"),rd=await make(ri,results,"systematic-results-draft");
+ await expect(f.store.transaction(t=>resolvePublicationSystematicDraft(f.ctx,t,rd.draft.id,rd.draftDigest))).rejects.toThrow(/reviewed/);
+ for(const dd of [md,rd])await reviewSystematicDraft(f.ctx,{draftId:dd.draft.id,draftDigest:dd.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Separate systematic section review",...revision()});
+ expect((await f.store.transaction(t=>resolvePublicationSystematicDraft(f.ctx,t,rd.draft.id,rd.draftDigest))).draft.id).toBe(rd.draft.id);
  // New version of same approved source is not included by the existing review.
  const d2=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v2",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
  await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,documentIds:[d2.document.documentId]})).rejects.toThrow(/not a currently included/);
  await revokeSystematicReview(f.ctx,{id:r.id,reason:"Revoke the systematic cohort"});
+ expect((await inspectSystematicDraft(f.ctx,{draftId:rd.draft.id})).current).toBe(false);
+ await expect(f.store.transaction(t=>resolvePublicationSystematicDraft(f.ctx,t,rd.draft.id,rd.draftDigest))).rejects.toThrow(/revoked/);
  expect((await inspectGovernedClaim(f.ctx,{proposalId:claim.proposal.proposalId})).currentStatus).toMatch(/Hold/);
  await expect(proposeGovernedClaim(f.ctx,claimInput)).rejects.toThrow(/revoked/);
  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw search"});await expect(inspectSystematicReview(f.reviewer,{id:r.id})).rejects.toThrow(/revoked/);
