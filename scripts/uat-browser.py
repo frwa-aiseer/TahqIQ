@@ -143,7 +143,7 @@ def verify_review_archive(path,mode,selected=False):
         assert len(manifest["selectedSections"])==len(exact_sections)==6
         ledger=[]
         for sec,para in zip(manifest["selectedSections"],exact_sections):
-            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==1
+            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(2 if mode=="quantitative" and sec["kind"]=="Results" else 1)
             assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
             raw=(para.text or "").encode("utf-16-le")
             ids=set()
@@ -158,6 +158,13 @@ def verify_review_archive(path,mode,selected=False):
         if mode=="quantitative":
             assert any(r["value"]==12 and r["sourceType"]=="VERIFIED_SOURCE" and r["evidencePassageId"] for r in ledger)
             assert any(r["sourceType"]=="ANALYSIS_OUTPUT" for r in ledger)
+            computed=[r for r in ledger if r.get("fieldPath")]
+            for f in ("n1","n2","mean1","mean2","meanDifference","t","df","pValue","ciLower","ciUpper"):
+                assert any(r["fieldPath"]=="numericResults."+f and r["verificationState"]=="Verified" and r["measure"] and r["planHash"] and r["algorithmVersion"] for r in computed),f
+            assert any(r["fieldPath"]=="parameters.interval" and r["rawToken"]=="95%" and r["unit"]=="Percent" for r in computed)
+            assert all(r["verificationState"]=="Unverified" for r in ledger if r["sourceType"]=="ANALYSIS_OUTPUT" and not r.get("fieldPath"))
+            check("actual quantitative archive numeric Results each named comparison field, exact receipt, measure and unit bound",True)
+
         if mode=="systematic":assert any(r["sourceType"]=="SYSTEMATIC_FLOW" for r in ledger)
         assert "exactPassage" not in json.dumps(manifest)
         check("actual "+mode+" six-section numeric ledger exact byte-offset context and immutable reviewed receipt binding",True)

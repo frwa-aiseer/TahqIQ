@@ -35,3 +35,42 @@ describe("server-derived exact reviewed numeric evidence",()=>{
   expect(()=>deriveNumericEvidence({...base,text:"12 ".repeat(513),spans:[]})).toThrow(/bounded section/);
  });
 });
+
+describe("R31a exact named numerical fields",()=>{
+ const make=(algorithmVersion:string,numericResults:Record<string,number>,paragraph1:string,paragraph2:string,parameters:Record<string,unknown>,secondMeasurementVariable?:string)=>{
+  const exactText=["Synthetic fixture only.",paragraph1,paragraph2,"Limitations."].join("\n\n"),text=exactText+" [A1]";
+  const link={start:0,end:exactText.length,exactText,analysisId:"run",datasetHash:"dataset",resultHash:"result",wordingDigest:"wording",dataKind:"Synthetic",wording:{outcomeVariable:"score",algorithmVersion,planHash:"plan",numericResults,parameters,secondMeasurementVariable}};
+  return {text,links:[link]};
+ };
+ it("distinguishes equal count/mean and numeric labels, exact field position and interval configuration",()=>{
+  const d=make("welch-student-t-beta-v2",{n1:12,n2:12,mean1:12,mean2:12,meanDifference:0,t:0,df:22,pValue:1,ciLower:-1.5,ciUpper:1.5},'For the supplied outcome score, group "12" had n=12 and mean=12, and group "2026" had n=12 and mean=12.','The local Welch independent-samples comparison (first minus second group) returned mean difference=0, t=0, degrees of freedom=22, and two-sided p=1. The recorded 95% Student-t interval was [-1.5, 1.5].',{interval:"95% Student-t"});
+  const records=deriveNumericEvidence({...base,text:d.text,fieldVersion:2,spans:resultNumericSpans(d,2)}).records;
+  const twelve=records.filter(r=>r.value===12);
+  expect(twelve.map(r=>r.fieldPath)).toEqual([null,"numericResults.n1","numericResults.mean1","numericResults.n2","numericResults.mean2"]);
+  expect(twelve[0].verificationState).toBe("Unverified");
+  expect(twelve[1].unit).toBe("Count");expect(twelve[2].unit).toContain("physical unit not independently established");
+  expect(records.find(r=>r.value===2026)).toMatchObject({fieldPath:null,verificationState:"Unverified"});
+  expect(records.find(r=>r.fieldPath==="parameters.interval")).toMatchObject({rawToken:"95%",unit:"Percent",measure:"Method interval level"});
+  expect(records.find(r=>r.fieldPath==="numericResults.ciLower")).toMatchObject({value:-1.5,receiptDigest:"result",analysisRunId:"run",planHash:"plan"});
+  const bad=structuredClone(d);bad.links[0].wording.numericResults.mean1=11;
+  expect(()=>resultNumericSpans(bad,2)).toThrow(/differs from its named immutable field/);
+  const edited=structuredClone(d);edited.text=edited.text.replace("and mean=12","and voltage=12");edited.links[0].exactText=edited.text.split(" [A1]")[0];edited.links[0].end=edited.links[0].exactText.length;
+  expect(()=>resultNumericSpans(edited,2)).toThrow(/grammar mismatch/);
+  expect(deriveNumericEvidence({...base,text:d.text,spans:resultNumericSpans(d)}).schemaVersion).toBe(1);
+ });
+ it("binds paired measurement identities, signed effect and p underflow without inventing a zero probability token",()=>{
+  const d=make("paired-t-student-beta-v1",{nPairs:12,mean1:5,mean2:3,meanDifference:2,t:22,df:11,pValue:0,ciLower:1,ciUpper:3,cohensDz:0.5},'For 12 supplied complete matched rows, first measurement "score" had mean=5 and second measurement "second" had mean=3.','The paired-samples Student-t comparison (first minus second measurement) returned mean difference=2, t=22, degrees of freedom=11, two-sided p-value below numerical representation, 95% Student-t interval [1, 3], and signed Cohen\'s dz=0.5.',{interval:"95% Student-t interval on paired differences"},"second");
+  const records=deriveNumericEvidence({...base,text:d.text,fieldVersion:2,spans:resultNumericSpans(d,2)}).records;
+  expect(records.find(x=>x.fieldPath==="numericResults.mean2")).toMatchObject({variableName:"second",value:3});
+  expect(records.find(x=>x.fieldPath==="numericResults.cohensDz")).toMatchObject({unit:"Dimensionless",value:0.5});
+  expect(records.some(x=>x.fieldPath==="numericResults.pValue")).toBe(false);
+ });
+ it("binds bootstrap seed, replicate count and uncertainty, not a manufactured observation or p-value",()=>{
+  const d=make("bootstrap-mulberry32-rejection-r7-v1",{group1Count:12,group2Count:12,observedDifference:2,bootstrapStandardError:0.8,percentileLower95:-0.1,percentileUpper95:3.1},'The supplied inputs for outcome score contained 12 values in group "a" and 12 values in group "b"; the input mean difference (first minus second group) was 2.','The nonparametric independent-group bootstrap used seed 12 and 100 simulated resamples. The recorded bootstrap standard error was 0.8 and 95% R7 percentile interval [-0.1, 3.1].',{seed:12,replicates:100,interval:"95% percentile (R7)"});
+  const records=deriveNumericEvidence({...base,text:d.text,fieldVersion:2,spans:resultNumericSpans(d,2)}).records;
+  expect(records.find(x=>x.fieldPath==="parameters.seed")).toMatchObject({value:12,unit:"Configuration identifier"});
+  expect(records.find(x=>x.fieldPath==="parameters.replicates")).toMatchObject({value:100,measure:"Simulated resample count",unit:"Count"});
+  expect(records.find(x=>x.fieldPath==="numericResults.percentileLower95")).toMatchObject({value:-0.1});
+  expect(records.some(x=>x.fieldPath==="numericResults.pValue")).toBe(false);
+ });
+});
