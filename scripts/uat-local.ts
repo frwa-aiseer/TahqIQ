@@ -5,6 +5,7 @@ import {parseCsvTextToDataset} from "../src/lib/datasetIngestion";
 import {boundAgentRuntime} from "../src/server/agentRuntimeRegistry";
 import {createServer as createHttpServer} from "node:http";
 import {LocalGeneralLlmEndpointAdapter} from "../src/server/localModelProviders";
+import {assertLocalWriterConsent} from "../src/server/literatureRetrievalRoutes";
 import {assertEditorialModelConsent} from "../src/server/governedEditorialRoutes";
 import {assertGenericConsent} from "../src/server/governedGenericAiRoutes";
 import {createGovernedAiLedger,assertPublicModelConsent} from "../src/server/governedAiLedger";
@@ -79,31 +80,35 @@ const localFixture=createHttpServer(async(req,res)=>{
  if(req.method==="GET"&&req.url==="/health"){res.end(JSON.stringify({status:"healthy"}));return;}
  if(req.method!=="POST"||req.url!=="/v1/chat/completions"){res.statusCode=404;res.end("{}");return;}
  try{const chunks:Buffer[]=[];for await(const c of req)chunks.push(Buffer.from(c));const body=JSON.parse(Buffer.concat(chunks).toString());const input=JSON.parse(body.messages[1].content);
- if(body.model!==genericModel||body.max_tokens!==(input.kind==="editorial-priority"?128:1200)||body.stream!==false||body.response_format?.type!=="json_object"||!["intake","methodology","editorial-priority"].includes(input.kind)||!input.allowed)throw Error("Invalid exact local request.");
+ if(body.model!==genericModel||body.max_tokens!==(["editorial-priority","literature-arrangement"].includes(input.kind)?128:1200)||body.stream!==false||body.response_format?.type!=="json_object"||!["intake","methodology","editorial-priority","literature-arrangement"].includes(input.kind)||!input.allowed)throw Error("Invalid exact local request.");
  if(input.kind==="editorial-priority"&&(Object.keys(input).sort().join("|")!=="allowed|kind"||!Array.isArray(input.allowed)||!input.allowed.length||input.allowed.some((x:any)=>Object.keys(x).sort().join("|")!=="key|state"||!["readability","word-limit","repetition","scientific-review"].includes(x.key)||!["Needs review","Needs action","Not established"].includes(x.state))))throw Error("Unexpected raw or unbounded editorial checklist.");
- genericCalls++;const candidate=input.kind==="editorial-priority"?{priorityCheckIds:input.allowed.map((x:any)=>x.key).reverse()}:input.kind==="intake"?{...input.allowed,proposals:input.allowed.proposals.slice(0,2)}:input.allowed;
+ genericCalls++;const candidate=input.kind==="literature-arrangement"?{orderedClaimKeys:input.allowed.map((x:any)=>x.key)}:input.kind==="editorial-priority"?{priorityCheckIds:input.allowed.map((x:any)=>x.key).reverse()}:input.kind==="intake"?{...input.allowed,proposals:input.allowed.proposals.slice(0,2)}:input.allowed;
  res.end(JSON.stringify({model:genericModel,choices:[{message:{content:JSON.stringify(candidate)},finish_reason:"stop"}],usage:{prompt_tokens:100,completion_tokens:30,total_tokens:130}}));
  }catch{res.statusCode=400;res.end(JSON.stringify({error:"Synthetic fixture request rejected."}));}
 });
 await new Promise<void>(resolve=>localFixture.listen(0,"127.0.0.1",resolve));
 const localAddress=localFixture.address();if(!localAddress||typeof localAddress==="string"||localAddress.address!=="127.0.0.1")throw Error("Numeric loopback fixture required.");
 const genericEndpoint="http://127.0.0.1:"+localAddress.port;
+const actualKinds=new Set<string>();
 const actualLocalFetch:typeof fetch=async(input,init)=>{
  const url=String(input);if(url===actualLocalEndpoint+"/health"&&init?.method==="GET")return fetch(input,init);
- if(url!==actualLocalEndpoint+"/v1/chat/completions"||init?.method!=="POST"||actualLocalCalls!==0)throw Error("Only one exact local inference call is permitted.");
+ if(url!==actualLocalEndpoint+"/v1/chat/completions"||init?.method!=="POST"||actualLocalCalls>=2)throw Error("Only two exact bounded local inference calls are permitted.");
  const b=JSON.parse(String(init.body)),d=JSON.parse(b.messages[1].content);
- if(b.model!==actualLocalModel||b.temperature!==0||b.max_tokens!==128||b.stream!==false||b.response_format?.type!=="json_object"||b.tools!==undefined||b.messages.length!==2||d.kind!=="editorial-priority"||Object.keys(d).sort().join("|")!=="allowed|kind"||!Array.isArray(d.allowed)||!d.allowed.length||d.allowed.some((x:any)=>Object.keys(x).sort().join("|")!=="key|state"||!["readability","word-limit","repetition","scientific-review"].includes(x.key)||!["Needs review","Needs action","Not established"].includes(x.state)))throw Error("Local request exceeds exact static checklist scope.");
+ if(b.model!==actualLocalModel||b.temperature!==0||b.max_tokens!==128||b.stream!==false||b.response_format?.type!=="json_object"||b.tools!==undefined||b.messages.length!==2||!["editorial-priority","literature-arrangement"].includes(d.kind)||actualKinds.has(d.kind)||Object.keys(d).sort().join("|")!=="allowed|kind"||!Array.isArray(d.allowed)||!d.allowed.length)throw Error("Local request exceeds exact bounded synthetic scope.");
+ if(d.kind==="editorial-priority"&&d.allowed.some((x:any)=>Object.keys(x).sort().join("|")!=="key|state"||!["readability","word-limit","repetition","scientific-review"].includes(x.key)||!["Needs review","Needs action","Not established"].includes(x.state)))throw Error("Local checklist request exceeds exact scope.");
+ if(d.kind==="literature-arrangement"&&(d.allowed.length!==2||d.allowed.some((x:any,i:number)=>Object.keys(x).sort().join("|")!=="citationLabels|claimText|key"||x.key!=="c"+(i+1)||!["The experiment concerns crop irrigation.","The synthetic fixture recorded 12 plot labels."].includes(x.claimText)||JSON.stringify(x.citationLabels)!=='["S1"]')||new Set(d.allowed.map((x:any)=>x.claimText)).size!==2))throw Error("Only exact two synthetic approved claim statements and literal citation labels may enter this test.");
+ actualKinds.add(d.kind);
  actualLocalCalls++;const res=await fetch(input,init),r=await res.clone().json();
  if(!res.ok||r.model!==actualLocalModel||r.choices?.length!==1||r.choices[0].finish_reason!=="stop"||!Number.isSafeInteger(r.usage?.prompt_tokens)||!Number.isSafeInteger(r.usage?.completion_tokens)||r.usage.completion_tokens<1||r.usage.total_tokens!==r.usage.prompt_tokens+r.usage.completion_tokens)throw Error("Actual inference identity/completion/usage mismatch.");
- console.log("ACTUAL LOCAL MODEL response (synthetic static IDs only):",JSON.stringify({model:r.model,usage:r.usage,content:r.choices[0].message.content}));
+ console.log("ACTUAL LOCAL MODEL response (bounded synthetic checklist/approved claims):",JSON.stringify({kind:d.kind,model:r.model,usage:r.usage,content:r.choices[0].message.content}));
  return res; // no modification, no fixture output
 };
 const server=await startServer({
  genericGateway:async req=>{
   if(req.body.requestKey==="uat-unavailable-local")throw Error("Local model Not Configured (synthetic fixture).");
-  const actual=actualLocalMode&&req.path.endsWith("/publication/editorial-critic-generate"),modelId=actual?actualLocalModel:genericModel,endpoint=actual?actualLocalEndpoint:genericEndpoint;
+  const actual=actualLocalMode&&(req.path.endsWith("/publication/editorial-critic-generate")||req.path.endsWith("/manuscript/local-writer-generate")),modelId=actual?actualLocalModel:genericModel,endpoint=actual?actualLocalEndpoint:genericEndpoint;
   const p=new LocalGeneralLlmEndpointAdapter({providerId:"local-general-llm",capability:"General LLM",model:modelId,endpoint,...(actual?{fetchImpl:actualLocalFetch}:{} )});await p.checkHealth();if(p.getStatus().state!=="Healthy")throw Error("Local endpoint unavailable; no fallback.");
-  const ledger=createGovernedAiLedger(req.projectAuth!.projectRef,(p,a)=>{assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);});
+  const ledger=createGovernedAiLedger(req.projectAuth!.projectRef,(p,a)=>{assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertLocalWriterConsent(p,a,req.body);});
   return new AiGateway(createModelRouterFromEnv({TEHQIQ_OPENROUTER_ENABLED:"false"}),new Map([[p.id,p]]),new PrivacyAwareTaskRouter("Local-Only",[{providerId:p.id,location:"Local",available:true,models:{FAST:modelId,MAIN:modelId,REVIEW:modelId}}]),new AiBudgetGuard({version:actual?"uat-actual-local-zero-service-fees":"uat-zero-cost-generic-fixture",effectiveAt:"2026-01-01",entries:[{provider:p.id,model:modelId,inputUsdPerMillionTokens:0,outputUsdPerMillionTokens:0}]},{softLimitUsd:1,hardLimitUsd:1,maxProviderCallsPerRequest:1,maxAgentLoopIterations:5,minimumRemainingUsdByTier:{}},budget),ledger.record,undefined,undefined,undefined,ledger.begin,boundAgentRuntime({projectId:req.projectAuth!.projectId,actorUid:req.projectAuth!.actor.uid,actorEmail:req.projectAuth!.actor.email,role:req.projectAuth!.role},true));
  },
 
@@ -118,7 +123,7 @@ try{
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
  if(process.env.TEHQIQ_UAT_CONCURRENCY_ONLY==="1"){if(modelCalls||retrievalCalls||registryCalls||suggestionCalls||genericCalls)throw Error("Focused concurrency test called a provider.");console.log("Focused concurrency-only: zero fixture or real provider calls.");}
  else {
- if(modelCalls!==6||retrievalCalls!==5||registryCalls!==5||suggestionCalls!==2||genericCalls!==(actualLocalMode?4:5)||actualLocalCalls!==(actualLocalMode?1:0))throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls} actualLocal=${actualLocalCalls}`);
+ if(modelCalls!==6||retrievalCalls!==5||registryCalls!==5||suggestionCalls!==2||genericCalls!==(actualLocalMode?4:6)||actualLocalCalls!==(actualLocalMode?2:0))throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls} actualLocal=${actualLocalCalls}`);
  const files=await db.collection("projects/uat-owner-project/privateFiles").get();
  if(files.size!==1)throw Error("Expected one real private file receipt.");
  const f=files.docs[0].data(),audit=await db.collection("projects/uat-owner-project/privateFileAudits").get();
@@ -207,6 +212,12 @@ try{
  const actualTransitions=await db.collection("projects/uat-owner-project/stateTransitions").get();
  for(const kind of ["GOVERNED_SOURCE_VERIFIED","GOVERNED_CLAIM_VERIFIED","GOVERNED_PASSAGE_VERIFIED"]){const record=actualTransitions.docs.find(d=>d.data().transitionType===kind)?.data();if(!record||!record.immutable||!record.trustedServerCreated||record.actorUid!==owner.uid||!record.entityId||!record.reason||!Array.isArray(record.evidenceRecordIds)||! /^[a-f0-9]{64}$/.test(record.beforeHash||"")||! /^[a-f0-9]{64}$/.test(record.afterHash||"")||record.beforeHash===record.afterHash)throw Error("Missing immutable authoritative transition lineage: "+kind);}
  console.log("Actual source, passage and claim state-transition records independently checked; other current approvals use exact authoritative receipts and immutable operation audits. Final lock/official ethics/submission remain disabled.");
+ const writers=await db.collectionGroup("localWriterProposals").get();if(writers.size!==1)throw Error("Expected one exact actual writer proposal.");
+ const writer=writers.docs[0],wr=writer.data(),w=wr.record,wrev=(await writer.ref.collection("decisions").doc("review").get()).data()!;
+ const wd=(await db.doc("projects/uat-owner-project/aiGatewayDispositions/"+w.binding.traceId).get()).data()!,we=(await db.doc("projects/uat-owner-project/aiGatewayEvents/"+w.binding.eventId).get()).data()!,wo=(await db.doc("projects/uat-owner-project/aiOutputArtifacts/"+w.binding.artifactId).get()).data()!;
+ if(wr.proposalDigest!==digestWorkflowPayload(w)||w.state!=="Proposed"||w.sourceMutation!==false||w.scientificApproval!==false||wrev.decision!=="Accepted"||wd.record.domain!=="literature-arrangement"||wd.record.humanDecisionDigest!==digestWorkflowPayload(wrev)||wd.receiptDigest!==digestWorkflowPayload(wd.record)||we.status!=="Succeeded"||we.outputDigest!==digestWorkflowPayload(wo)||digestWorkflowPayload(wo.data)!==digestWorkflowPayload(w.candidate)||w.assembly.claimIds.length!==2||w.assembly.spans.some((sp:any)=>w.assembly.text.slice(sp.start,sp.end)!==sp.text||!sp.directEvidence.length||!sp.citationLabels.length)||JSON.stringify(w.assembly).includes("exactPassage")||!(w.assembly.text.includes("The experiment concerns crop irrigation.")&&w.assembly.text.includes("The synthetic fixture recorded 12 plot labels.")))throw Error("Exact local writer output, evidence/citation spans or owner disposition mismatch.");
+ if(actualLocalMode&&(w.model!==actualLocalModel||we.model!==actualLocalModel||we.promptVersion!=="local-exact-claim-arrangement-v1"||we.usage.outputTokens<1||we.usage.totalTokens!==we.usage.promptTokens+we.usage.outputTokens))throw Error("Actual writer model and usage not persisted.");
+ console.log("Actual Admin verified exact approved-claim arrangement, literal citation/claim span provenance and separate human disposition.");
  const critics=await db.collectionGroup("editorialCritics").get();if(critics.size!==2)throw Error("Expected exactly one successful and one unavailable priority receipt.");
  const readyCritic=critics.docs.find(d=>d.data().record.state==="Proposed")!,failedCritic=critics.docs.find(d=>d.data().record.state==="Failed")!,cr=readyCritic.data(),cRecord=cr.record,cf=failedCritic.data(),cReview=(await readyCritic.ref.collection("decisions").doc("review").get()).data()!;
  const cDisp=(await db.doc("projects/uat-owner-project/aiGatewayDispositions/"+cRecord.binding.traceId).get()).data()!,cEvent=(await db.doc("projects/uat-owner-project/aiGatewayEvents/"+cRecord.binding.eventId).get()).data()!,cOutput=(await db.doc("projects/uat-owner-project/aiOutputArtifacts/"+cRecord.binding.artifactId).get()).data()!;

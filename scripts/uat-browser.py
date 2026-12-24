@@ -371,6 +371,24 @@ def ui_literature(page,project,title,claims):
     for claim in claims:
         panel.get_by_text(claim,exact=True).locator("xpath=..").get_by_role("checkbox").check()
     expect(panel.get_by_role("button",name="Assemble exact draft")).to_be_disabled()
+    writer_id=None
+    if project==OWNER and len(claims)==2:
+        before=api(page,project,"publication/sections",{})["sections"]
+        local=panel.get_by_role("region",name="Local evidence-bound writing proposal")
+        expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
+        local.get_by_label("I authorize local-only processing",exact=False).check();local.get_by_role("button",name="Request evidence-bound arrangement").click()
+        expect(local.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
+        writer_id=local.get_by_label("Recover writing proposal ID").input_value()
+        proposal=api(page,project,"manuscript/local-writer-inspect",{"id":writer_id});asa=proposal["assembly"]
+        assert proposal["current"] and set(asa["claimIds"])==set(claims) and all(asa["text"][sp["start"]:sp["end"]]==sp["text"] and sp["citationLabels"] and sp["directEvidence"] for sp in asa["spans"]) and "exactPassage" not in json.dumps(asa)
+        assert "The experiment concerns crop irrigation." in asa["text"] and "The synthetic fixture recorded 12 plot labels." in asa["text"]
+        api(page,project,"manuscript/local-writer-decide",{"id":writer_id,"proposalDigest":"0"*64,"decision":"Accepted","confirmedArrangementOnly":True,"rationale":"Synthetic exact claim order only."},403)
+        local.get_by_label("I reviewed the exact claim arrangement only",exact=False).check();local.get_by_label("Arrangement disposition rationale").fill("Synthetic exact claim order reviewed only; no manuscript change.");local.get_by_role("button",name="Accept arrangement only").click()
+        expect(local.get_by_text("· Accepted",exact=False)).to_be_visible(timeout=30000)
+        after=api(page,project,"publication/sections",{})["sections"];assert after==before
+        ledger=api(page,project,"ai-ledger/inspect",{});assert any(x["agentId"]=="section-writer" and x["humanDecision"]["domain"]=="literature-arrangement" and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger["rows"])
+        expect(local.get_by_role("button",name="Load accepted order for separate draft")).to_be_enabled()
+        check("actual evidence-grounded local writer arrangement, literal citations and separate human acceptance; canonical head unchanged",True)
     panel.get_by_label("I selected exact approved claims",exact=False).check()
     panel.get_by_role("button",name="Assemble exact draft").click()
     expect(panel.get_by_text("Exact literature claim draft saved.",exact=False)).to_be_visible(timeout=30000)
@@ -382,6 +400,7 @@ def ui_literature(page,project,title,claims):
     expect(panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
     result=api(page,project,"manuscript/inspect",{"draftId":did})
     check("actual "+title+" Introduction UI exact claims only; five other section selectors deny legacy literature injection",result["current"] and result["draft"]["claimIds"]==claims and result["review"]["manuscriptApproved"] is False)
+    if writer_id: result["writerProposalId"]=writer_id
     return result
 
 def ui_results(page,project,approval):
@@ -817,6 +836,10 @@ with sync_playwright() as pw:
         gap_state=api(a,OWNER,"empirical/gap-inspect",{});gapid=gap_state["current"]["receipt"]["id"]
         check("actual empirical evidence-scoped no-established-gap decision and reaffirmed current question, exact source no raw passage",gapid.startswith("empgap-") and gap_state["current"]["receipt"]["assembly"]["evidence"][0]["evidenceId"]==eid and "exactPassage" not in json.dumps(gap_state))
         ld=ui_literature(a,OWNER,"UAT Owner Synthetic Research",[claim,numclaim])
+        writer_id=ld["writerProposalId"];historical=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});assert historical["current"] is False and historical["assembly"] is None
+        api(b,OWNER,"manuscript/local-writer-inspect",{"id":writer_id},403)
+        api(a,OWNER,"manuscript/local-writer-generate",{"sectionId":"optional-literature-review-v1","claimIds":[claim,numclaim],"requestKey":"uat-writer-wrong-section","confirmedLocalProcessing":True,**version(a)},403)
+        check("actual local writer receipt becomes historical after separate canonical draft; outsider and wrong-section claim denied",True)
         oldld=ld
         ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
         api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic revised literature draft reviewed",**version(a)})
@@ -1119,7 +1142,7 @@ with sync_playwright() as pw:
         lg.get_by_text("Agent availability and limitations",exact=True).click()
         lg.get_by_role("button",name="Check registered agent availability").click()
         expect(lg.get_by_text("21 registered agents · provider availability not established")).to_be_visible(timeout=30000)
-        expect(lg.get_by_text("section-writer · Agent unavailable",exact=True)).to_be_visible()
+        expect(lg.get_by_text("section-writer · Model proposal — configured provider required",exact=True)).to_be_visible()
         expect(lg.get_by_text("research-intake · Model proposal — configured provider required",exact=True)).to_be_visible()
         check("actual mounted owner agent availability labels configured-only and unavailable honestly",True)
         lg.get_by_role("button",name="Refresh server AI ledger").click()
@@ -2266,7 +2289,7 @@ with sync_playwright() as pw:
         api(b,newid,"ai-proposals/decide",{**methodbody,"proposalDigest":existing["proposalDigest"],**version(b,newid)},409)
         runtime=api(b,newid,"agent-runtime/inspect",{})
         assert runtime["status"]=="server-agent-runtime" and len(runtime["agents"])==21 and runtime["providerAvailability"]=="Not established by inventory"
-        byid={r["id"]:r for r in runtime["agents"]};assert len(byid)==21 and byid["research-intake"]["status"].startswith("Model proposal") and byid["section-writer"]["status"]=="Agent unavailable" and byid["qualitative-code-suggestion"]["status"].startswith("Fixture-tested")
+        byid={r["id"]:r for r in runtime["agents"]};assert len(byid)==21 and byid["research-intake"]["status"].startswith("Model proposal") and byid["section-writer"]["status"].startswith("Model proposal") and byid["qualitative-code-suggestion"]["status"].startswith("Fixture-tested")
         api(a,newid,"agent-runtime/inspect",{},403);api(b,newid,"agent-runtime/inspect",{"agentId":"section-writer"},400)
         check("actual authenticated agent inventory identifies available scoped and unavailable routes without model call or auto approval",all(r["scientificApproval"] is False and r["automaticNextAgent"] is None for r in runtime["agents"]))
         lg_read=api(b,newid,"ai-ledger/inspect",{});assert sum(1 for x in lg_read["rows"] if x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and x["humanDecision"]["current"])==2

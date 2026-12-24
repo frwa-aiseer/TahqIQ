@@ -34,7 +34,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution, manualSearchOutcome } from "./src/lib/searchExecution";
-import { inspectSystematicEvidenceCoverage, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, withdrawOptionalLiteratureReview, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
+import { inspectSystematicEvidenceCoverage, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, withdrawOptionalLiteratureReview, proposePublicLiteraturePlan,generateLocalWriter,inspectLocalWriter,decideLocalWriter,assertLocalWriterConsent } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -161,7 +161,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
-    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);});
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertLocalWriterConsent(p,a,req.body);});
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -619,6 +619,14 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};
       try{res.json(name==="generate"?await generateEditorialCritic(ctx,req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)):name==="inspect"?await inspectEditorialCritic(ctx,req.body):await decideEditorialCritic(ctx,req.body));}
       catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Editorial priority proposal failed safely; no fallback."});}
+    });
+  }
+
+  for(const name of ["generate","inspect","decide"]){
+    app.post("/api/projects/:projectId/manuscript/local-writer-"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
+      const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};
+      try{res.json(name==="generate"?await generateLocalWriter(ctx,req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)):name==="inspect"?await inspectLocalWriter(ctx,req.body):await decideLocalWriter(ctx,req.body));}
+      catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local literature arrangement failed safely; no fallback."});}
     });
   }
 

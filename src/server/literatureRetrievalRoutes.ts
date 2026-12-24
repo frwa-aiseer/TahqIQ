@@ -1,7 +1,7 @@
 import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
-import {prepareAiDisposition,exactGatewayOutput,type AiDispositionRecord} from "./governedAiDisposition";
+import {prepareAiDisposition,exactGatewayOutput,gatewayBinding,type AiReceiptBinding,type AiDispositionRecord} from "./governedAiDisposition";
 import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
@@ -19,7 +19,7 @@ import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } fro
 import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk, EvidenceRecord, TrustedTransitionIntegrity, ClaimItem, ClaimEvidenceLink, ClaimEvidenceRelationship, ClaimType } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
-import type { AiGateway, OpenRouterTrustBinding } from "./aiGateway";
+import {AiGatewayError,type AiGateway,type AiGatewayAttempt,type OpenRouterTrustBinding} from "./aiGateway";
 import { assertTrustedBootstrap, hashPrivilegedState, validateTrustedTransitionIntegrity } from "./trustedTransitions";
 
 type Context = { projectId: string; actor: WorkflowActorContext & { email: string | null }; store?: AtomicWorkflowStore };
@@ -985,3 +985,82 @@ export async function resolveSystematicFindingClaim(ctx:Context,tx:WorkflowTrans
 export async function resolveEmpiricalGapEvidence(ctx:Context,tx:WorkflowTransaction,project:ProjectState,evidenceId:string,timestamp:string){
  if(project.projectType!=="Original quantitative research"||project.dataSensitivity!=="Public"||!evidencePattern.test(evidenceId))return error("Exact Public empirical reviewed evidence required.");const b=await claimEvidenceBinding(ctx,tx,project,evidenceId,timestamp),{exactPassage,...safe}=b;return safe;
 }
+
+// R35a: local model can arrange whole approved claim paragraphs; the trusted
+// deterministic assembler owns every word, number, citation and evidence span.
+const localWriterPattern=/^writer-[a-f0-9]{48}$/;
+const localWriterPath=(ctx:Context,id:string)=>root(ctx.projectId)+"/localWriterProposals/"+id;
+const writerArtifact=(b:any)=>"approved-claims:"+digest({sectionId:b.sectionId,claimIds:b.claimIds,expectedVersion:b.expectedVersion,expectedRevision:b.expectedRevision});
+export function validateLocalWriterOrder(raw:unknown,keys:readonly string[]){
+ if(!exact(raw,["orderedClaimKeys"])||!Array.isArray(raw.orderedClaimKeys)||raw.orderedClaimKeys.length!==keys.length||new Set(raw.orderedClaimKeys).size!==keys.length||raw.orderedClaimKeys.some(x=>typeof x!=="string"||!keys.includes(x)))return error("Only a complete permutation of exact approved claim keys is permitted; invented or omitted content rejected.","INVALID_OPERATION_REQUEST");
+ return {orderedClaimKeys:raw.orderedClaimKeys as string[]};
+}
+export function assertLocalWriterConsent(p:Record<string,any>,a:AiGatewayAttempt,b:any){
+ if(a.agentId!=="section-writer")return;
+ if(!b||b.confirmedLocalProcessing!==true||p.dataSensitivity!=="Public"||p.isDemoProject||p.submissionState==="Submission Ready"||a.provider!=="local-general-llm"||a.includesRawUploads||a.sensitivity!=="Public"||a.inputArtifactIds.length!==1||a.inputArtifactIds[0]!==writerArtifact(b)||(p.version||1)!==b.expectedVersion||p.trustedTransitionIntegrity?.revision!==b.expectedRevision||!validateTrustedTransitionIntegrity(p as ProjectState).valid||!Array.isArray(b.claimIds)||b.claimIds.some((id:string)=>!(p.claims||[]).some((c:any)=>c.id===id&&c.state==="Verified"&&c.isResearcherApproved===true&&c.governedApproval?.actorUid===a.actorUid)))throw Error("Exact current Public approved claims and explicit local-only processing consent required.");
+}
+async function localWriterInput(ctx:Context,tx:WorkflowTransaction,sectionId:string,claimIds:string[],timestamp:string){
+ const project=await draftingProject(ctx,tx),assembled=await assembleDraft(ctx,tx,project,sectionId,claimIds,timestamp),head=await readPublicationDraftHead(ctx,tx,sectionId);
+ const allowed=claimIds.map((id,i)=>{const claim=project.claims!.find(c=>c.id===id)!,spans=assembled.spans.filter(s=>s.claimId===id);return {key:"c"+(i+1),claimText:claim.claimText,citationLabels:[...new Set(spans.flatMap(s=>s.citationLabels))]};});
+ // Claim wording is explicitly approved Public text, not a raw upload or passage.
+ if(allowed.some(x=>!x.claimText.trim()||x.claimText.length>1000||!x.citationLabels.length)||Buffer.byteLength(JSON.stringify(allowed),"utf8")>3600)return error("Choose fewer or shorter exact approved claims for the bounded local model.");
+ const snapshot={sectionId,sectionTitle:assembled.sectionTitle,claimIds,projectVersion:project.version||1,projectRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,headDigest:digest(head??null),assemblyDigest:digest(assembled),allowedDigest:digest(allowed)};
+ return {project,snapshot,allowed};
+}
+function safeWriterAssembly(a:Awaited<ReturnType<typeof assembleDraft>>){
+ const safe=(e:EvidenceBinding)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentId:e.documentId,documentHash:e.documentHash,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest});
+ return {sectionId:a.sectionId,sectionTitle:a.sectionTitle,claimIds:a.claimIds,text:a.text,citations:a.citations,spans:a.spans.map(s=>({sentenceId:s.sentenceId,text:s.text,start:s.start,end:s.end,claimId:s.claimId,claimDigest:s.claimDigest,claimProposalId:s.claimProposalId,citationLabels:s.citationLabels,directEvidence:s.directEvidence.map(safe),contextEvidence:s.contextEvidence.map(x=>({relationship:x.relationship,binding:safe(x.binding)}))})),limitations:[...a.limitations,"Local model arranged only whole approved claim keys. Exact text and citations assembled by server. Separate proposal only; canonical draft and scientific approval unchanged."]};
+}
+type LocalWriterSnapshot=Awaited<ReturnType<typeof localWriterInput>>["snapshot"];
+async function currentWriterAssembly(ctx:Context,tx:WorkflowTransaction,snapshot:LocalWriterSnapshot,candidate:ReturnType<typeof validateLocalWriterOrder>){
+ const s=await localWriterInput(ctx,tx,snapshot.sectionId,snapshot.claimIds,new Date().toISOString());
+ if(digest(s.snapshot)!==digest(snapshot))return error("Current approved claim, source, draft head or project version changed; proposal withheld.");
+ const order=validateLocalWriterOrder(candidate,s.allowed.map(x=>x.key)).orderedClaimKeys.map(key=>snapshot.claimIds[Number(key.slice(1))-1]);
+ return safeWriterAssembly(await assembleDraft(ctx,tx,s.project,snapshot.sectionId,order,new Date().toISOString()));
+}
+export async function generateLocalWriter(ctx:Context,body:unknown,makeGateway:()=>Promise<AiGateway>){
+ if(!exact(body,["sectionId","claimIds","requestKey","confirmedLocalProcessing","expectedVersion","expectedRevision"])||!boundedId(body.sectionId)||!Array.isArray(body.claimIds)||body.claimIds.length<2||body.claimIds.length>6||body.claimIds.some(c=>typeof c!=="string"||!actualClaimPattern.test(c))||new Set(body.claimIds).size!==body.claimIds.length||typeof body.requestKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.requestKey)||body.confirmedLocalProcessing!==true||!revisions(body))return error("Select 2–6 distinct exact approved literature claims, current saved version and explicit Public local-only consent.","INVALID_OPERATION_REQUEST");
+ const id="writer-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.requestKey}).slice(0,48),base=localWriterPath(ctx,id);
+ const {snapshot,allowed}=await requireStore(ctx).transaction(async tx=>{
+  const s=await localWriterInput(ctx,tx,String(body.sectionId),body.claimIds as string[],new Date().toISOString());requireVersion(s.project,body);
+  if(await tx.get(base)!==null||await tx.get(base+"/decisions/claim")!==null)return error("Request key already claimed; inspect known receipt, no automatic model retry.","OPERATION_IDENTITY_CONFLICT");
+  tx.create(base+"/decisions/claim",{id,projectId:ctx.projectId,actorUid:ctx.actor.uid,snapshotDigest:digest(s.snapshot),claimedAt:new Date().toISOString()});return {snapshot:s.snapshot,allowed:s.allowed};
+ });
+ let candidate:ReturnType<typeof validateLocalWriterOrder>|null=null,binding:AiReceiptBinding|null=null,model:string|null=null,failure="Local writing arrangement failed safely; no generated fallback.";
+ try{
+  const gateway=await makeGateway(),keys=allowed.map(x=>x.key),contents=JSON.stringify({kind:"literature-arrangement",allowed}),systemInstruction='Return exactly one JSON property orderedClaimKeys, an array of all supplied keys in desired reading order. Example for two different supplied keys: {"orderedClaimKeys":["x2","x1"]}. Do not copy claimText or citationLabels. Broad background before specific observations. Use every supplied key once, no others.';
+  const g=await gateway.execute({projectId:ctx.projectId,actor:ctx.actor,agentId:"section-writer",promptVersion:"local-exact-claim-arrangement-v1",responseSchemaId:"local-claim-permutation-v1",responseSchema:{type:"object",required:["orderedClaimKeys"],properties:{orderedClaimKeys:{type:"array",minItems:keys.length,maxItems:keys.length,items:{type:"string",enum:keys}}},additionalProperties:false},systemInstruction,contents,temperature:0,inputArtifacts:[{id:writerArtifact(body),type:"approvedProjectFacts"}],privacy:{sensitivity:"Public",includesRawUploads:false,permittedProviders:["local-general-llm"],preferredTier:"MAIN"},budget:{estimatedInputTokens:Math.ceil((contents.length+systemInstruction.length)/4),maxOutputTokens:128,loopId:id,loopIteration:1,premiumReview:false},validateResponse:raw=>{try{return {valid:true as const,value:validateLocalWriterOrder(JSON.parse(raw),keys)};}catch{return {valid:false as const,errors:["Invalid exact approved-claim permutation."]};}}});
+  binding=gatewayBinding(g)??null;if(!binding||g.provider!=="local-general-llm")return error("Exact durable local model receipt required.");
+  candidate=g.outputArtifact.data;model=g.model;
+ }catch(e){const code=e instanceof AiGatewayError?e.code:"";if(code==="PROVIDER_NOT_CONFIGURED"||e instanceof Error&&/not configured/i.test(e.message))failure="Local model Not Configured; no proposal generated.";else if(["SCHEMA_VALIDATION_FAILED","INVALID_PROVIDER_RESPONSE"].includes(code))failure="Local model returned invalid exact-key ordering; no candidate accepted.";else if(["LEDGER_WRITE_FAILED","LEDGER_ATTEMPT_UNAVAILABLE"].includes(code))failure="Durable model audit unavailable; no proposal accepted.";}
+ return requireStore(ctx).transaction(async tx=>{
+  await draftingProject(ctx,tx);const claim=await tx.get(base+"/decisions/claim");if(!obj(claim)||claim.projectId!==ctx.projectId||claim.actorUid!==ctx.actor.uid||claim.snapshotDigest!==digest(snapshot)||await tx.get(base)!==null)return error("Exact unique claim receipt invalid.");
+  let assembly:ReturnType<typeof safeWriterAssembly>|null=null;
+  if(candidate&&binding){try{assembly=await currentWriterAssembly(ctx,tx,snapshot,candidate);}catch{candidate=null;binding=null;failure="Approved evidence or project changed before settlement; proposal withheld.";}if(candidate&&binding&&digest(await exactGatewayOutput(tx,ctx.projectId,ctx.actor.uid,binding,"section-writer"))!==digest(candidate))return error("Exact model ordering output mismatch.");}
+  const record={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,snapshot,state:candidate&&binding&&assembly?"Proposed":"Failed",candidate:candidate&&binding&&assembly?candidate:null,assembly:candidate&&binding&&assembly?assembly:null,binding:candidate&&binding&&assembly?binding:null,model:candidate&&binding&&assembly?model:null,failure:candidate&&binding&&assembly?null:failure,scientificApproval:false,sourceMutation:false,createdAt:new Date().toISOString()};
+  const proposalDigest=digest(record);tx.create(base,{record,proposalDigest,immutable:true});return {status:record.state==="Proposed"?"proposed":"failed",id,proposalDigest,assembly:record.assembly,model:record.model,failure:record.failure,scientificApproval:false,sourceMutation:false};
+ });
+}
+async function loadLocalWriter(ctx:Context,tx:WorkflowTransaction,id:string){
+ if(!localWriterPattern.test(id))return error("Exact writer proposal ID required.","INVALID_OPERATION_REQUEST");
+ const raw=await tx.get(localWriterPath(ctx,id));if(!obj(raw)||raw.immutable!==true||!obj(raw.record)||raw.proposalDigest!==digest(raw.record))return error("Immutable exact writer proposal required.");
+ const r=raw.record as any;if(r.id!==id||r.projectId!==ctx.projectId||r.actorUid!==ctx.actor.uid||r.actorEmail!==ctx.actor.email||r.scientificApproval!==false||r.sourceMutation!==false)return error("Writer proposal scope invalid.");
+ return {r,proposalDigest:String(raw.proposalDigest)};
+}
+async function verifyLocalWriter(ctx:Context,tx:WorkflowTransaction,r:any){
+ if(r.state!=="Proposed"||!r.binding||!r.candidate||!r.assembly)return error("Exact successful writer proposal required.");
+ if(digest(await exactGatewayOutput(tx,ctx.projectId,ctx.actor.uid,r.binding,"section-writer"))!==digest(r.candidate)||digest(await currentWriterAssembly(ctx,tx,r.snapshot,r.candidate))!==digest(r.assembly))return error("Exact current writer proposal provenance invalid.");
+}
+export async function inspectLocalWriter(ctx:Context,b:unknown){
+ if(!exact(b,["id"])||typeof b.id!=="string")return error("Exact writer proposal ID required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{await draftingProject(ctx,tx);const {r,proposalDigest}=await loadLocalWriter(ctx,tx,String(b.id)),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");let current=false;try{await verifyLocalWriter(ctx,tx,r);current=true;}catch{/* historical or failed: no content */}return {status:"ok",id:r.id,proposalDigest,state:r.state,current,assembly:current?r.assembly:null,model:r.model,failure:r.failure,decision:obj(review)?review.decision:null,scientificApproval:false,sourceMutation:false};});
+}
+export async function decideLocalWriter(ctx:Context,b:unknown){
+ if(!exact(b,["id","proposalDigest","decision","confirmedArrangementOnly","rationale"])||typeof b.id!=="string"||typeof b.proposalDigest!=="string"||!SHA256.test(b.proposalDigest)||!["Accepted","Rejected"].includes(String(b.decision))||b.confirmedArrangementOnly!==true||!text(b.rationale))return error("Separate exact arrangement-only human disposition required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{await draftingProject(ctx,tx);const {r,proposalDigest}=await loadLocalWriter(ctx,tx,String(b.id)),base=localWriterPath(ctx,r.id);if(proposalDigest!==b.proposalDigest||await tx.get(base+"/decisions/review")!==null)return error("Exact undecided writer proposal required.");await verifyLocalWriter(ctx,tx,r);
+  const review={id:r.id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalDigest,decision:b.decision as "Accepted"|"Rejected",rationale:String(b.rationale).trim(),reviewedAt:new Date().toISOString(),scientificApproval:false,sourceMutation:false};
+  const d=await prepareAiDisposition(tx,{...r.binding,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,domain:"literature-arrangement",domainId:r.id,proposalDigest,humanDecisionDigest:digest(review),decision:review.decision,decidedAt:review.reviewedAt,scientificApproval:false},"section-writer",digest(r.candidate));
+  tx.create(base+"/decisions/review",review);tx.create(d.path,d.value);return {status:"disposed",id:r.id,decision:review.decision,scientificApproval:false,sourceMutation:false};
+ });
+}
+export async function currentLocalWriterDisposition(ctx:Context,tx:WorkflowTransaction,d:AiDispositionRecord){try{const {r,proposalDigest}=await loadLocalWriter(ctx,tx,d.domainId),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");if(proposalDigest!==d.proposalDigest||!obj(review)||digest(review)!==d.humanDecisionDigest||review.decision!==d.decision||review.actorUid!==ctx.actor.uid||r.binding?.traceId!==d.traceId)return false;await verifyLocalWriter(ctx,tx,r);return true;}catch{return false;}}
