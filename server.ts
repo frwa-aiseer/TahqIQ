@@ -1,3 +1,4 @@
+import {boundAgentRuntime,listAgentRuntime} from "./src/server/agentRuntimeRegistry";
 import {generateGenericProposal,inspectGenericProposal,decideGenericProposal,assertGenericConsent} from "./src/server/governedGenericAiRoutes";
 import {rejectPersistedLiteraturePlan} from "./src/server/literatureRetrievalRoutes";
 import {createGovernedAiLedger,inspectGovernedAiLedger,assertPublicModelConsent} from "./src/server/governedAiLedger";
@@ -105,7 +106,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -158,7 +159,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       privacyRouter,
       budgetGuard,
       ledger.record,
-      undefined, undefined, brokerTrust, ledger.begin,
+      undefined, undefined, brokerTrust, ledger.begin,boundAgentRuntime({projectId:req.projectAuth!.projectId,actorUid:req.projectAuth!.actor.uid,actorEmail:req.projectAuth!.actor.email,role:req.projectAuth!.role}),
     );
   }
 
@@ -513,6 +514,11 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   });
 
   app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), (_request,res)=>res.status(409).json({status:"failed",error:"Use governed literature proposal with exact saved Public question and explicit model-processing consent."}));
+  app.post("/api/projects/:projectId/agent-runtime/inspect",protectedProjectRoute(["Owner"],16*1024,true),(request,res)=>{
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    if(!request.body||typeof request.body!=="object"||Array.isArray(request.body)||Object.keys(request.body).length)return res.status(400).json({status:"failed",error:"Read-only runtime inventory; no agent invocation or client metadata accepted."});
+    return res.json({status:"server-agent-runtime",projectId:auth.projectId,actorUid:auth.actor.uid,agents:listAgentRuntime(),providerAvailability:"Not established by inventory",scientificApproval:false});
+  });
   app.post("/api/projects/:projectId/ai-ledger/inspect",protectedProjectRoute(["Owner"],16*1024,true),async(request,res)=>{
     const auth=(request as AuthenticatedProjectRequest).projectAuth!;
     if(!request.body||typeof request.body!=="object"||Array.isArray(request.body)||Object.keys(request.body).length)return res.status(400).json({status:"failed",error:"No client ledger filters or metadata accepted."});

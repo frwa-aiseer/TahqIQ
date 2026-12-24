@@ -1,0 +1,54 @@
+import {agentRegistry,type AgentId} from "./agentRegistry";
+import type {AiGatewayRequest} from "./aiGateway";
+import {METHODOLOGY_FIELD_KEYS} from "../lib/methodologyWorkspace";
+
+type ModelBinding={schema:string;prompt:string;fields:readonly string[];artifacts:readonly string[];providers:readonly string[];raw:boolean};
+type Runtime={status:"Model proposal — configured provider required"|"Fixture-tested model proposal — production unavailable"|"Scoped deterministic route"|"Agent unavailable";route:string|null;note:string;model?:ModelBinding};
+const local=["local-general-llm"];
+const search=["gemini","openrouter","local-general-llm"];
+const generic="governed-generic-local-v1";
+const model=(schema:string,prompt:string,fields:readonly string[],artifacts:readonly string[],providers:readonly string[],raw=false):ModelBinding=>({schema,prompt,fields,artifacts,providers,raw});
+const available=(route:string,note:string,m:ModelBinding,fixtureOnly=false):Runtime=>({status:fixtureOnly?"Fixture-tested model proposal — production unavailable":"Model proposal — configured provider required",route,note,model:m});
+const manual=(note:string):Runtime=>({status:"Agent unavailable",route:null,note});
+const deterministic=(route:string,note:string):Runtime=>({status:"Scoped deterministic route",route,note});
+const table:Record<AgentId,Runtime>={
+ "research-intake":available("ai-proposals/generate","Public saved planning inputs; exact human adoption edits note only.",model("intake-bounded-v1",generic,["summary","proposals","missingInformationFlags","evidenceIds"],["researchDescription","statedClassification"],local)),
+ "outlet-matching":manual("Manual outlet selection and bounded catalogue tools exist; autonomous verified matching contract unavailable."),
+ "search-planning":available("agents/literature-retrieval/propose","Exact approved Public question and provider consent; deterministic query compiler and explicit plan approval.",model("SearchStrategyCandidate-v1","search-planning-r01c-v1",["concepts","controlledVocabularySuggestions","inclusionConcepts","exclusionConcepts","ambiguities"],["approvedResearchQuestion","searchConstraints"],search)),
+ "literature-retrieval":deterministic("agents/literature-retrieval","Exact approved plan; actual provider configuration required; separate disposition and import."),
+ "screening":manual("Independent human systematic title/full-text screening exists; no model decisions."),
+ "evidence-extraction":manual("Exact document locators and human evidence approval exist; no autonomous extraction."),
+ "literature-synthesis":manual("Reviewed exact claim and systematic manuscript drafting exist; autonomous evidence synthesis unavailable."),
+ "contradiction-detection":manual("Explicit researcher conflict disposition exists; no automatic truth adjudication."),
+ "research-gap":manual("Human systematic research-gap recording exists; no novel finding inferred."),
+ "question-hypothesis":manual("Human approved question workflow exists; no autonomous hypothesis proposal."),
+ "methodology-design":available("ai-proposals/generate","Bounded saved Public facts only; human adoption of reported planned fields, not actual performed Methods.",model("methodology-bounded-v1",generic,METHODOLOGY_FIELD_KEYS,["researcherFacts"],local)),
+ "analysis-planning":manual("Governed approved local analysis plans exist; no autonomous recommendations or execution by agent."),
+ "qualitative-code-suggestion":available("qualitative/suggest","Synthetic Public exact IDs only; no automatic coding; production provider intentionally unavailable.",model("QualitativeCodeCandidates-v1","qualitative-code-suggestion-v1",["suggestions"],["approvedSyntheticCorpus","approvedCodebook"],local,true),true),
+ "results-interpretation-writing":manual("Exact reviewed quantitative/qualitative Results drafting is deterministic; no autonomous interpretation or statistics."),
+ "section-writer":manual("Deterministic exact approved claim/section drafting exists; freeform model writer disabled."),
+ "peer-review":manual("Independently authorized human specialist review exists; model peer reviewer disabled."),
+ "compliance":deterministic("publication/submission-preflight","Current five category preflight only; unknown official verification holds final submission."),
+ "integrity-review":deterministic("publication/submission-preflight","Scoped current provenance and review gates; whole historical AI completeness unknown."),
+ "manuscript-editor":manual("Human versioned review/revision exists; model editor unavailable."),
+ "export":manual("Review-only formats available through publication/formats; final submission-ready export contract disabled."),
+};
+const ids=agentRegistry.list().map(c=>c.id);
+if(ids.length!==Object.keys(table).length||ids.some(id=>!table[id]))throw Error("Incomplete runtime agent registry.");
+export function listAgentRuntime(){return ids.map(id=>{const c=agentRegistry.get(id)!,r=table[id];return {id,status:r.status,route:r.route,note:r.note,role:r.model?"Owner":null,proposalOnly:true,automaticNextAgent:null,scientificApproval:false,modelContract:r.model?{schema:r.model.schema,prompt:r.model.prompt,requiredFields:[...r.model.fields],inputArtifacts:[...r.model.artifacts]}:null,declaredContract:c.outputSchema.id};});}
+const same=(a:readonly string[],b:readonly string[])=>a.length===b.length&&new Set(a).size===a.length&&a.every(v=>b.includes(v));
+export type RuntimeGuard=(r:AiGatewayRequest<unknown>)=>string|null;
+/** Bound to authenticated server route actor, not client agent ID/role, to prevent legacy generic invocation. */
+export function boundAgentRuntime(auth:{projectId:string;actorUid:string;actorEmail:string|null;role:string},allowFixtureOnly=false):RuntimeGuard{
+ return r=>{
+  const entry=table[r.agentId],m=entry?.model;
+  if(!m||(!allowFixtureOnly&&entry.status==="Fixture-tested model proposal — production unavailable"))return "Registered language-agent execution is unavailable.";
+  if(r.projectId!==auth.projectId||r.actor.uid!==auth.actorUid||r.actor.email!==auth.actorEmail||r.actor.role!==auth.role||auth.role!=="Owner")return "Authenticated owner and exact project required.";
+  if(r.responseSchemaId!==m.schema||r.promptVersion!==m.prompt||r.taskMode&&r.taskMode!=="Structured Output"||r.controlledTools?.length)return "Exact mounted proposal schema/prompt and no callable tool required.";
+  const schema=r.responseSchema as {type?:string;required?:string[];properties?:Record<string,unknown>};
+  if(schema?.type?.toLowerCase()!=="object"||!Array.isArray(schema.required)||!schema.properties||!same(schema.required,m.fields)||!same(Object.keys(schema.properties),m.fields))return "Exact mounted response field schema required.";
+  if(!same(r.inputArtifacts.map(a=>a.type),m.artifacts))return "Exact mounted input artifact types required.";
+  if(r.privacy.sensitivity!=="Public"||r.privacy.includesRawUploads!==m.raw||!same(r.privacy.permittedProviders,m.providers))return "Exact mounted Public privacy/provider gate required.";
+  return null;
+ };
+}

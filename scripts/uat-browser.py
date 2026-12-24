@@ -589,6 +589,12 @@ with sync_playwright() as pw:
         expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
         check("actual author withdraws own immutable attestation",True)
         lg=a.get_by_role("region",name="Server AI assistance ledger")
+        lg.get_by_text("Agent availability and limitations",exact=True).click()
+        lg.get_by_role("button",name="Check registered agent availability").click()
+        expect(lg.get_by_text("20 registered agents · provider availability not established")).to_be_visible(timeout=30000)
+        expect(lg.get_by_text("section-writer · Agent unavailable",exact=True)).to_be_visible()
+        expect(lg.get_by_text("research-intake · Model proposal — configured provider required",exact=True)).to_be_visible()
+        check("actual mounted owner agent availability labels configured-only and unavailable honestly",True)
         lg.get_by_role("button",name="Refresh server AI ledger").click()
         expect(lg.get_by_text("search-planning · Succeeded",exact=True).first).to_be_visible(timeout=30000)
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
@@ -1350,6 +1356,11 @@ with sync_playwright() as pw:
         w=adopted["methodologyWorkspace"];assert w["reviewState"]=="Researcher Approved" and w["fields"]["analysisPlan"]=="Synthetic researcher-reported planned comparison; not performed." and w["aiProposal"]["proposalDigest"]==existing["proposalDigest"]
         check("actual local methodology byte-bound human adoption, forged digest and outsider denied",True)
         api(b,newid,"ai-proposals/decide",{**methodbody,"proposalDigest":existing["proposalDigest"],**version(b,newid)},409)
+        runtime=api(b,newid,"agent-runtime/inspect",{})
+        assert runtime["status"]=="server-agent-runtime" and len(runtime["agents"])==20 and runtime["providerAvailability"]=="Not established by inventory"
+        byid={r["id"]:r for r in runtime["agents"]};assert len(byid)==20 and byid["research-intake"]["status"].startswith("Model proposal") and byid["section-writer"]["status"]=="Agent unavailable" and byid["qualitative-code-suggestion"]["status"].startswith("Fixture-tested")
+        api(a,newid,"agent-runtime/inspect",{},403);api(b,newid,"agent-runtime/inspect",{"agentId":"section-writer"},400)
+        check("actual authenticated agent inventory identifies available scoped and unavailable routes without model call or auto approval",all(r["scientificApproval"] is False and r["automaticNextAgent"] is None for r in runtime["agents"]))
         lg_read=api(b,newid,"ai-ledger/inspect",{});assert sum(1 for x in lg_read["rows"] if x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and x["humanDecision"]["current"])==2
         reject_request={"kind":"intake","requestKey":"uat-local-reject","confirmedLocalProcessing":True,**version(b,newid)}
         rejected_local=api(b,newid,"ai-proposals/generate",reject_request);assert rejected_local["status"]=="proposed"

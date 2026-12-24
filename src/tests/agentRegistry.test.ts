@@ -28,18 +28,18 @@ describe("server-controlled AgentRegistry", () => {
     }
   });
 
-  it("exposes only the bounded intake contract to frontend writers", () => {
+  it("denies generic frontend invoking all registered agents", () => {
     const exposed = agentRegistry.list().filter(({ permissions }) => permissions.frontendInvocation === "Allowed");
-    expect(exposed.map(({ id }) => id)).toEqual(["research-intake"]);
-    expect(agentRegistry.authorizeFrontend("research-intake", "Owner", ["researchDescription", "statedClassification"]).id).toBe("research-intake");
-    expect(agentRegistry.authorizeFrontend("research-intake", "Co-author", ["researchDescription"]).id).toBe("research-intake");
+    expect(exposed).toEqual([]);
+    expect(() => agentRegistry.authorizeFrontend("research-intake", "Owner", ["researchDescription", "statedClassification"])).toThrow(/cannot be invoked/);
+    expect(() => agentRegistry.authorizeFrontend("research-intake", "Co-author", ["researchDescription"])).toThrow(/cannot be invoked/);
   });
 
   it("rejects arbitrary IDs, unauthorized roles, prohibited agents, and undeclared inputs", () => {
     expect(() => agentRegistry.authorizeFrontend("arbitrary-agent", "Owner", [])).toThrow(/not registered/);
     expect(() => agentRegistry.authorizeFrontend("question-hypothesis", "Owner", ["researchCanvas"])).toThrow(/cannot be invoked/);
-    expect(() => agentRegistry.authorizeFrontend("research-intake", "Viewer", ["researchDescription"])).toThrow(/cannot invoke/);
-    expect(() => agentRegistry.authorizeFrontend("research-intake", "Owner", ["rawDataset"])).toThrow(/not allowed/);
+    expect(() => agentRegistry.authorizeFrontend("research-intake", "Viewer", ["researchDescription"])).toThrow(/cannot be invoked/);
+    expect(() => agentRegistry.authorizeFrontend("research-intake", "Owner", ["rawDataset"])).toThrow(/cannot be invoked/);
   });
 
   it("rejects duplicate IDs and incomplete contracts", () => {

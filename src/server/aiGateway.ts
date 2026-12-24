@@ -1,3 +1,4 @@
+import type {RuntimeGuard} from "./agentRuntimeRegistry";
 import { createHash, randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import type { ProjectRole } from "../types";
@@ -227,9 +228,11 @@ export class AiGateway {
     private readonly createTraceId: () => string = () => randomUUID(),
     private readonly brokerTrust?: OpenRouterTrustBinding,
     private readonly recordAttempt?: AiGatewayAttemptRecorder,
+    private readonly runtimeGuard?: RuntimeGuard,
   ) {}
 
   async execute<T>(request: AiGatewayRequest<T>): Promise<AiGatewayResult<T>> {
+    const runtimeError=this.runtimeGuard?.(request);if(runtimeError)throw new AiGatewayError(runtimeError,"AGENT_RUNTIME_BLOCKED");
     const contract = agentRegistry.get(request.agentId);
     if (!contract || !request.projectId.trim() || !request.actor.uid.trim() || !contract.permissions.roles.includes(request.actor.role)) {
       throw new AiGatewayError("AI gateway authorization failed.", "AUTHORIZATION_FAILED");
