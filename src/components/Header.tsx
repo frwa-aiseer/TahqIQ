@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { ProjectState, TargetOutlet } from "../types";
 import { INTEGRITY_NOTICE, tehqIQConfig } from "../config/tehqIQConfig";
 import { useAuth } from "../context/AuthContext";
@@ -47,6 +47,8 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [showIntegrityNoticeModal, setShowIntegrityNoticeModal] = useState(false);
   const { user, userProfile } = useAuth();
+  const noticeButton=useRef<HTMLButtonElement>(null);const noticeClose=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{if(!showIntegrityNoticeModal)return;noticeClose.current?.focus();const onKey=(e:KeyboardEvent)=>{if(e.key==="Escape"){setShowIntegrityNoticeModal(false);noticeButton.current?.focus();}if(e.key==="Tab"){e.preventDefault();noticeClose.current?.focus();}};document.addEventListener("keydown",onKey);return()=>document.removeEventListener("keydown",onKey);},[showIntegrityNoticeModal]);
 
   const userRole = project.isDemoProject
     ? "Demo Viewer"
@@ -95,11 +97,11 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="bg-white/95 text-stone-900 border-b border-stone-200/80 sticky top-0 z-40 backdrop-blur-md shadow-xs">
+    <header className="bg-white/95 text-stone-900 border-b border-stone-200/80 md:sticky md:top-0 z-40 backdrop-blur-md shadow-xs">
       {/* Top Banner for Synthetic Demo Project */}
       {project.isDemoProject && (
-        <div className="bg-emerald-900/10 text-emerald-950 border-b border-emerald-900/20 px-4 py-1.5 text-xs font-semibold flex items-center justify-between">
-          <div className="flex items-center space-x-2">
+        <div className="bg-emerald-900/10 text-emerald-950 border-b border-emerald-900/20 px-4 py-1.5 text-xs font-semibold flex flex-wrap gap-2 items-center justify-between">
+          <div className="flex items-center space-x-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-emerald-800 shrink-0" />
             <span>
               <strong className="text-emerald-950 font-bold">Demonstration Mode Active:</strong> "Effect of a Structured Warm-Up on Semitendinosus Muscle Activation" — Synthetic benchmark data.
@@ -113,7 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Email Verification Banner */}
       {user && !user.emailVerified && (
-        <div className="bg-amber-500/10 text-amber-900 border-b border-amber-500/20 px-4 py-1 text-xs font-medium flex items-center justify-between">
+        <div className="bg-amber-500/10 text-amber-900 border-b border-amber-500/20 px-4 py-1 text-xs font-medium flex flex-wrap gap-2 items-center justify-between break-words">
           <span>Your institutional email ({user.email}) is not yet verified. Please verify your email to unlock full collaboration features.</span>
           <button onClick={onOpenAuth} className="underline font-bold text-amber-900 hover:text-black ml-2">
             Verify Email
@@ -122,10 +124,10 @@ export const Header: React.FC<HeaderProps> = ({
       )}
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2">
           {/* Logo & Brand */}
           <div className="flex items-center space-x-3">
-            <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => setActiveTab("dashboard")}>
+            <button type="button" aria-label="Home" className="flex items-center space-x-2.5 text-left min-h-11" onClick={() => setActiveTab("dashboard")}>
               <div className="w-9 h-9 rounded-xl bg-[#053B2E] text-amber-300 flex items-center justify-center shadow-xs shrink-0">
                 <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
                   <path d="M12 3v17M12 3C9.5 3 5 4.5 3 6v13c2-1.5 6.5-3 9-3m0-13c2.5 0 7 1.5 9 3v13c-2-1.5-6.5-3-9-3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
@@ -140,11 +142,11 @@ export const Header: React.FC<HeaderProps> = ({
                   Scholarly Research Engine
                 </span>
               </div>
-            </div>
+            </button>
           </div>
 
           {/* Project Switcher & Quick Actions */}
-          <div className="hidden md:flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2 order-3 md:order-none w-full md:w-auto">
             <div className="flex bg-stone-100 border border-stone-200 rounded-xl p-1 text-xs">
               <button
                 onClick={() => onSelectProject(true)}
@@ -179,17 +181,17 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Autosave, Role Display, Journal & Auth Controls */}
-          <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {/* Autosave Indicator */}
             {renderAutosaveBadge()}
 
             {/* Journal / Conference Quick Selector Dropdown */}
             {onSelectOutlet && (
-              <JournalSelectorDropdown
+              <div className="hidden lg:block"><JournalSelectorDropdown
                 selectedOutlet={project.selectedTargetOutlet}
                 onSelectOutlet={onSelectOutlet}
                 variant="header"
-              />
+              /></div>
             )}
 
             {/* User Auth Button */}
@@ -203,7 +205,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Integrity Notice Icon */}
             <button
-              onClick={() => setShowIntegrityNoticeModal(true)}
+              ref={noticeButton} aria-label="Research integrity guidelines" onClick={() => setShowIntegrityNoticeModal(true)}
               className="p-2 rounded-xl bg-stone-100 border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-200 transition"
               title="Research Integrity Rules & Author Responsibility Notice"
             >
@@ -216,10 +218,10 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Integrity Notice Modal */}
       {showIntegrityNoticeModal && (
         <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white text-stone-900 max-w-xl w-full rounded-2xl shadow-xl border border-stone-200 p-6 space-y-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="integrity-notice-title" className="bg-white text-stone-900 max-w-xl w-full rounded-2xl shadow-xl border border-stone-200 p-6 space-y-4">
             <div className="flex items-center space-x-3 text-[#053B2E]">
               <ShieldCheck className="w-6 h-6 shrink-0 text-[#053B2E]" />
-              <h3 className="font-serif font-bold text-lg text-stone-900">TehqIQ Research Integrity Guidelines</h3>
+              <h3 id="integrity-notice-title" className="font-serif font-bold text-lg text-stone-900">TehqIQ Research Integrity Guidelines</h3>
             </div>
             <div className="bg-stone-50 p-4 rounded-xl border border-stone-200/80 italic text-xs text-stone-700 leading-relaxed">
               "{INTEGRITY_NOTICE}"
@@ -227,18 +229,18 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="text-xs text-stone-600 space-y-2">
               <p className="font-semibold text-stone-900">Key Operating Principles:</p>
               <ul className="list-disc pl-5 space-y-1 text-stone-700">
-                <li>No fabricated citations, data, or p-values are ever generated.</li>
+                <li>Fabricated citations, data and p-values are prohibited; review and validate every output.</li>
                 <li>AI detector evasion or deceptive grammar modification is strictly prohibited.</li>
                 <li>Final export requires explicit human corresponding-author approval.</li>
-                <li>All AI assistance is logged in the immutable AI Ledger.</li>
+                <li>Inspect AI-use records; missing entries are not proof of no AI assistance.</li>
               </ul>
             </div>
             <div className="flex justify-end pt-2">
               <button
-                onClick={() => setShowIntegrityNoticeModal(false)}
+                ref={noticeClose} onClick={() => {setShowIntegrityNoticeModal(false);noticeButton.current?.focus();}}
                 className="bg-[#053B2E] hover:bg-[#053B2E]/90 text-white font-medium text-xs px-5 py-2.5 rounded-xl transition shadow-2xs"
               >
-                I Acknowledge & Agree
+                Close guidelines
               </button>
             </div>
           </div>

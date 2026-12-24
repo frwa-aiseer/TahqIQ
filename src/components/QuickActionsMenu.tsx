@@ -56,7 +56,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       onAddCitationQuick();
     } else {
       onSelectStep(2);
-      showToast("Navigated to Literature Library — Ready to add citation record.");
+      showToast("Opened literature workspace. Review imported source records.");
     }
   };
 
@@ -66,7 +66,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       onGenerateFigureQuick();
     } else {
       onSelectStep(6);
-      showToast("Navigated to Data Lab — Statistical figure generator active.");
+      showToast("Opened analysis workspace. Inspect available methods and review required inputs.");
     }
   };
 
@@ -76,7 +76,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       onExportPdfQuick();
     } else {
       onSelectStep(10);
-      showToast("Navigated to Export Centre — Manuscript PDF ready for review.");
+      showToast("Opened review and export. Resolve requirements before downloading.");
     }
   };
 

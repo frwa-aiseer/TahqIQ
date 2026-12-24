@@ -13,15 +13,15 @@ interface ResearchCanvasViewProps {
 export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
   canvas,
   onUpdateCanvas,
-  projectId,
+  projectId, isDemoProject,
 }) => {
-  const [formData, setFormData] = useState<ResearchCanvas>(canvas);
+  // Controlled current-project input: never retain demo/previous-project content on switch.
+  const formData = canvas;
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
 
   const handleChange = (field: keyof ResearchCanvas, value: any) => {
     const updated = { ...formData, [field]: value };
-    setFormData(updated);
     onUpdateCanvas(updated);
   };
 
@@ -42,7 +42,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
       });
 
       if (res.ok) {
-        setAiNotice("AI suggestions were returned as proposals. This direct Canvas model-call path is not connected to the AI ledger, so ledger history remains Incomplete.");
+        setAiNotice("AI suggestions returned as proposals only. Inspect the AI-use ledger and review exact content before accepting anything.");
       } else {
         setAiNotice("AI suggestions were unavailable. No substitute suggestions were generated.");
       }
@@ -90,21 +90,21 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
       <div className="space-y-6">
         {/* Core Working Title & Broad Topic Card */}
         <div className="bg-white border border-stone-200 rounded-xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+          <div className="flex flex-wrap gap-2 items-center justify-between border-b border-stone-100 pb-3">
             <div className="flex items-center space-x-2">
               <FileText className="w-4 h-4 text-[#053B2E]" />
               <h3 className="font-serif font-bold text-base text-stone-900">
                 1. Working Paper Title & Broad Topic
               </h3>
             </div>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
               <span className="text-xs text-stone-500 font-medium">Framework:</span>
               <select
                 value={formData.framework}
                 onChange={(e) => handleChange("framework", e.target.value)}
-                className="bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1 text-xs font-medium text-stone-800 focus:outline-none focus:ring-1 focus:ring-[#053B2E]"
+                className="min-w-0 max-w-full w-full sm:w-auto bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1 text-xs font-medium text-stone-800 focus:outline-none focus:ring-1 focus:ring-[#053B2E]"
               >
-                <option value="PICO">PICO (Population, Intervention, Comparator, Outcome)</option>
+                <option value="Researcher input required">Choose a research framework</option><option value="PICO">PICO (Population, Intervention, Comparator, Outcome)</option>
                 <option value="PICOS">PICOS (Population, Intervention, Comparator, Outcome, Study Design)</option>
                 <option value="PECO">PECO (Population, Exposure, Comparator, Outcome)</option>
                 <option value="PCC">PCC (Population, Concept, Context)</option>
@@ -223,7 +223,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
           <div className="bg-stone-900 text-stone-100 p-5 rounded-xl border border-stone-800 space-y-3">
             <div className="flex items-center space-x-2 text-amber-400">
               <Sparkles className="w-4 h-4" />
-              <h4 className="font-serif font-bold text-sm">Gemini AI Canvas Refinements</h4>
+              <h4 className="font-serif font-bold text-sm">{isDemoProject?"Synthetic demonstration suggestions":"Saved suggestions — researcher review required"}</h4>
             </div>
             <div className="text-xs space-y-1.5 text-stone-300">
               <p>

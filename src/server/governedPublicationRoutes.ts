@@ -1,3 +1,4 @@
+import {resolvePersistedApprovedResearchQuestion} from "./openRouterInputClassifier";
 import {resolvePublicationSystematicDraft} from "./governedSystematicDraftRoutes";
 import {resolveSystematicReporting} from "./governedSystematicReportingRoutes";
 import {resolvePublicationQualitativeDraft} from "./governedQualitativeDraftRoutes";
@@ -94,6 +95,39 @@ export async function listPublicationSections(ctx:Context,body:unknown){
   sections.push({sectionId:s.id,title:s.title,order:s.order,head,availability:head?"Latest draft recorded; review and current evidence checked on assembly":"No provable latest draft. Create a new reviewed draft or revision."});
  }
  return {status:"ok",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,sections};
+ });
+}
+/** Read-only novice summary; six canonical manuscript sections, not publication approval.
+ * Re-resolve exact governed current heads instead of trusting draft status/client flags.
+ */
+export async function inspectResearchProgress(ctx:Context,body:unknown){
+ if(!exact(body,[]))return fail("No client progress data accepted.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async original=>{
+  const cache=new Map<string,Promise<unknown|null>>();
+  const tx:WorkflowTransaction={get:path=>{let pending=cache.get(path);if(!pending){pending=original.get(path);cache.set(path,pending);}return pending;},create:()=>fail("Read-only progress."),set:()=>fail("Read-only progress.")};
+  const p=await project(ctx,tx),timestamp=new Date().toISOString();
+  const canonical=[{title:"Introduction",kind:"Literature",step:4},{title:"Methods",kind:"Methods",step:4},{title:"Results",kind:"Results",step:4},{title:"Discussion",kind:"Discussion",step:7},{title:"Conclusion",kind:"Conclusion",step:7},{title:"Abstract",kind:"Abstract",step:7}] as const;
+  const sections=[];
+  for(const c of canonical){
+   const matching=p.sections.filter(s=>normalize(s.title)===normalize(c.title));
+   if(matching.length!==1){sections.push({...c,status:"Section missing or ambiguous"});continue;}
+   const section=matching[0],head=await readPublicationDraftHead(ctx,tx,section.id);
+   if(!head){sections.push({...c,status:"No governed draft"});continue;}
+   let current=false;
+   try{
+    if(head.kind!==c.kind)throw new WorkflowOrchestrationError("Section kind mismatch.","PREREQUISITES_BLOCKED");
+    if(head.kind==="Literature"){const r=await resolvePublicationLiteratureDraft(ctx,tx,head.draftId,head.draftDigest,timestamp);current=r.draft.sectionId===section.id;}
+    else if(head.draftId.startsWith("sysdraft-")){const r=await resolvePublicationSystematicDraft(ctx,tx,head.draftId,head.draftDigest,timestamp);current=p.projectType==="Systematic review"&&r.draft.assembly.sectionId===section.id&&r.draft.assembly.kind===head.kind;}
+    else if(head.draftId.startsWith("qualdraft-")){const r=await resolvePublicationQualitativeDraft(ctx,tx,head.draftId,head.draftDigest);current=p.projectType==="Original qualitative research"&&r.draft.assembly.sectionId===section.id&&r.draft.assembly.kind===head.kind;}
+    else if(head.kind==="Methods"){const r=await resolvePublicationMethodsDraft(ctx,tx,head.draftId,head.draftDigest);current=r.draft.assembly.sectionId===section.id;}
+    else if(head.kind==="Results"){const r=await resolvePublicationResultDraft(ctx,tx,head.draftId,head.draftDigest);current=r.draft.sectionId===section.id;}
+    else {const r=await resolvePublicationSynthesisDraft(ctx,tx,head.draftId,head.draftDigest,timestamp);current=r.draft.sectionId===section.id&&r.draft.kind===head.kind;}
+   }catch(e){if(!(e instanceof WorkflowOrchestrationError)||e.code!=="PREREQUISITES_BLOCKED")throw e;}
+   sections.push({...c,status:current?"Current reviewed":"Hold — review or dependency required"});
+  }
+  const questionApproved=(p.researchQuestions||[]).some(q=>resolvePersistedApprovedResearchQuestion(p as unknown as Record<string,unknown>,q.id).ok);
+  const reviewed=sections.filter(s=>s.status==="Current reviewed").length;
+  return {status:"ok",projectId:ctx.projectId,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,checkedAt:timestamp,questionApproved,sourceRecords:(p.sources||[]).length,sections,reviewed,total:6,publicationReady:false,publicationStatus:"Hold — independent review, declarations, official outlet requirements and final author approval remain separate."};
  });
 }
 type Selection={sectionId:string;kind:"Literature"|"Results"|"Methods"|"Discussion"|"Conclusion"|"Abstract";draftId:string;draftDigest:string};

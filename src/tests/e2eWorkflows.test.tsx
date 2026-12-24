@@ -29,7 +29,7 @@ describe('End-to-End Tests for Critical Workflows', () => {
   });
 
   describe('2. Component View Rendering Workflows', () => {
-    it('renders DashboardView with readiness score and metrics', () => {
+    it('renders DashboardView with truthful progress and project actions', () => {
       const project = createDemoProject();
       render(
         <DashboardView
@@ -40,8 +40,10 @@ describe('End-to-End Tests for Critical Workflows', () => {
         />
       );
 
-      expect(screen.getByText(/Readiness Score/i)).toBeInTheDocument();
-      expect(screen.getByText(/Project Architecture & Metadata/i)).toBeInTheDocument();
+      expect(screen.getByRole("region",{name:"Manuscript section review"})).toBeInTheDocument();
+      expect(screen.getByText(/Publication on Hold/)).toBeInTheDocument();
+      expect(screen.queryByText(/Fully Grounded|Readiness Score/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Manage projects"})).toBeInTheDocument();
     });
 
     it('renders ResearchCanvasView and allows editing topic', () => {

@@ -44,6 +44,7 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AuthModal } from "./components/AuthModal";
 import { ProjectManagerModal } from "./components/ProjectManagerModal";
 import { QuickActionsMenu } from "./components/QuickActionsMenu";
+import {useResearchProgress} from "./hooks/useResearchProgress";
 import { useAutosave } from "./hooks/useAutosave";
 import { createProjectInFirestore, getProjectById } from "./lib/projectService";
 import { AlertTriangle } from "lucide-react";
@@ -65,6 +66,8 @@ function MainAppContent() {
   const { autosaveState, lastSavedTime, adoptServerProject } = useAutosave(project, (updated) => {
     setProject((prev) => ({ ...prev, version: updated.version, updatedAt: updated.updatedAt }));
   });
+
+  const researchProgress=useResearchProgress(project,user?.uid,autosaveState==="Saved",activeStep);
 
   const tabToStepMap: Record<string, number> = {
     dashboard: 1,
@@ -149,6 +152,7 @@ function MainAppContent() {
   const handleSelectStep = (stepNum: number) => {
     setActiveStep(stepNum);
     window.location.hash = `#step-${stepNum}`;
+    requestAnimationFrame(()=>{document.getElementById("research-workspace")?.focus({preventScroll:true});document.getElementById("research-workspace")?.scrollIntoView?.({block:"start",behavior:"instant"});});
   };
 
   const handleNavigateTab = (tabId: string) => {
@@ -275,6 +279,7 @@ function MainAppContent() {
 
   return (
     <div className="min-h-screen bg-[#FBFBF9] text-stone-900 flex flex-col font-sans selection:bg-[#053B2E] selection:text-white">
+      <a href="#research-workspace" onClick={e=>{e.preventDefault();document.getElementById("research-workspace")?.focus();}} className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-white focus:p-3">Skip to research workspace</a>
       {/* Global Prototype Environment Banner */}
       <div className="bg-amber-50/80 text-amber-900 px-4 py-1.5 text-center text-xs font-semibold tracking-wide flex items-center justify-center space-x-2 border-b border-amber-200/80 shrink-0">
         <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -296,10 +301,11 @@ function MainAppContent() {
       />
 
       {/* Shell Container: Left Stepper + Single Main Content Panel */}
-      <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col md:flex-row p-4 sm:p-6 lg:p-8 gap-6 lg:gap-8">
+      <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col md:flex-row p-2 sm:p-5 lg:p-7 gap-3 sm:gap-5 lg:gap-6">
         {/* Left Workflow Stepper */}
         <Navigation
           project={project}
+          progress={researchProgress}
           activeStep={activeStep}
           onSelectStep={handleSelectStep}
           activeTab={`step-${activeStep}`}
@@ -307,7 +313,7 @@ function MainAppContent() {
         />
 
         {/* One Main Content Panel */}
-        <main className="flex-1 min-w-0 bg-white rounded-2xl border border-stone-200/90 shadow-xs p-6 sm:p-8 space-y-6">
+        <main id="research-workspace" tabIndex={-1} className="flex-1 min-w-0 bg-white rounded-2xl border border-stone-200/90 shadow-xs p-3 sm:p-6 lg:p-8 space-y-6 scroll-mt-24">
           {/* Main Step Header */}
           <div className="pb-4 border-b border-stone-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -331,7 +337,8 @@ function MainAppContent() {
           {/* Active Step Content Panel */}
           <div className="space-y-6">
             {activeStep === 1 && (
-              <div className="space-y-6"><DashboardView project={project} onNavigateTab={(tab) => { const match = /step-(\d+)/.exec(tab); if (match) setActiveStep(Number(match[1])); }} /><ResearchCanvasView
+              <div className="space-y-6"><DashboardView project={project} progress={researchProgress} onNavigateTab={handleNavigateTab} /><ResearchCanvasView
+                key={project.id}
                 canvas={project.canvas}
                 onUpdateCanvas={handleUpdateCanvas}
                 isDemoProject={project.isDemoProject}

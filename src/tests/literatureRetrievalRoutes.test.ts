@@ -625,7 +625,7 @@ it("R05b literature critique records current structural gaps and later stale evi
  const stale=await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(stale).toMatchObject({replayed:false,critique:{checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Blocked"})])}});
 });
 
-import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
+import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,inspectResearchProgress,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
 import {proposeAnalysis,approveAnalysis,executeAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,reviewResultDraft} from "../server/governedAnalysisRoutes";
 import {BOOTSTRAP_METHOD} from "../lib/governedStatistics";
 const outletInput={title:"Synthetic fixture outlet",type:"Journal",publisher:"Fixture publisher",sourceUrl:"https://www.nature.com/nature/for-authors",sourceDate:"2026-01-01",requiredSections:["Introduction","Results","Methods"],requirements:{articleType:"Synthetic test only",manuscriptWordLimit:10,abstractWordLimit:null,referenceStyle:null,aiPolicy:null,ethics:null,dataSharing:null,apc:null},confirmedReviewedSource:true,rationale:"Synthetic fixture metadata; no actual guideline verified."};
@@ -907,4 +907,19 @@ it("filters immutable publication year, reported design and current registry wit
  const mock=vi.fn(async()=>new Response("unavailable",{status:503}));await checkGovernedSourceRegistry(f.ctx,checkInput(f,"newer-check-fixture"),mock as unknown as typeof fetch);
  const historical=await queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{sourceVerification:"Not currently verified"}});expect(historical.results[0]).toMatchObject({evidenceStatus:"Historical approval; current proof unavailable",verification:"Needs Review"});
  expect(historical.results[0]).not.toHaveProperty("evidenceId");
+});
+
+it("R16a reports only current reviewed manuscript sections and never publication readiness; revoked dependency loses progress",async()=>{
+ const f=await publicationFixture(),before=await inspectResearchProgress(f.ctx,{});
+ expect(before).toMatchObject({status:"ok",reviewed:2,total:6,publicationReady:false,sourceRecords:1});
+ expect(before.sections.find(s=>s.kind==="Literature")).toMatchObject({status:"Current reviewed"});
+ expect(before.sections.find(s=>s.kind==="Results")).toMatchObject({status:"Current reviewed"});
+ expect(before.sections.find(s=>s.kind==="Methods")).not.toMatchObject({status:"Current reviewed"});
+ await expect(inspectResearchProgress(f.ctx,{reviewed:6})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(inspectResearchProgress({...f.ctx,actor:{...f.ctx.actor,role:"Reviewer"}},{})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await expect(inspectResearchProgress({...f.ctx,projectId:"other"},{})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent"});
+ const after=await inspectResearchProgress(f.ctx,{});expect(after.reviewed).toBe(1);expect(after.sections.find(s=>s.kind==="Literature")).toMatchObject({status:"Hold — review or dependency required"});
+ await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw result approval"});
+ const final=await inspectResearchProgress(f.ctx,{});expect(final.reviewed).toBe(0);expect(final.publicationReady).toBe(false);
 });
