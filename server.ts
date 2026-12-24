@@ -1,5 +1,5 @@
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
-import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative} from "./src/server/governedQualitativeRoutes";
+import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
@@ -73,6 +73,7 @@ export interface LocalUatFixtures {
  searchGateway:(req:AuthenticatedProjectRequest,verify?:OpenRouterTrustBinding["verifyInput"])=>Promise<AiGateway>;
  retrieval:LiteratureRetrievalAgentOptions;
  registryFetch:typeof fetch;
+ qualitativeGateway?:(req:AuthenticatedProjectRequest)=>Promise<AiGateway>;
 }
 export async function startServer(fixtures?:LocalUatFixtures) {
   if(fixtures){assertLocalEmulatorEnvironment(process.env);if(process.env.NODE_ENV!=="test")throw Error("Fixture providers are test-only.");}
@@ -639,7 +640,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative | typeof previewQualitativeDraft | typeof createQualitativeDraft | typeof inspectQualitativeDraft | typeof reviewQualitativeDraft) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative | typeof disposeQualitativeSuggestions | typeof inspectQualitativeComparison | typeof compareQualitative | typeof resolveQualitativeComparison | typeof previewQualitativeDraft | typeof createQualitativeDraft | typeof inspectQualitativeDraft | typeof reviewQualitativeDraft) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -711,9 +712,17 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     });
   }
 
-  for(const [name,action] of Object.entries({propose:proposeQualitative,approve:approveQualitative,code:codeQualitative,review:reviewQualitative,inspect:inspectQualitative,current:inspectCurrentQualitative,revoke:revokeQualitative})){
+  for(const [name,action] of Object.entries({propose:proposeQualitative,approve:approveQualitative,code:codeQualitative,review:reviewQualitative,inspect:inspectQualitative,current:inspectCurrentQualitative,revoke:revokeQualitative,"suggestion-review":disposeQualitativeSuggestions,"comparison-resolve":resolveQualitativeComparison})){
     app.post("/api/projects/:projectId/qualitative/"+name,protectedProjectRoute(["Owner"],128*1024,true),literatureRoute(action));
   }
+  for(const [name,action] of Object.entries({"comparison-inspect":inspectQualitativeComparison,"comparison-submit":compareQualitative})){
+    app.post("/api/projects/:projectId/qualitative/"+name,protectedProjectRoute(["Reviewer"],32*1024,true),literatureRoute(action));
+  }
+  app.post("/api/projects/:projectId/qualitative/suggest",protectedProjectRoute(["Owner"],32*1024,true),async(request,res)=>{
+    const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!;
+    try{const firestore=(auth.projectRef as any).firestore;const gateway=fixtures?.qualitativeGateway?await fixtures.qualitativeGateway(req):undefined;const result=await suggestQualitative({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body,gateway);res.json(result);}
+    catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Optional local qualitative suggestion failed safely."});}
+  });
   for(const [name,action] of Object.entries({"qualitative-preview":previewQualitativeDraft,"qualitative-draft":createQualitativeDraft,"qualitative-inspect":inspectQualitativeDraft,"qualitative-review":reviewQualitativeDraft})){
     app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
   }

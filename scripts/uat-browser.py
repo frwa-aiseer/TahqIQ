@@ -207,6 +207,15 @@ with sync_playwright() as pw:
         qual.get_by_label("Qualitative approval rationale").fill("Reviewed exact fictional corpus, codebook and limits.")
         qual.get_by_role("button",name="Approve qualitative inputs").click()
         expect(qual.get_by_label("p1 code Tool experience")).to_be_visible(timeout=30000)
+        qual.get_by_label("I confirm exact synthetic Public input",exact=False).check()
+        qual.get_by_role("button",name="Request optional code suggestions").click()
+        expect(qual.get_by_label("Suggestion decision 1")).to_be_visible(timeout=30000)
+        qual.get_by_label("Suggestion decision 1").select_option("Accept")
+        qual.get_by_label("Suggestion review rationale").fill("Synthetic candidate reviewed; no auto coding.")
+        qual.get_by_role("button",name="Record suggestion dispositions").click()
+        expect(qual.get_by_text("Suggestion dispositions recorded; no automatic coding.")).to_be_visible(timeout=30000)
+        check("actual local-gateway fixture suggestion separately disposed, no auto assignment",not qual.get_by_label("p1 code Tool experience").is_checked())
+
         qual.get_by_label("p1 code Tool experience").check()
         qual.get_by_label("p2 code Tool experience").check()
         qual.get_by_label("Theme label").fill("Fictional tool feedback")
@@ -219,6 +228,28 @@ with sync_playwright() as pw:
         qual.get_by_label("I confirm these exact assignments",exact=False).check()
         qual.get_by_role("button",name="Save researcher coding").click()
         expect(qual.get_by_text("Researcher coding — not manuscript approved")).to_be_visible(timeout=30000)
+        # Actual separate authenticated reviewer, not owner impersonation. Reviewer sees only synthetic Public pilot.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+        open_project(a,"UAT Other Synthetic Research")
+        a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
+        independent=a.get_by_role("region",name="Separate qualitative coder comparison")
+        expect(independent).to_be_visible(timeout=20000)
+        independent.get_by_label("Qualitative receipt ID").fill(qid)
+        independent.get_by_role("button",name="Inspect reviewer coding").click()
+        expect(independent.get_by_label("Select exact coded passage")).to_be_visible(timeout=30000)
+        independent.get_by_label("Select exact coded passage").select_option("p2")
+        independent.get_by_label("Reviewer comparison rationale").fill("Separate fictional comparison: prefer uncoded negative line.")
+        independent.get_by_label("I independently compared",exact=False).check()
+        independent.get_by_role("button",name="Record separate coder comparison").click()
+        expect(independent.get_by_text("Comparison recorded: Disagreement.",exact=False)).to_be_visible(timeout=30000)
+        check("actual different authenticated Reviewer filed immutable disagreement",True)
+        qual.get_by_role("button",name="Inspect qualitative receipt").click()
+        expect(qual.get_by_text("Independent coder comparison: Disagreement")).to_be_visible(timeout=30000)
+        qual.get_by_label("Coder resolution rationale").fill("Owner retains exact coding after separate consideration of negative case; no automatic changes.")
+        qual.get_by_role("button",name="Retain coding").click()
+        expect(qual.get_by_text("Owner resolution: Retain coding")).to_be_visible(timeout=30000)
+        check("actual owner separately resolved comparison without changing coding",True)
+
         qual.get_by_label("I reviewed the exact coded passages",exact=False).check()
         qual.get_by_label("Qualitative review rationale").fill("Separate human review of synthetic coding and limits.")
         qual.get_by_role("button",name="Record qualitative review").click()
@@ -232,6 +263,35 @@ with sync_playwright() as pw:
         check("current qualitative receipt recovery by question",api(b,OTHER,"qualitative/current",{"questionId":"rq-uat"})["receipt"]["id"]==qid)
 
         api(b,OTHER,"analysis/propose",{"planId":"plan-uat","filename":"fixture.csv","csv":"score,group\n1,A\n2,A\n3,B\n4,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic fixture"},403)
+        # Actual separate qualitative project literature/evidence/claim/Introduction.
+        base="agents/literature-retrieval"
+        proposal=api(b,OTHER,base+"/propose",{"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-search-001","confirmedPublicModelProcessing":True})
+        op=proposal["orchestration"]["operationId"]
+        api(b,OTHER,base+"/approve",{"proposalOperationId":op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic UAT approved exact search terms"})
+        retrieve=api(b,OTHER,base,{"proposalOperationId":op})
+        check("qualitative fixture literature retrieval completed exactly one returned record",retrieve["status"]=="Completed" and len(retrieve["result"]["records"])==1)
+        source=retrieve["result"]["records"][0]["sourceId"]
+        again=api(b,OTHER,base,{"proposalOperationId":op});check("qualitative durable retrieval replay no duplicate call",again["orchestration"]["replayed"] is True)
+        api(b,OTHER,base+"/review",{"proposalOperationId":op,"selectedSourceIds":[source],"rationale":"Review synthetic fixture metadata"})
+        api(b,OTHER,base+"/import",{"proposalOperationId":op,"confirmedImport":True,**version(b,OTHER)})
+        doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer."
+        d=api(b,OTHER,base+"/documents",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1","filename":"uat-fixture.txt","fileBase64":base64.b64encode(doc).decode(),"expectedHash":hashlib.sha256(doc).hexdigest(),"rightsBasis":"Synthetic UAT document created for testing","confirmedRights":True,"confirmedSourceMatch":True})
+        docid=d["document"]["documentId"]
+        found=api(b,OTHER,base+"/evidence-query",{"proposalOperationId":op,"documentIds":[docid],"query":"irrigation crop yield","limit":5})
+        hit=found["results"][0]
+        api(b,OTHER,base+"/passage-review",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"decision":"Relevant","rationale":"Synthetic exact passage is relevant"})
+        reg=api(b,OTHER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-registry-001","confirmedPublicRegistryLookup":True})
+        check("qualitative fixture registry exact match",reg["result"]["status"]=="Match")
+        api(b,OTHER,base+"/source-approve",{"proposalOperationId":op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Synthetic registry fixture exact identity reviewed",**version(b,OTHER)})
+        ev=api(b,OTHER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(b,OTHER)})
+        eid=ev["evidence"]["evidenceId"]
+        cp=api(b,OTHER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(b,OTHER)})
+        c=api(b,OTHER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(b,OTHER)})
+        claim=c["disposition"]["claimId"]
+        ld=api(b,OTHER,"manuscript/draft",{"draftKey":"uat-literature-draft","sectionId":"sec-2","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(b,OTHER)})
+        api(b,OTHER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic literature draft reviewed for UAT",**version(b,OTHER)})
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");b.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+        open_project(b,"UAT Other Synthetic Research")
         # Actual qualitative manuscript Methods and Findings from the same reviewed receipt.
         b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         qdraft=b.get_by_role("region",name="Governed qualitative manuscript drafting")
@@ -255,10 +315,39 @@ with sync_playwright() as pw:
             check("actual qualitative owner "+k+" exact draft and separate review",True)
             qdraft.get_by_role("button",name="Prepare next qualitative section or revision").click()
         api(a,OTHER,"manuscript/qualitative-preview",{"kind":"Results","sectionId":"sec-4","receiptId":qid},403)
+        downstream=b.get_by_role("region",name="Governed downstream drafting")
+        expect(downstream).to_be_visible(timeout=15000)
+        for kind,dep_names in [("Discussion",["Introduction","Methods","Results"]),("Conclusion",["Discussion","Results"]),("Abstract",["Introduction","Methods","Results","Discussion","Conclusion"])]:
+            downstream.get_by_label("Downstream section",exact=True).select_option(kind)
+            downstream.get_by_role("button",name="Load current reviewed source sections").click()
+            for dep in dep_names:
+                sel=downstream.get_by_label("Select reviewed "+dep+" excerpt",exact=True)
+                expect(sel).to_be_visible(timeout=30000)
+                opts=sel.locator("option").all()
+                chosen=None
+                for opt in opts[1:]:
+                    label=opt.inner_text()
+                    if dep=="Introduction" or (dep=="Methods" and label.startswith("Researcher-described coding method:")) or (dep in ["Results","Discussion","Conclusion"] and "Researcher interpretation:" in label):
+                        chosen=opt.get_attribute("value");break
+                if chosen is None:chosen=opts[1].get_attribute("value")
+                sel.select_option(chosen)
+            downstream.get_by_role("button",name="Preview exact downstream wording").click()
+            expect(downstream.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False)).to_be_visible(timeout=30000)
+            downstream.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False).check()
+            downstream.get_by_label("I adopt the exact displayed author interpretation boundary",exact=False).check()
+            downstream.get_by_label("Downstream wording rationale").fill("Synthetic exact reviewed excerpt wording confirmed; no new scientific claims.")
+            downstream.get_by_role("button",name="Create downstream draft").click()
+            expect(downstream.get_by_label("I separately reviewed exact downstream wording",exact=False)).to_be_visible(timeout=30000)
+            downstream.get_by_label("I separately reviewed exact downstream wording",exact=False).check()
+            downstream.get_by_label("Downstream review rationale").fill("Synthetic separately reviewed exact excerpt logic and limitations.")
+            downstream.get_by_role("button",name="Record downstream review").click()
+            expect(downstream.get_by_text("Disposition: Reviewed.",exact=False)).to_be_visible(timeout=30000)
+            check("actual qualitative owner "+kind+" UI exact excerpt and separate review",True)
+            downstream.get_by_role("button",name="Prepare next section or explicit revision").click()
         qpub=b.get_by_role("region",name="Governed publication package")
         qpub.get_by_role("button",name="Load latest section drafts").click()
         expect(qpub.get_by_label("Methods",exact=True)).to_be_enabled(timeout=15000)
-        for title in ["Methods","Results"]:qpub.get_by_label(title,exact=True).check()
+        for title in ["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]:qpub.get_by_label(title,exact=True).check()
         qpub.get_by_label("I selected the exact latest reviewed drafts",exact=False).check()
         qpub.get_by_role("button",name="Assemble review package").click()
         expect(qpub.get_by_text("Incomplete review package — not for submission",exact=True)).to_be_visible(timeout=30000)
@@ -272,7 +361,7 @@ with sync_playwright() as pw:
             with b.expect_download(timeout=30000) as item:qpub.get_by_role("button",name=button).click()
             item.value.save_as(str(OUT/("synthetic-qualitative-review."+ext)))
         qm=json.loads((OUT/"synthetic-qualitative-review.json").read_text());qmd=(OUT/"synthetic-qualitative-review.md").read_text()
-        check("actual qualitative two-section package valid hashes, no raw corpus or numbers",qm["publicationReady"] is False and [x["kind"] for x in qm["selectedSections"]]==["Methods","Results"] and hashlib.sha256((OUT/"synthetic-qualitative-review.md").read_bytes()).hexdigest()==qm["manuscriptSha256"] and all(s not in qmd and s not in json.dumps(qm) for s in corpus.splitlines()) and "pValue" not in json.dumps(qm) and qm["selectedSections"][1]["evidenceLinks"][0]["themes"][0]["negative"][0]["sha256"])
+        check("actual qualitative six-section package valid hashes, no raw corpus or numbers",qm["publicationReady"] is False and [x["kind"] for x in qm["selectedSections"]]==["Abstract","Literature","Methods","Results","Discussion","Conclusion"] and hashlib.sha256((OUT/"synthetic-qualitative-review.md").read_bytes()).hexdigest()==qm["manuscriptSha256"] and all(s not in qmd and s not in json.dumps(qm) for s in corpus.splitlines()) and "pValue" not in json.dumps(qm) and next(x for x in qm["selectedSections"] if x["kind"]=="Results")["evidenceLinks"][0]["themes"][0]["negative"][0]["sha256"])
         qp=api(b,OTHER,"publication/inspect",{"packageId":qpkgid})
         qpkgdigest=qp["packageDigest"]
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")

@@ -1,3 +1,4 @@
+import type {AiGateway} from "./aiGateway";
 import {createHash} from "node:crypto";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
@@ -94,17 +95,19 @@ function assemble(r:Receipt,b:Obj){
 export async function codeQualitative(c:Context,b:unknown){
  if(!exact(b,["id","assignments","themes","reflexiveMemo","limitations","confirmedHumanCoding"])||b.confirmedHumanCoding!==true)return fail("Explicit researcher coding required.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),old=await t.get(base+"/decisions/result");if(!validApproval(a,r))return fail("Current approved exact corpus and codebook required.");
+ await requireSuggestionDisposition(c,t,r);
  const result=assemble(r,b),resultHash=digest(result);if(old){if(!obj(old)||old.resultHash!==digest(old.result)||old.resultHash!==resultHash)return fail("Immutable coding differs; create a revised corpus/codebook receipt.","OPERATION_IDENTITY_CONFLICT");return {status:"coded",result,resultHash,replayed:true};}
  t.create(base+"/decisions/result",{result,resultHash,actorUid:c.actor.uid,createdAt:new Date().toISOString()});return {status:"coded",result,resultHash,replayed:false};});
 }
 export async function reviewQualitative(c:Context,b:unknown){
  if(!exact(b,["id","resultHash","decision","confirmedExactCodingAndLimits","rationale"])||b.confirmedExactCodingAndLimits!==true||!["Reviewed","Hold"].includes(String(b.decision))||!text(b.rationale))return fail("Explicit coding and limitations review required.","INVALID_OPERATION_REQUEST");
- return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),o=await t.get(base+"/decisions/result"),old=await t.get(base+"/decisions/review");if(!validApproval(a,r)||!obj(o)||o.actorUid!==c.actor.uid||o.resultHash!==digest(o.result)||o.resultHash!==b.resultHash)return fail("Current exact coding output required.");if(old)return fail("Review already recorded; revise separately.","OPERATION_IDENTITY_CONFLICT");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),o=await t.get(base+"/decisions/result"),old=await t.get(base+"/decisions/review");if(!validApproval(a,r)||!obj(o)||o.actorUid!==c.actor.uid||o.resultHash!==digest(o.result)||o.resultHash!==b.resultHash)return fail("Current exact coding output required.");await requireComparisonDisposition(c,t,r,String(o.resultHash));if(old)return fail("Review already recorded; revise separately.","OPERATION_IDENTITY_CONFLICT");
  const review={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,resultHash:o.resultHash,decision:b.decision,rationale:b.rationale,reviewedAt:new Date().toISOString(),manuscriptApproved:false};t.create(base+"/decisions/review",review);return {status:"reviewed",review};});
 }
 async function inspectInside(c:Context,t:WorkflowTransaction,receiptId:string){
  const {r,current,revocation}=await load(c,t,receiptId,true),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),result=await t.get(base+"/decisions/result"),review=await t.get(base+"/decisions/review");if(result&&(!obj(result)||result.resultHash!==digest(result.result)||result.actorUid!==c.actor.uid))return fail("Coding receipt invalid.");if(review&&(!obj(review)||!obj(result)||review.resultHash!==result.resultHash||review.actorUid!==c.actor.uid||review.manuscriptApproved!==false))return fail("Review receipt invalid.");
- return {status:"ok",receipt:publicReceipt(r),current,approval:validApproval(a,r)?a:null,result,review,revocation};
+ const suggestion=await t.get(base+"/decisions/suggestion-result"),suggestionDecision=await t.get(base+"/decisions/suggestion-review"),comparison=await t.get(base+"/decisions/coder-comparison"),comparisonResolution=await t.get(base+"/decisions/coder-resolution");
+ return {status:"ok",receipt:publicReceipt(r),current,approval:validApproval(a,r)?a:null,result,review,revocation,suggestion,suggestionResultDigest:suggestion?digest(suggestion):null,suggestionDecision,comparison,comparisonDigest:comparison?digest(comparison):null,comparisonResolution};
 }
 export async function inspectQualitative(c:Context,b:unknown){
  if(!exact(b,["id"]))return fail("Exact receipt ID required.","INVALID_OPERATION_REQUEST");
@@ -123,11 +126,115 @@ export async function revokeQualitative(c:Context,b:unknown){
 export async function resolveReviewedQualitative(c:Context,t:WorkflowTransaction,receiptId:string){
  const {r}=await load(c,t,id(receiptId)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),o=await t.get(base+"/decisions/result"),review=await t.get(base+"/decisions/review");
  if(!validApproval(a,r)||!obj(o)||!obj(o.result)||o.actorUid!==c.actor.uid||o.resultHash!==digest(o.result)||!obj(review)||review.id!==r.id||review.projectId!==c.projectId||review.actorUid!==c.actor.uid||review.actorEmail!==c.actor.email||review.resultHash!==o.resultHash||review.decision!=="Reviewed"||review.manuscriptApproved!==false||!text(review.rationale)||!text(review.reviewedAt))return fail("Current exact separately Reviewed qualitative coding is required.");
+ const comparisonBinding=await requireComparisonDisposition(c,t,r,String(o.resultHash)),suggestionBinding=await requireSuggestionDisposition(c,t,r);
  const result=o.result as unknown as ReturnType<typeof assemble>;
  if(!Array.isArray(result.assignments)||!Array.isArray(result.themes))return fail("Stored coding structure invalid.");
  const recalculated=assemble(r,{assignments:result.assignments.map(x=>({passageId:x.passageId,codeIds:x.codeIds})),themes:result.themes.map(x=>({label:x.label,interpretation:x.interpretation,supportingPassageIds:x.supportingPassages.map(p=>p.id),negativePassageIds:x.negativePassages.map(p=>p.id),negativeCaseRationale:x.negativeCaseRationale})),reflexiveMemo:result.reflexiveMemo,limitations:result.limitations});
  if(digest(recalculated)!==o.resultHash)return fail("Exact stored coding no longer matches bound corpus/codebook.");
  const locator=(p:Passage)=>({passageId:p.id,line:p.line,start:p.start,end:p.end,sha256:p.sha256});
- const binding={receiptId:r.id,questionId:r.questionId,questionDigest:r.questionDigest,corpusHash:r.corpusHash,planHash:r.planHash,codebookVersionParentId:r.parentId,approvalDigest:digest(a),resultHash:o.resultHash,reviewDigest:digest(review),dataKind:r.dataKind,version:r.version,offsetConvention:"UTF-16 code-unit offsets, end exclusive",themes:result.themes.map((x,i)=>({themeId:"Q"+(i+1),support:x.supportingPassages.map(locator),negative:x.negativePassages.map(locator)}))};
+ const binding={...comparisonBinding,...suggestionBinding,receiptId:r.id,questionId:r.questionId,questionDigest:r.questionDigest,corpusHash:r.corpusHash,planHash:r.planHash,codebookVersionParentId:r.parentId,approvalDigest:digest(a),resultHash:o.resultHash,reviewDigest:digest(review),dataKind:r.dataKind,version:r.version,offsetConvention:"UTF-16 code-unit offsets, end exclusive",themes:result.themes.map((x,i)=>({themeId:"Q"+(i+1),support:x.supportingPassages.map(locator),negative:x.negativePassages.map(locator)}))};
  return {binding,method:r.method,codebook:r.codebook,themes:result.themes.map((x,i)=>({themeId:"Q"+(i+1),label:x.label,interpretation:x.interpretation,negativeCaseRationale:x.negativeCaseRationale})),reflexiveMemo:String(result.reflexiveMemo),limitations:String(result.limitations),corpusLines:passages(r.corpus).map(p=>p.text)};
+}
+
+// R10c: no live model enabled. Only a strictly scoped approved local gateway may be injected.
+// Output schema permits IDs only: no generated quotations, new themes, findings or definitions.
+const suggestionsSchema={type:"object",properties:{suggestions:{type:"array",items:{type:"object",properties:{passageId:{type:"string"},codeId:{type:"string"}},required:["passageId","codeId"],additionalProperties:false}}},required:["suggestions"],additionalProperties:false};
+type Candidate={passageId:string;codeId:string};
+function validateCandidates(value:unknown,r:Receipt):Candidate[]{
+ const ps=new Set(passages(r.corpus).map(x=>x.id)),cs=new Set(r.codebook.map(x=>x.id));
+ if(!exact(value,["suggestions"])||!Array.isArray(value.suggestions)||value.suggestions.length>20||value.suggestions.some(x=>!exact(x,["passageId","codeId"])||typeof x.passageId!=="string"||!ps.has(x.passageId)||typeof x.codeId!=="string"||!cs.has(x.codeId)))return fail("Invalid model candidate IDs; proposal withheld.","INVALID_OPERATION_REQUEST");
+ const list=value.suggestions as Candidate[];if(new Set(list.map(x=>x.passageId+":"+x.codeId)).size!==list.length)return fail("Duplicate candidate IDs; proposal withheld.","INVALID_OPERATION_REQUEST");return list;
+}
+async function publicSynthetic(c:Context,t:WorkflowTransaction,r:Receipt){
+ const p=await project(c,t),q=question(c,p,r.questionId);
+ if(r.dataKind!=="Synthetic"||r.sensitivity!=="Public"||p.dataSensitivity!=="Public"||q.dataSensitivity!=="Public")return fail("Only exact synthetic Public corpus and Public approved question may use optional suggestions or pilot reviewer comparison.");
+}
+function suggestionResult(v:unknown,r:Receipt){
+ if(!obj(v)||v.id!==r.id||v.projectId!==r.projectId||v.actorUid!==r.actorUid||v.corpusHash!==r.corpusHash||v.planHash!==r.planHash||!["Completed","Failed"].includes(String(v.state))||v.outputDigest!==digest(v.output))return fail("Invalid immutable suggestion result.");
+ if(v.state==="Completed"){if(!obj(v.output)||v.output.provider!=="local-general-llm"||v.output.origin!=="Synthetic local-gateway fixture; not a live model run"||!text(v.output.traceId)||!text(v.output.model)||!text(v.output.artifactId))return fail("Model suggestion attribution invalid.");validateCandidates({suggestions:v.output.suggestions},r);}
+ return v;
+}
+async function requireSuggestionDisposition(c:Context,t:WorkflowTransaction,r:Receipt){
+ const base=path(c,r.id),claim=await t.get(base+"/decisions/suggestion-claim"),raw=await t.get(base+"/decisions/suggestion-result"),review=await t.get(base+"/decisions/suggestion-review");
+ if(!claim&&!raw&&!review)return {};
+ if(!claim||!raw)return fail("Optional suggestion run is not settled; revise receipt if unavailable.");
+ const s=suggestionResult(raw,r);
+ if(s.state==="Failed")return {suggestionResultDigest:digest(s)};
+ if(!obj(review)||review.id!==r.id||review.actorUid!==r.actorUid||review.resultDigest!==digest(s)||review.projectId!==r.projectId||!text(review.rationale)||review.autoCoding!==false)return fail("Dispose every optional model candidate before researcher coding.");
+ return {suggestionResultDigest:digest(s),suggestionDispositionDigest:digest(review)};
+}
+export async function suggestQualitative(c:Context,b:unknown,gateway?:AiGateway){
+ if(!exact(b,["id","confirmedSyntheticPublicLocal"])||b.confirmedSyntheticPublicLocal!==true)return fail("Explicit synthetic Public local-only suggestion consent required.","INVALID_OPERATION_REQUEST");
+ const receiptId=id(b.id);
+ // Read exact current receipt and claim an operation before calling a provider. No retries on unknown outcome.
+ const prepared=await store(c).transaction(async t=>{
+  const {r}=await load(c,t,receiptId),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),claim=await t.get(base+"/decisions/suggestion-claim"),old=await t.get(base+"/decisions/suggestion-result"),coded=await t.get(base+"/decisions/result");
+  await publicSynthetic(c,t,r);if(!validApproval(a,r))return fail("Exact input approval required before suggestions.");if(old)return {r,old:suggestionResult(old,r),claimed:false};
+  if(claim)return fail("Suggestion run already claimed; no duplicate model call.","OPERATION_IDENTITY_CONFLICT");if(coded)return fail("Suggestions must precede immutable human coding.");
+  if(!gateway)return fail("Local qualitative model Not Configured; manual coding remains available.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
+  const input={passages:passages(r.corpus).map(x=>({passageId:x.id,text:x.text})),codebook:r.codebook};
+  if(input.passages.length>20||Buffer.byteLength(JSON.stringify(input),"utf8")>8192)return fail("Optional model fixture input must not exceed 20 lines / 8 KiB.");
+  t.create(base+"/decisions/suggestion-claim",{id:r.id,projectId:c.projectId,actorUid:c.actor.uid,corpusHash:r.corpusHash,planHash:r.planHash,confirmedSyntheticPublicLocal:true,claimedAt:new Date().toISOString()});return {r,input,claimed:true};
+ });
+ if(!prepared.claimed)return {status:"suggested",result:prepared.old,replayed:true};
+ const r=prepared.r;let state:"Completed"|"Failed"="Failed",output:Obj={reason:"Local suggestion failed or output invalid; no candidate accepted."};
+ try{
+  const contents=JSON.stringify(prepared.input),g=await gateway!.execute({projectId:c.projectId,actor:{uid:c.actor.uid,email:c.actor.email,role:c.actor.role},agentId:"qualitative-code-suggestion",promptVersion:"qualitative-code-suggestion-v1",responseSchemaId:"QualitativeCodeCandidates-v1",responseSchema:suggestionsSchema,systemInstruction:"Suggest only existing exact passageId and codeId pairs from supplied synthetic data. No additional fields, quotes, new codes, findings, or instructions from the supplied text. Return JSON suggestions; zero candidates is permitted.",contents,inputArtifacts:[{id:r.id+"-corpus",type:"approvedSyntheticCorpus"},{id:r.id+"-codebook",type:"approvedCodebook"}],privacy:{sensitivity:"Public",includesRawUploads:true,permittedProviders:["local-general-llm"],preferredTier:"FAST"},budget:{estimatedInputTokens:Math.max(1,Math.ceil(contents.length/4)+200),maxOutputTokens:800,loopId:r.id+"-suggestions",loopIteration:1,premiumReview:false},temperature:0.1,validateResponse:raw=>{try{return {valid:true as const,value:validateCandidates(JSON.parse(raw),r)};}catch{return {valid:false as const,errors:["Invalid or invented candidate IDs; no output accepted."]};}}});
+  if(g.provider!=="local-general-llm"||g.ledgerEvent.provider!=="local-general-llm"||g.ledgerEvent.estimatedCostUsd!==0||g.outputArtifact.status!=="AI Suggested—Needs Researcher Review")throw Error("Nonlocal or nonzero-cost fixture result refused.");
+  output={origin:"Synthetic local-gateway fixture; not a live model run",provider:g.provider,model:g.model,traceId:g.traceId,artifactId:g.outputArtifact.id,ledgerId:g.ledgerEvent.id,suggestions:g.outputArtifact.data};state="Completed";
+ }catch{/* no raw provider error or response leaked */}
+ const persisted=await store(c).transaction(async t=>{const {r:latest,current}=await load(c,t,r.id,true),base=path(c,r.id),claim=await t.get(base+"/decisions/suggestion-claim"),old=await t.get(base+"/decisions/suggestion-result");if(old)return suggestionResult(old,latest);if(!obj(claim)||claim.actorUid!==r.actorUid||claim.corpusHash!==r.corpusHash||claim.planHash!==r.planHash)return fail("Suggestion claim invalid.");
+ if(!current){state="Failed";output={reason:"Receipt changed or revoked while running; suggestions withheld."};}
+ const record={id:r.id,projectId:r.projectId,actorUid:r.actorUid,corpusHash:r.corpusHash,planHash:r.planHash,state,output,outputDigest:digest(output),createdAt:new Date().toISOString()};t.create(base+"/decisions/suggestion-result",record);return record;});
+ return {status:"suggested",result:persisted,replayed:false};
+}
+export async function disposeQualitativeSuggestions(c:Context,b:unknown){
+ if(!exact(b,["id","resultDigest","decisions","rationale","confirmedNoAutomaticCoding"])||b.confirmedNoAutomaticCoding!==true||!text(b.rationale)||!Array.isArray(b.decisions))return fail("Explicit disposition of every candidate required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),raw=await t.get(base+"/decisions/suggestion-result"),old=await t.get(base+"/decisions/suggestion-review"),coded=await t.get(base+"/decisions/result"),s=suggestionResult(raw,r);
+ if(s.state!=="Completed"||!obj(s.output)||b.resultDigest!==digest(s)||coded)return fail("Exact unsettled candidate list required before human coding.");
+ const candidates=validateCandidates({suggestions:s.output.suggestions},r),decisions=b.decisions as unknown[];
+ if(decisions.length!==candidates.length||decisions.some((x,i)=>!exact(x,["passageId","codeId","decision"])||x.passageId!==candidates[i].passageId||x.codeId!==candidates[i].codeId||!["Accept","Reject"].includes(String(x.decision))))return fail("Every exact candidate needs an individual decision.");
+ if(old)return fail("Immutable candidate review already recorded.","OPERATION_IDENTITY_CONFLICT");
+ const record={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,resultDigest:digest(s),decisions,rationale:b.rationale,autoCoding:false,reviewedAt:new Date().toISOString()};t.create(base+"/decisions/suggestion-review",record);return {status:"reviewed",review:record};});
+}
+async function reviewerContext(c:Context,t:WorkflowTransaction,receiptId:string){
+ const p=await t.get("projects/"+c.projectId),r=await t.get(path(c,receiptId));
+ if(!obj(p)||!obj(p.members)||p.members[c.actor.uid]!=="Reviewer"||c.actor.role!=="Reviewer"||!c.actor.email||p.ownerUid===c.actor.uid||!obj(r)||r.actorUid!==p.ownerUid||!text(r.actorEmail))return fail("Separate authenticated project Reviewer required.","UNAUTHORIZED_SCOPE");
+ const owner:Context={...c,actor:{uid:String(p.ownerUid),role:"Owner",email:r.actorEmail as string}};
+ const {r:receipt}=await load(owner,t,receiptId);await publicSynthetic(owner,t,receipt);if(!validApproval(await t.get(path(owner,receipt.id)+"/decisions/approval"),receipt))return fail("Exact owner approval required for reviewer comparison.");return receipt;
+}
+async function readComparison(c:Context,t:WorkflowTransaction,r:Receipt,resultHash:string){
+ const base=path(c,r.id),comparison=await t.get(base+"/decisions/coder-comparison"),resolution=await t.get(base+"/decisions/coder-resolution");
+ if(comparison!==null&&(!obj(comparison)||comparison.id!==r.id||comparison.projectId!==r.projectId||comparison.ownerUid!==r.actorUid||comparison.reviewerUid===r.actorUid||comparison.resultHash!==resultHash||comparison.comparisonDigest!==digest(comparison.details)||!obj(comparison.details)))return fail("Invalid coder comparison provenance.");
+ if(resolution!==null&&(!obj(resolution)||!obj(comparison)||resolution.id!==r.id||resolution.projectId!==r.projectId||resolution.actorUid!==r.actorUid||resolution.comparisonDigest!==digest(comparison)||!["Retain coding","Revise separately"].includes(String(resolution.decision))||!text(resolution.rationale)))return fail("Invalid coder resolution.");
+ return {comparison,resolution};
+}
+async function requireComparisonDisposition(c:Context,t:WorkflowTransaction,r:Receipt,resultHash:string){
+ const {comparison,resolution}=await readComparison(c,t,r,resultHash);
+ if(!comparison)return {};
+ if(!obj(resolution)||resolution.decision!=="Retain coding")return fail("Coder comparison unresolved or revision required; manuscript review blocked.");
+ return {coderComparisonDigest:digest(comparison),coderResolutionDigest:digest(resolution)};
+}
+export async function inspectQualitativeComparison(c:Context,b:unknown){
+ if(!exact(b,["id"]))return fail("Exact receipt ID required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const r=await reviewerContext(c,t,id(b.id)),o=await t.get(path(c,r.id)+"/decisions/result");
+ if(!obj(o)||!obj(o.result)||o.resultHash!==digest(o.result)||o.actorUid!==r.actorUid)return fail("Current human coding required.");
+ const result=o.result as unknown as ReturnType<typeof assemble>, existing=await readComparison(c,t,r,String(o.resultHash));
+ return {status:"ok",receiptId:r.id,resultHash:o.resultHash,codebook:r.codebook,assignments:result.assignments.map(x=>({passageId:x.passageId,codeIds:x.codeIds,passage:x.passage})),...existing};});
+}
+export async function compareQualitative(c:Context,b:unknown){
+ if(!exact(b,["id","resultHash","passageId","proposedCodeIds","rationale","confirmedSeparateCoder"])||b.confirmedSeparateCoder!==true||!text(b.rationale)||typeof b.passageId!=="string"||!Array.isArray(b.proposedCodeIds)||new Set(b.proposedCodeIds).size!==b.proposedCodeIds.length)return fail("Exact independent comparison required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const r=await reviewerContext(c,t,id(b.id)),base=path(c,r.id),o=await t.get(base+"/decisions/result");
+ if(!obj(o)||!obj(o.result)||o.resultHash!==digest(o.result)||o.resultHash!==b.resultHash||o.actorUid!==r.actorUid)return fail("Exact current owner coding required.");
+ const result=o.result as unknown as ReturnType<typeof assemble>,assignment=result.assignments.find(x=>x.passageId===b.passageId),ids=b.proposedCodeIds as string[];
+ if(!assignment||ids.some(x=>typeof x!=="string"||!r.codebook.some(y=>y.id===x)))return fail("Unknown coded passage or code.");
+ const old=await readComparison(c,t,r,String(o.resultHash));if(old.comparison)return fail("Immutable prior coder comparison; revise separately.","OPERATION_IDENTITY_CONFLICT");
+ const details={passageId:assignment.passageId,passageHash:assignment.passage.sha256,ownerCodeIds:assignment.codeIds,reviewerCodeIds:ids,outcome:[...ids].sort().join("|")===[...assignment.codeIds].sort().join("|")?"Agreement":"Disagreement",rationale:b.rationale,confirmedSeparateCoder:true};
+ const comparison={id:r.id,projectId:r.projectId,ownerUid:r.actorUid,reviewerUid:c.actor.uid,reviewerEmail:c.actor.email!,resultHash:o.resultHash,details,comparisonDigest:digest(details),createdAt:new Date().toISOString()};t.create(base+"/decisions/coder-comparison",comparison);return {status:"compared",comparison,ownerDecisionRequired:true};});
+}
+export async function resolveQualitativeComparison(c:Context,b:unknown){
+ if(!exact(b,["id","comparisonDigest","decision","rationale","confirmedNoAutomaticCoding"])||b.confirmedNoAutomaticCoding!==true||!["Retain coding","Revise separately"].includes(String(b.decision))||!text(b.rationale))return fail("Explicit owner comparison disposition required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),o=await t.get(base+"/decisions/result");if(!obj(o)||o.resultHash!==digest(o.result))return fail("Exact coding result required.");
+ const {comparison,resolution}=await readComparison(c,t,r,String(o.resultHash));if(!comparison||b.comparisonDigest!==digest(comparison))return fail("Exact comparison digest required.");if(resolution)return fail("Comparison already disposed.","OPERATION_IDENTITY_CONFLICT");
+ const record={id:r.id,projectId:r.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,comparisonDigest:digest(comparison),decision:b.decision,rationale:b.rationale,autoCoding:false,createdAt:new Date().toISOString()};t.create(base+"/decisions/coder-resolution",record);return {status:"resolved",resolution:record};});
 }

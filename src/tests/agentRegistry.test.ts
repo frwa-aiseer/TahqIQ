@@ -4,7 +4,7 @@ import { AgentRegistry, agentRegistry, type AgentContract, type AgentId } from "
 const EXPECTED_IDS: AgentId[] = [
   "research-intake", "outlet-matching", "search-planning", "literature-retrieval", "screening",
   "evidence-extraction", "literature-synthesis", "contradiction-detection", "research-gap",
-  "question-hypothesis", "methodology-design", "analysis-planning", "results-interpretation-writing",
+  "question-hypothesis", "methodology-design", "analysis-planning", "qualitative-code-suggestion", "results-interpretation-writing",
   "section-writer", "peer-review", "compliance", "integrity-review", "manuscript-editor", "export",
 ];
 
