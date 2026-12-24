@@ -1,0 +1,120 @@
+import {createHash} from "node:crypto";
+import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
+import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
+import type {ProjectState} from "../types";
+
+type Context={projectId:string;actor:WorkflowActorContext & {email:string|null};store?:AtomicWorkflowStore};
+type Obj=Record<string,unknown>;
+const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"UNAUTHORIZED_SCOPE"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"OPERATION_IDENTITY_CONFLICT"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
+const obj=(v:unknown):v is Obj=>!!v&&typeof v==="object"&&!Array.isArray(v);
+const exact=(v:unknown,keys:string[]):v is Obj=>obj(v)&&Object.keys(v).sort().join("|")===[...keys].sort().join("|");
+const text=(v:unknown,n=2000):v is string=>typeof v==="string"&&v.trim().length>0&&v.length<=n&&!v.includes("\0");
+const sha=(value:string)=>createHash("sha256").update(value,"utf8").digest("hex");
+const root=(c:Context)=>"workflowOrchestrationProjects/"+digest(c.projectId)+"/governedQualitative";
+const path=(c:Context,id:string)=>root(c)+"/"+id;
+const head=(c:Context,q:string)=>root(c)+"/head-"+digest(q);
+const store=(c:Context)=>c.store??fail("Durable store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
+const id=(v:unknown):string=>typeof v==="string"&&/^qual-[a-f0-9]{48}$/.test(v)?v:fail("Invalid qualitative receipt ID.","INVALID_OPERATION_REQUEST");
+const version="qualitative-owner-coding-v1";
+type Code={id:string;label:string;definition:string};
+type Passage={id:string;line:number;start:number;end:number;text:string;sha256:string};
+type Receipt={id:string;projectId:string;actorUid:string;actorEmail:string;questionId:string;questionDigest:string;sensitivity:unknown;parentId:string|null;filename:string;corpus:string;corpusHash:string;dataKind:"Synthetic"|"Researcher-deidentified";provenance:string;method:string;codebook:Code[];planHash:string;version:string;createdAt:string};
+async function project(c:Context,t:WorkflowTransaction){
+ const p=await t.get("projects/"+c.projectId);
+ if(!obj(p)||p.id!==c.projectId||c.actor.role!=="Owner"||p.ownerUid!==c.actor.uid||!obj(p.members)||p.members[c.actor.uid]!=="Owner"||!c.actor.email)return fail("Project owner required.","UNAUTHORIZED_SCOPE");
+ if(p.projectType!=="Original qualitative research"||!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid)return fail("A current qualitative research project with valid integrity is required.");
+ return p;
+}
+function question(c:Context,p:Obj,qid:string){
+ const qs=Array.isArray(p.researchQuestions)?p.researchQuestions.filter(q=>q?.id===qid):[];
+ if(qs.length!==1||qs[0].isApproved!==true||qs[0].approvedByUid!==c.actor.uid||!text(qs[0].approvalDate)||!text(qs[0].question)||qs[0].isDemo||qs[0].isSynthetic)return fail("Exact saved owner-approved research question required.");
+ return qs[0];
+}
+function passages(corpus:string):Passage[]{
+ if(!text(corpus,32768)||Buffer.byteLength(corpus,"utf8")>32768||Buffer.from(corpus,"utf8").toString("utf8")!==corpus||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(corpus))return fail("Corpus must be valid bounded UTF-8 plain text (32 KiB).","INVALID_OPERATION_REQUEST");
+ const out:Passage[]=[];let offset=0; const lines=corpus.split("\n");
+ for(let i=0;i<lines.length;i++){const line=lines[i].endsWith("\r")?lines[i].slice(0,-1):lines[i];if(line.trim()){if(line.length>2000)return fail("Each nonempty corpus line must be at most 2000 characters.","INVALID_OPERATION_REQUEST");out.push({id:"p"+(i+1),line:i+1,start:offset,end:offset+line.length,text:line,sha256:sha(line)});}offset+=lines[i].length+1;}
+ if(!out.length||out.length>100)return fail("Corpus requires 1–100 nonempty lines.","INVALID_OPERATION_REQUEST");return out;
+}
+function codes(v:unknown):Code[]{
+ if(!Array.isArray(v)||!v.length||v.length>20||v.some(x=>!exact(x,["label","definition"])||!text(x.label,80)||!text(x.definition,500)))return fail("Provide 1–20 researcher codes with label and definition.","INVALID_OPERATION_REQUEST");
+ const labels=v.map(x=>x.label.trim().toLowerCase());if(new Set(labels).size!==labels.length)return fail("Code labels must be unique.","INVALID_OPERATION_REQUEST");
+ return v.map((x,i)=>({id:"c"+(i+1),label:x.label.trim(),definition:x.definition.trim()}));
+}
+function key(r:Omit<Receipt,"id"|"createdAt"|"corpus"|"codebook"|"method">){return "qual-"+digest(r).slice(0,48);}
+function identity(r:Receipt){const {id:_,createdAt:__,corpus:___,codebook:____,method:_____,...rest}=r;return key(rest);}
+async function load(c:Context,t:WorkflowTransaction,receiptId:string,historical=false){
+ const p=await project(c,t),v=await t.get(path(c,receiptId));
+ if(!obj(v)||v.id!==receiptId||v.projectId!==c.projectId||v.actorUid!==c.actor.uid||v.actorEmail!==c.actor.email||v.version!==version||!text(v.corpus,32768)||v.corpusHash!==sha(v.corpus)||!Array.isArray(v.codebook)||v.planHash!==digest({method:v.method,codebook:v.codebook})||!text(v.questionId))return fail("Immutable qualitative receipt missing or invalid.");
+ const r=v as unknown as Receipt;if(identity(r)!==receiptId)return fail("Receipt identity mismatch.");
+ const h=await t.get(head(c,r.questionId)),revocation=await t.get(path(c,receiptId)+"/decisions/revocation");
+ let current=false;try{current=obj(h)&&h.id===receiptId&&h.projectId===c.projectId&&h.actorUid===c.actor.uid&&digest(question(c,p,r.questionId))===r.questionDigest&&(p.dataSensitivity??null)===r.sensitivity&&!revocation;}catch{/* historical only */}
+ if(!historical&&!current)return fail("Receipt is superseded, revoked, or its saved question/classification has changed.");
+ return {r,current,revocation};
+}
+function validApproval(a:unknown,r:Receipt){return obj(a)&&a.id===r.id&&a.projectId===r.projectId&&a.actorUid===r.actorUid&&a.actorEmail===r.actorEmail&&a.corpusHash===r.corpusHash&&a.planHash===r.planHash&&a.confirmedExactInputs===true&&a.confirmedRightsAndLimits===true&&text(a.rationale)&&text(a.approvedAt);}
+function publicReceipt(r:Receipt){const {corpus,...rest}=r;return {...rest,passages:passages(corpus),offsetConvention:"UTF-16 code-unit offsets, end exclusive; original UTF-8 corpus SHA-256"};}
+export async function proposeQualitative(c:Context,b:unknown){
+ if(!exact(b,["questionId","parentId","filename","corpus","dataKind","confirmedLawfulAndDeidentified","provenance","method","codes"])||!text(b.questionId,200)||!(b.parentId===null||typeof b.parentId==="string"&&/^qual-[a-f0-9]{48}$/.test(b.parentId))||!text(b.filename,100)||!/^[^/\\]+\.txt$/i.test(b.filename)||!text(b.corpus,32768)||!["Synthetic","Researcher-deidentified"].includes(String(b.dataKind))||b.confirmedLawfulAndDeidentified!==true||!text(b.provenance)||!text(b.method,500))return fail("Plain-text lawful synthetic/deidentified corpus, question, researcher coding method and provenance required.","INVALID_OPERATION_REQUEST");
+ const corpus=b.corpus as string;passages(corpus);const codebook=codes(b.codes),method=b.method as string;
+ return store(c).transaction(async t=>{
+  const p=await project(c,t),q=question(c,p,b.questionId as string),questionId=b.questionId as string,planHash=digest({method,codebook});
+  if(!["Public","Internal","Confidential"].includes(String(p.dataSensitivity))||q.dataSensitivity==="Restricted")return fail("Restricted or unclassified corpus processing is not supported.");
+  const input={projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,questionId,questionDigest:digest(q),sensitivity:p.dataSensitivity??null,parentId:b.parentId as string|null,filename:b.filename as string,corpusHash:sha(corpus),dataKind:b.dataKind as Receipt["dataKind"],provenance:b.provenance as string,planHash,version};
+  const receiptId=key(input),old=await t.get(path(c,receiptId)),h=await t.get(head(c,questionId));
+  if(old){const {r,current}=await load(c,t,receiptId,true);if(!current)return fail("Historical receipt cannot be reactivated.");return {status:"proposed",receipt:publicReceipt(r),replayed:true};}
+  if((obj(h)?h.id:null)!==b.parentId)return fail("Current codebook version changed. Inspect current receipt before revision.","OPERATION_IDENTITY_CONFLICT");
+  if(h&&(!obj(h)||h.projectId!==c.projectId||h.actorUid!==c.actor.uid))return fail("Current head invalid.");
+  if(b.parentId)await load(c,t,id(b.parentId),true);
+  const r:Receipt={...input,id:receiptId,createdAt:new Date().toISOString(),corpus,method,codebook};
+  t.create(path(c,receiptId),r as unknown as Obj);t.set(head(c,questionId),{id:receiptId,projectId:c.projectId,actorUid:c.actor.uid});return {status:"proposed",receipt:publicReceipt(r),replayed:false};
+ });
+}
+export async function approveQualitative(c:Context,b:unknown){
+ if(!exact(b,["id","corpusHash","planHash","confirmedExactInputs","confirmedRightsAndLimits","rationale"])||b.confirmedExactInputs!==true||b.confirmedRightsAndLimits!==true||!text(b.rationale))return fail("Explicit exact corpus/codebook and lawful use/limitations approval required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),p=path(c,r.id)+"/decisions/approval",old=await t.get(p);
+ if(r.corpusHash!==b.corpusHash||r.planHash!==b.planHash)return fail("Approval hashes do not match.");
+ if(old){if(!validApproval(old,r)||!obj(old)||old.rationale!==b.rationale)return fail("Different approval already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"approved",approval:old,replayed:true};}
+ const approval={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,corpusHash:r.corpusHash,planHash:r.planHash,confirmedExactInputs:true,confirmedRightsAndLimits:true,rationale:b.rationale,approvedAt:new Date().toISOString()};t.create(p,approval);return {status:"approved",approval,replayed:false};});
+}
+function assemble(r:Receipt,b:Obj){
+ const ps=passages(r.corpus),byId=new Map(ps.map(p=>[p.id,p])),codeIds=new Set(r.codebook.map(c=>c.id));
+ if(!Array.isArray(b.assignments)||!b.assignments.length||b.assignments.length>100||!Array.isArray(b.themes)||!b.themes.length||b.themes.length>10||!text(b.reflexiveMemo)||!text(b.limitations))return fail("Researcher assignments, themes, reflexive memo and limitations required.","INVALID_OPERATION_REQUEST");
+ const seen=new Set<string>();
+ const assignments=b.assignments.map(x=>{if(!exact(x,["passageId","codeIds"])||typeof x.passageId!=="string"||!byId.has(x.passageId)||seen.has(x.passageId)||!Array.isArray(x.codeIds)||!x.codeIds.length||new Set(x.codeIds).size!==x.codeIds.length||x.codeIds.some(c=>typeof c!=="string"||!codeIds.has(c)))return fail("Each coded passage must uniquely reference exact known codes and passage.","INVALID_OPERATION_REQUEST");seen.add(x.passageId);return {passageId:x.passageId,codeIds:[...x.codeIds],passage:byId.get(x.passageId)!};});
+ const themes=b.themes.map(x=>{
+  if(!exact(x,["label","interpretation","supportingPassageIds","negativePassageIds","negativeCaseRationale"])||!text(x.label,100)||!text(x.interpretation,1000)||!text(x.negativeCaseRationale,1000)||!Array.isArray(x.supportingPassageIds)||!x.supportingPassageIds.length||!Array.isArray(x.negativePassageIds))return fail("Theme requires researcher interpretation, coded support and explicit negative-case review.","INVALID_OPERATION_REQUEST");
+  const all=[...x.supportingPassageIds,...x.negativePassageIds];if(new Set(all).size!==all.length||all.some(i=>typeof i!=="string"||!seen.has(i)))return fail("Theme references must be distinct coded passages; support and negative cases cannot overlap.","INVALID_OPERATION_REQUEST");
+  return {label:x.label,interpretation:x.interpretation,supportingPassages:x.supportingPassageIds.map(i=>byId.get(i)!),negativePassages:x.negativePassageIds.map(i=>byId.get(i)!),negativeCaseRationale:x.negativeCaseRationale,origin:"Researcher interpretation; not independently validated"};
+ });
+ if(new Set(themes.map(x=>x.label.trim().toLowerCase())).size!==themes.length)return fail("Theme labels must be unique.","INVALID_OPERATION_REQUEST");
+ const result={receiptId:r.id,corpusHash:r.corpusHash,planHash:r.planHash,version,dataKind:r.dataKind,assignments,themes,reflexiveMemo:b.reflexiveMemo,limitations:b.limitations,codedLineCount:assignments.length,eligibleLineCount:ps.length,countsMeaning:"Corpus coverage only; not participant counts, prevalence, saturation or statistical inference.",interpretationBoundary:"Researcher-proposed human coding and themes only, not AI or independently established findings; no causal, clinical, generalization or saturation claim is validated.",manuscriptApproved:false};
+ if(Buffer.byteLength(JSON.stringify(result),"utf8")>350000)return fail("Result too large.","INVALID_OPERATION_REQUEST");return result;
+}
+export async function codeQualitative(c:Context,b:unknown){
+ if(!exact(b,["id","assignments","themes","reflexiveMemo","limitations","confirmedHumanCoding"])||b.confirmedHumanCoding!==true)return fail("Explicit researcher coding required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),old=await t.get(base+"/decisions/result");if(!validApproval(a,r))return fail("Current approved exact corpus and codebook required.");
+ const result=assemble(r,b),resultHash=digest(result);if(old){if(!obj(old)||old.resultHash!==digest(old.result)||old.resultHash!==resultHash)return fail("Immutable coding differs; create a revised corpus/codebook receipt.","OPERATION_IDENTITY_CONFLICT");return {status:"coded",result,resultHash,replayed:true};}
+ t.create(base+"/decisions/result",{result,resultHash,actorUid:c.actor.uid,createdAt:new Date().toISOString()});return {status:"coded",result,resultHash,replayed:false};});
+}
+export async function reviewQualitative(c:Context,b:unknown){
+ if(!exact(b,["id","resultHash","decision","confirmedExactCodingAndLimits","rationale"])||b.confirmedExactCodingAndLimits!==true||!["Reviewed","Hold"].includes(String(b.decision))||!text(b.rationale))return fail("Explicit coding and limitations review required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),o=await t.get(base+"/decisions/result"),old=await t.get(base+"/decisions/review");if(!validApproval(a,r)||!obj(o)||o.actorUid!==c.actor.uid||o.resultHash!==digest(o.result)||o.resultHash!==b.resultHash)return fail("Current exact coding output required.");if(old)return fail("Review already recorded; revise separately.","OPERATION_IDENTITY_CONFLICT");
+ const review={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,resultHash:o.resultHash,decision:b.decision,rationale:b.rationale,reviewedAt:new Date().toISOString(),manuscriptApproved:false};t.create(base+"/decisions/review",review);return {status:"reviewed",review};});
+}
+async function inspectInside(c:Context,t:WorkflowTransaction,receiptId:string){
+ const {r,current,revocation}=await load(c,t,receiptId,true),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),result=await t.get(base+"/decisions/result"),review=await t.get(base+"/decisions/review");if(result&&(!obj(result)||result.resultHash!==digest(result.result)||result.actorUid!==c.actor.uid))return fail("Coding receipt invalid.");if(review&&(!obj(review)||!obj(result)||review.resultHash!==result.resultHash||review.actorUid!==c.actor.uid||review.manuscriptApproved!==false))return fail("Review receipt invalid.");
+ return {status:"ok",receipt:publicReceipt(r),current,approval:validApproval(a,r)?a:null,result,review,revocation};
+}
+export async function inspectQualitative(c:Context,b:unknown){
+ if(!exact(b,["id"]))return fail("Exact receipt ID required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(t=>inspectInside(c,t,id(b.id)));
+}
+export async function inspectCurrentQualitative(c:Context,b:unknown){
+ if(!exact(b,["questionId"])||!text(b.questionId,200))return fail("Exact question ID required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{await project(c,t);const h=await t.get(head(c,b.questionId as string));if(!h)return {status:"none"};if(!obj(h)||h.projectId!==c.projectId||h.actorUid!==c.actor.uid)return fail("Current receipt head invalid.");const state=await inspectInside(c,t,id(h.id));if(state.receipt.questionId!==b.questionId)return fail("Current receipt question mismatch.");return state;});
+}
+export async function revokeQualitative(c:Context,b:unknown){
+ if(!exact(b,["id","rationale"])||!text(b.rationale))return fail("Revocation rationale required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id),true),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),old=await t.get(base+"/decisions/revocation");if(!validApproval(a,r))return fail("No exact approval to revoke.");if(old)return {status:"revoked",replayed:true};t.create(base+"/decisions/revocation",{id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,rationale:b.rationale,revokedAt:new Date().toISOString()});return {status:"revoked",replayed:false};});
+}

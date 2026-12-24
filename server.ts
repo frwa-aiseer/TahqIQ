@@ -1,3 +1,4 @@
+import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative} from "./src/server/governedQualitativeRoutes";
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
@@ -79,6 +80,10 @@ export async function startServer(fixtures?:LocalUatFixtures) {
 
   const app = express();
   app.use((req,res,next)=>{
+    if(/^\/api\/projects\/[^/]+\/qualitative(?:\/|$)/.test(req.path))return express.json({limit:"128kb"})(req,res,(error?:unknown)=>{
+      if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Qualitative request too large.":"Invalid qualitative request."});}
+      next();
+    });
     if(!/^\/api\/projects\/[^/]+\/private-files(?:\/|$)/.test(req.path))return express.json({limit:"25mb"})(req,res,next);
     return express.json({limit:PRIVATE_FILE_BODY_LIMIT})(req,res,(error?:unknown)=>{
       if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Private file request too large.":"Invalid private file request."});}
@@ -86,7 +91,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$))/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$))/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -633,7 +638,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -705,6 +710,9 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     });
   }
 
+  for(const [name,action] of Object.entries({propose:proposeQualitative,approve:approveQualitative,code:codeQualitative,review:reviewQualitative,inspect:inspectQualitative,current:inspectCurrentQualitative,revoke:revokeQualitative})){
+    app.post("/api/projects/:projectId/qualitative/"+name,protectedProjectRoute(["Owner"],128*1024,true),literatureRoute(action));
+  }
   for(const [name,action] of Object.entries({"methods-preview":previewMethods,"methods-draft":createMethodsDraft,"methods-inspect":inspectMethodsDraft,"methods-review":reviewMethodsDraft})){
     app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
   }

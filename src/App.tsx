@@ -1,3 +1,4 @@
+import {GovernedQualitativeView} from "./components/views/GovernedQualitativeView";
 import {GovernedSynthesisView} from "./components/views/GovernedSynthesisView";
 import {GovernedMethodsView} from "./components/views/GovernedMethodsView";
 import {GovernedPublicationView} from "./components/views/GovernedPublicationView";
@@ -409,7 +410,7 @@ function MainAppContent() {
                   onRunAnalysis={handleRunAnalysis}
                   project={project}
                   onUpdateProject={(updatedProject) => setProject(updatedProject)}
-                /> : <div key={project.id+":"+(user?.uid||"anonymous")}><GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/></div>}
+                /> : <div key={project.id+":"+(user?.uid||"anonymous")}>{project.projectType==="Original qualitative research"?<GovernedQualitativeView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} questions={project.researchQuestions||[]}/>: <GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/>}</div>}
               </div>
             )}
 
@@ -423,7 +424,7 @@ function MainAppContent() {
                 onRunAnalysis={handleRunAnalysis}
                 project={project}
                 onUpdateProject={(updatedProject) => setProject(updatedProject)}
-              /> : <div key={project.id+":"+(user?.uid||"anonymous")}><GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/></div>
+              /> : <div key={project.id+":"+(user?.uid||"anonymous")}>{project.projectType==="Original qualitative research"?<GovernedQualitativeView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} questions={project.researchQuestions||[]}/>: <GovernedAnalysisView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} saved={autosaveState==="Saved"} plans={project.analysisPlans||[]} onDraftPlan={plan=>setProject({...project,analysisPlans:[...(project.analysisPlans||[]),plan],updatedAt:new Date().toISOString()})}/>}</div>
             )}
 
             {activeStep === 7 && (
