@@ -234,7 +234,7 @@ export function classifyOpenRouterSafeInput(input: OpenRouterClassificationReque
   if (!SAFE_IDEMPOTENCY_PATTERN.test(input.idempotencyKey)) {
     return deny("INVALID_OPERATION_IDENTITY", "A valid bounded idempotencyKey is required for stable OpenRouter operation identity.");
   }
-  if (input.project.trustedTransitionIntegrity !== undefined) {
+  {
     const integrity = validateTrustedTransitionIntegrity(input.project as unknown as ProjectState);
     if (!integrity.valid) {
       return deny("PROJECT_INTEGRITY_INVALID", integrity.reason || "Persisted project trusted transition integrity check failed.");
@@ -414,7 +414,7 @@ export async function executeSearchStrategyServerRoute(params: {
   }
   const reqBody: SearchStrategyRouteRequest = parsed.value;
 
-  if (params.project.trustedTransitionIntegrity !== undefined) {
+  {
     const integrity = validateTrustedTransitionIntegrity(params.project as unknown as ProjectState);
     if (!integrity.valid) {
       throw new SearchStrategyRouteValidationError(integrity.reason || "Persisted project integrity check failed.", 403);

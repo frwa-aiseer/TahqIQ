@@ -71,6 +71,20 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     await assertFails(getDoc(doc(owner,"projects/project-a/legacyFileAudits/test")));
     await assertFails(getDoc(doc(other,"projects/project-a/files/legacy")));
   });
+  it("rejects all eight direct sealed privileged mutations and client transition records",async()=>{
+    await environment.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),"projects/project-sealed"),{...project("owner-a",{"owner-a":"Owner","coauthor-a":"Co-author"}),version:1,trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"a".repeat(64),lastTransitionId:"existing",trustedServerCreated:true},sources:[],claims:[],datasets:[],analysisOutputs:[],sections:[],authors:[],ethicsInfo:{approvalState:"Pending"},submissionState:"Draft"}));
+    const patches=[{sources:[{verificationState:"Verified"}]},{claims:[{state:"Verified"}]},{datasets:[{state:"Approved for Analysis"}]},{analysisOutputs:[{state:"Approved for Manuscript"}]},{sections:[{state:"Locked"}]},{ethicsInfo:{approvalState:"Approved"}},{authors:[{finalApproval:true}]},{submissionState:"Submission Ready"}];
+    for(const uid of ["owner-a","coauthor-a","owner-b"]){const db=environment.authenticatedContext(uid).firestore();for(const patch of patches)await assertFails(updateDoc(doc(db,"projects/project-sealed"),{...patch,version:2}));await assertFails(setDoc(doc(db,"projects/project-sealed/stateTransitions/forged"),{trustedServerCreated:true,immutable:true}));}
+    const db=environment.authenticatedContext("owner-a").firestore();expect((await getDoc(doc(db,"projects/project-sealed"))).data()?.version).toBe(1);
+  });
+  it("rejects unsealed direct official ethics or submission flags, preserves clean draft edits",async()=>{
+    const owner=environment.authenticatedContext("owner-a").firestore();
+    await assertFails(setDoc(doc(owner,"projects/forged-ethics"),{...project("owner-a",{"owner-a":"Owner"}),ethicsInfo:{approvalState:"Approved"},version:1}));
+    await assertFails(setDoc(doc(owner,"projects/forged-submission"),{...project("owner-a",{"owner-a":"Owner"}),submissionState:"Submission Ready",version:1}));
+    await assertFails(updateDoc(doc(owner,"projects/project-a"),{ethicsInfo:{approvalState:"Approved"},version:2}));
+    await assertFails(updateDoc(doc(owner,"projects/project-a"),{submissionState:"Submission Ready",version:2}));
+    await assertSucceeds(updateDoc(doc(owner,"projects/project-a"),{title:"Clean draft",version:2}));
+  });
   it("prevents user A from reading user B's private profile", async () => {
     const firestore = environment.authenticatedContext("user-a").firestore();
     await assertSucceeds(getDoc(doc(firestore, "users/user-a")));

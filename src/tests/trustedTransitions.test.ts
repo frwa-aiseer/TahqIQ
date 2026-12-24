@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyProject } from "../data/demoProject";
-import { applyTrustedTransition, hashPrivilegedState, validateTrustedTransitionIntegrity, validateTrustedTransitionRequest } from "../server/trustedTransitions";
+import { applyTrustedTransition, assessTrustedIntegrity, hashPrivilegedState, validateTrustedTransitionIntegrity, validateTrustedTransitionRequest } from "../server/trustedTransitions";
 import type { ClaimItem, EvidenceRecord, ProjectState, TrustedTransitionIntegrity } from "../types";
 
 const actor = { uid: "owner-1", email: "owner@example.com", role: "Owner" as const };
@@ -53,7 +53,8 @@ describe("trusted sensitive transitions", () => {
     project = seal(project, 0);
     expect(()=>applyTrustedTransition(project,request("ANALYSIS_APPROVED_FOR_MANUSCRIPT","output-1"),actor)).toThrow(/governed result/);
     const sectionProject = baseProject(); sectionProject.sections = [{ ...sectionProject.sections[0], state: "Approved", status: "Approved" }];
-    expect(()=>applyTrustedTransition(sectionProject,request("MANUSCRIPT_LOCKED",sectionProject.sections[0].id),actor)).toThrow(/governed sentence provenance/);
+    expect(()=>applyTrustedTransition(sectionProject,request("MANUSCRIPT_LOCKED",sectionProject.sections[0].id),actor)).toThrow(/trusted transition history/);
+    expect(()=>applyTrustedTransition(seal(sectionProject),request("MANUSCRIPT_LOCKED",sectionProject.sections[0].id,1),actor)).toThrow(/governed sentence provenance/);
   });
 
   it("covers ethics approval, author sign-off, and Submission Ready prerequisites", () => {
@@ -97,4 +98,20 @@ describe("trusted sensitive transitions", () => {
     const forgedEthics = { ...approved, ethicsInfo: { ...approved.ethicsInfo, approvalNumber: "IRB-client-forged" } };
     expect(validateTrustedTransitionIntegrity(forgedEthics).valid).toBe(false);
   });
+});
+
+describe("all eight sensitive privileged categories on unsealed and sealed projects",()=>{
+ const cases=[
+  ["SOURCE_VERIFIED",(p:ProjectState)=>({...p,sources:[{id:"probe",title:"Synthetic",authors:[],year:2025,journalOrVenue:"Fixture",documentType:"Article",peerReviewStatus:"Unknown",verificationState:"Verified",state:"Metadata Verified",tags:[]} ]})],
+  ["CLAIM_VERIFIED",(p:ProjectState)=>({...p,claims:[{id:"probe",state:"Verified",verificationStatus:"Verified",isResearcherApproved:true} ]})],
+  ["DATASET_APPROVED",(p:ProjectState)=>({...p,datasets:[{id:"probe",state:"Approved for Analysis",fileHash:"a".repeat(64)}]})],
+  ["ANALYSIS_APPROVED_FOR_MANUSCRIPT",(p:ProjectState)=>({...p,analysisOutputs:[{id:"probe",state:"Approved for Manuscript",isApproved:true}]})],
+  ["MANUSCRIPT_LOCKED",(p:ProjectState)=>({...p,sections:p.sections.map((s,i)=>i===0?{...s,state:"Locked",status:"Approved"}:s)})],
+  ["ETHICS_APPROVED",(p:ProjectState)=>({...p,ethicsInfo:{...p.ethicsInfo,approvalState:"Approved"}})],
+  ["AUTHOR_SIGNED_OFF",(p:ProjectState)=>({...p,authors:[{id:"probe",finalApproval:true}]})],
+  ["SUBMISSION_READY",(p:ProjectState)=>({...p,submissionState:"Submission Ready"})],
+ ] as const;
+ it.each(cases)("detects direct unsealed %s and rejects exact legacy transition; sealed mutation changes digest",(category,mutate)=>{const p=baseProject(),forged=mutate(p) as ProjectState;expect(assessTrustedIntegrity(forged)).toMatchObject({valid:false,state:"Privileged history untrusted",categories:[category]});expect(()=>applyTrustedTransition(forged,request(category,"probe"),actor)).toThrow(/trusted transition history/);const old=seal(p);expect(assessTrustedIntegrity(mutate(old) as ProjectState)).toMatchObject({valid:false,state:"Seal mismatch"});});
+ it("preserves clean historical unsealed and exact v1 digest while refusing malformed seal",()=>{const p=baseProject();expect(assessTrustedIntegrity(p)).toMatchObject({valid:true,state:"Clean unsealed draft"});const old=seal(p,0);expect(assessTrustedIntegrity(old)).toMatchObject({valid:true,sealVersion:1});expect(assessTrustedIntegrity({...old,trustedTransitionIntegrity:{...old.trustedTransitionIntegrity!,trustedServerCreated:false as any}})).toMatchObject({valid:false,state:"Malformed privileged state"});});
+ it("detects approval flags hidden outside legacy state names",()=>{const p=baseProject();const forged={...p,analysisOutputs:[{id:"probe",isApproved:true}],sections:[{...p.sections[0],status:"Approved"}]} as ProjectState;expect(assessTrustedIntegrity(forged).categories).toEqual(["ANALYSIS_APPROVED_FOR_MANUSCRIPT","MANUSCRIPT_LOCKED"]);});
 });

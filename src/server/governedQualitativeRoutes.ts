@@ -24,7 +24,7 @@ type Receipt={id:string;projectId:string;actorUid:string;actorEmail:string;quest
 async function project(c:Context,t:WorkflowTransaction){
  const p=await t.get("projects/"+c.projectId);
  if(!obj(p)||p.id!==c.projectId||c.actor.role!=="Owner"||p.ownerUid!==c.actor.uid||!obj(p.members)||p.members[c.actor.uid]!=="Owner"||!c.actor.email)return fail("Project owner required.","UNAUTHORIZED_SCOPE");
- if(p.projectType!=="Original qualitative research"||!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid)return fail("A current qualitative research project with valid integrity is required.");
+ if(p.isDemoProject===true||p.submissionState==="Submission Ready"||p.projectType!=="Original qualitative research"||!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid)return fail("A current qualitative research project with valid integrity is required.");
  return p;
 }
 function question(c:Context,p:Obj,qid:string){

@@ -24,7 +24,7 @@ type Decision={candidateId:string;decision:"Advance"|"Exclude"|"Uncertain";crite
 async function project(c:Context,t:WorkflowTransaction,ownerOnly=false,publicOnly=true){
  const p=await t.get("projects/"+c.projectId);
  if(!obj(p)||p.id!==c.projectId||!obj(p.members)||!c.actor.email||p.members[c.actor.uid]!==c.actor.role||(c.actor.role==="Owner"?p.ownerUid!==c.actor.uid:c.actor.role!=="Reviewer")||(ownerOnly&&c.actor.role!=="Owner"))return fail("Current authenticated project owner or assigned reviewer required.","UNAUTHORIZED_SCOPE");
- if(p.projectType!=="Systematic review"||!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid||(publicOnly&&p.dataSensitivity!=="Public"))return fail("Current Public systematic review with valid integrity required.");
+ if(p.isDemoProject===true||p.submissionState==="Submission Ready"||p.projectType!=="Systematic review"||!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid||(publicOnly&&p.dataSensitivity!=="Public"))return fail("Current Public systematic review with valid integrity required.");
  return p;
 }
 function ownerContext(c:Context,r:{ownerUid:string;ownerEmail:string}):Context{return {...c,actor:{uid:r.ownerUid,email:r.ownerEmail,role:"Owner"}};}

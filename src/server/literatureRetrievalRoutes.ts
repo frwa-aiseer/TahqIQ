@@ -36,9 +36,9 @@ async function currentProject(ctx: Context, tx: WorkflowTransaction) {
   if (!obj(data)) return error("Project is unavailable.", "UNAUTHORIZED_SCOPE");
   const project: Record<string, unknown> = { id: ctx.projectId, ...data };
   if (project.id !== ctx.projectId || ctx.actor.role !== "Owner" || project.ownerUid !== ctx.actor.uid || !obj(project.members) || project.members[ctx.actor.uid] !== "Owner" || !ctx.actor.email) return error("Only the current authenticated project owner can approve or execute public literature search.", "UNAUTHORIZED_SCOPE");
-  if(project.isDemoProject===true)return error("Demo projects cannot use governed research retrieval or writing.");
+  if(project.isDemoProject===true||project.submissionState==="Submission Ready")return error("Only a non-demo draft can use governed research retrieval or writing.");
   if (project.dataSensitivity !== "Public") return error("External retrieval is limited to explicitly Public projects.");
-  if (project.trustedTransitionIntegrity !== undefined && !validateTrustedTransitionIntegrity(project as unknown as ProjectState).valid) return error("Project integrity check failed.");
+  if (!validateTrustedTransitionIntegrity(project as unknown as ProjectState).valid) return error("Project integrity check failed; untrusted privileged history or altered seal.");
   return project;
 }
 async function verifiedProposal(ctx: Context, tx: WorkflowTransaction, project: Record<string, unknown>, op: string) {

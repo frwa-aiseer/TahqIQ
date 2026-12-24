@@ -174,7 +174,7 @@ describe("R03b inspection and immutable researcher disposition",()=>{
 it("records disposition of a sealed project without altering its trusted digest or source IDs",async()=>{
   const f=await fixture();
   const sealed = {...f.project, sources:[{id:"existing-source",verificationState:"Unverified"}], ethicsInfo:{approvalRequired:false,consentObtained:false}, submissionState:"Draft"};
-  const integrity={digest:hashPrivilegedState(sealed as unknown as ProjectState),revision:1};
+  const integrity={digest:hashPrivilegedState(sealed as unknown as ProjectState),revision:1,trustedServerCreated:true,lastTransitionId:"historical-fixture",updatedAt:"2026-01-01"};
   f.store.docs.set("projects/p1",{...sealed,trustedTransitionIntegrity:integrity});
   await f.approve();
   await executePersistedLiteratureRetrieval(f.ctx,f.request,{allowedTools:{Crossref:async()=>({results:[]}),OpenAlex:async()=>({results:[]})}});

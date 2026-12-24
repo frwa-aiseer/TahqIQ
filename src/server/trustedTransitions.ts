@@ -109,28 +109,37 @@ export function hashPrivilegedState(project: ProjectState): string {
   return createHash("sha256").update(canonical(privilegedStateSnapshot(project))).digest("hex");
 }
 
-export function validateTrustedTransitionIntegrity(project: ProjectState): { valid: boolean; reason?: string } {
-  const integrity = project.trustedTransitionIntegrity;
-  if (!integrity) return { valid: true };
-  const actual = hashPrivilegedState(project);
-  return actual === integrity.digest ? { valid: true } : { valid: false, reason: "Privileged project state digest mismatch: direct mutation or stale trusted state detected." };
+/** Classify legacy privileged claims independently of client supplied digests.
+ * These are detection categories, not proof of a scientific/official approval. */
+export function unsealedPrivilegedCategories(project:ProjectState):SensitiveTransitionType[]{
+ const found:SensitiveTransitionType[]=[];
+ if((project.sources||[]).some(s=>s.state==="Metadata Verified"||s.verificationState==="Verified"||!!s.governedVerification)||
+    (project.evidenceRecords||[]).some(e=>e.verification==="Researcher Verified"||e.researcherReview?.status==="Verified"))found.push("SOURCE_VERIFIED");
+ if((project.claims||[]).some(c=>c.state==="Verified"||c.verificationStatus==="Verified"||c.isResearcherApproved===true||!!c.governedApproval)||(project.claimEvidenceLinks||[]).some(l=>!!l.governedApproval))found.push("CLAIM_VERIFIED");
+ if((project.datasets||[]).some(d=>d.state==="Approved for Analysis"||d.state==="Locked"))found.push("DATASET_APPROVED");
+ if((project.analysisOutputs||[]).some(o=>!!(o.state&&o.state!=="Draft Plan")||o.isApproved===true||!!o.researcherApproval||o.trustedServerCreated===true))found.push("ANALYSIS_APPROVED_FOR_MANUSCRIPT");
+ if((project.sections||[]).some(s=>s.state==="Locked"||s.state==="Approved"||s.status==="Approved"))found.push("MANUSCRIPT_LOCKED");
+ if(project.ethicsInfo?.approvalState==="Approved")found.push("ETHICS_APPROVED");
+ if((project.authors||[]).some(a=>a.finalApproval===true))found.push("AUTHOR_SIGNED_OFF");
+ if(project.submissionState==="Submission Ready")found.push("SUBMISSION_READY");
+ return found;
 }
-
-export function assertTrustedBootstrap(project: ProjectState): void {
-  // A legacy project may begin without a trusted digest, but it must not be
-  // allowed to bootstrap trusted history around client-forged approvals.
-  if (!project.trustedTransitionIntegrity && (
-    (project.sources || []).some((source) => source.state === "Metadata Verified" || source.verificationState === "Verified") ||
-    (project.claims || []).some((claim) => claim.state === "Verified" || claim.verificationStatus === "Verified") ||
-    (project.evidenceRecords || []).some(record=>record.verification === "Researcher Verified" || record.researcherReview?.status === "Verified") ||
-    (project.authors || []).some((author) => author.finalApproval) ||
-    (project.analysisOutputs || []).some((output) => output.state && output.state !== "Draft Plan") ||
-    (project.datasets || []).some((dataset) => dataset.state === "Approved for Analysis" || dataset.state === "Locked") ||
-    project.ethicsInfo?.approvalState === "Approved" ||
-    (project.sections || []).some(section => section.state === "Locked") || project.submissionState === "Submission Ready"
-  )) {
-    throw new Error("Privileged project approvals require trusted transition history before further changes.");
-  }
+export type TrustedIntegrityAssessment={state:"Clean unsealed draft"|"Sealed digest consistent"|"Privileged history untrusted"|"Seal mismatch"|"Malformed privileged state";valid:boolean;categories:SensitiveTransitionType[];sealVersion:1|2|null;reason:string};
+export function assessTrustedIntegrity(project:ProjectState):TrustedIntegrityAssessment{
+ try{
+  const integrity=project.trustedTransitionIntegrity;
+  if(integrity===undefined||integrity===null){const categories=unsealedPrivilegedCategories(project);return categories.length?{state:"Privileged history untrusted",valid:false,categories,sealVersion:null,reason:"Privileged project approvals require trusted transition history before further changes."}:{state:"Clean unsealed draft",valid:true,categories:[],sealVersion:null,reason:"No detected privileged approval flags. This is not an approval or verified research."};}
+  const sealVersion=integrity.schemaVersion===2?2:1;
+  if(integrity.trustedServerCreated!==true||!Number.isSafeInteger(integrity.revision)||integrity.revision<0||! /^[a-f0-9]{64}$/.test(integrity.digest||"")||typeof integrity.lastTransitionId!=="string"||!integrity.lastTransitionId||![undefined,1,2].includes(integrity.schemaVersion))return {state:"Malformed privileged state",valid:false,categories:[],sealVersion,reason:"Trusted transition seal metadata invalid."};
+  const actual=hashPrivilegedState(project);
+  return actual===integrity.digest?{state:"Sealed digest consistent",valid:true,categories:[],sealVersion,reason:"Stored digest is consistent. Actual governed receipts and current human approvals are independently required; not official verification."}:{state:"Seal mismatch",valid:false,categories:[],sealVersion,reason:"Privileged project state digest mismatch: direct mutation or stale trusted state detected."};
+ }catch{return {state:"Malformed privileged state",valid:false,categories:[],sealVersion:null,reason:"Malformed privileged project state; trusted operation blocked."};}
+}
+export function validateTrustedTransitionIntegrity(project:ProjectState):{valid:boolean;reason?:string}{
+ const a=assessTrustedIntegrity(project);return a.valid?{valid:true}:{valid:false,reason:a.reason};
+}
+export function assertTrustedBootstrap(project:ProjectState):void{
+ if(!project.trustedTransitionIntegrity){const a=assessTrustedIntegrity(project);if(!a.valid)throw Error(a.reason);}
 }
 
 export function applyTrustedTransition(

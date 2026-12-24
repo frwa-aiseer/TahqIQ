@@ -12,7 +12,7 @@ export async function updateGovernedMembership(ctx:AuthenticatedProjectContext,b
  if(!account.emailVerified||account.disabled||!account.email||account.uid===ctx.actor.uid||account.email.toLowerCase()!==b.email.trim().toLowerCase())return fail("Verified existing nonowner account required.");
  return store.transaction(async tx=>{
   const path="projects/"+ctx.projectId,p=await tx.get(path) as any;
-  if(!p||p.id!==ctx.projectId||p.ownerUid!==ctx.actor.uid||p.members?.[ctx.actor.uid]!=="Owner"||p.isDemoProject||!validateTrustedTransitionIntegrity(p).valid)return fail("Current valid owner project required.","UNAUTHORIZED_SCOPE");
+  if(!p||p.id!==ctx.projectId||p.ownerUid!==ctx.actor.uid||p.members?.[ctx.actor.uid]!=="Owner"||p.isDemoProject||p.submissionState==="Submission Ready"||!validateTrustedTransitionIntegrity(p).valid)return fail("Current valid owner project required.","UNAUTHORIZED_SCOPE");
   if((p.version||1)!==b.expectedVersion)return fail("Project version changed. Reload before permission grant.","OPERATION_IDENTITY_CONFLICT");
   const before=p.members?.[account.uid]??null;if(before===b.role)return {status:"unchanged",role:b.role,version:p.version};
   if(before==="Owner")return fail("Ownership transfer not supported.");

@@ -1,3 +1,4 @@
+import {ProjectIntegrityView} from "./ProjectIntegrityView";
 import React from "react";
 import { ArrowRight, BookOpen, FileText, FolderOpen, ShieldCheck, Target, FlaskConical } from "lucide-react";
 import type { ProjectState } from "../../types";
@@ -29,6 +30,7 @@ export const DashboardView:React.FC<DashboardViewProps>=({project,onNavigateTab,
    </div>
    <div className="rounded-xl border border-amber-300/50 bg-amber-900/30 p-3 text-sm text-amber-100"><strong>Publication on Hold.</strong> Independent review, declarations, official outlet requirements and final author approval remain separate. The app does not submit a manuscript for you.</div>
   </section>
+  {!project.isDemoProject&&project.ownerUid&&<div key={project.id+":"+(project.version||1)}><ProjectIntegrityView projectId={project.id} version={project.version||1}/></div>}
   <section aria-label="Current research progress" className="grid gap-3 sm:grid-cols-2">
    <div className="rounded-xl border border-slate-200 p-4 bg-slate-50 space-y-2"><h3 className="text-sm font-semibold text-slate-900">Saved research question</h3><p className="text-sm text-slate-700">{snapshot?snapshot.questionApproved?"Researcher approval recorded":"Researcher approval required":"Not yet checked"}</p><p className="text-xs text-slate-600">Question approval is not scientific validation.</p></div>
    <div className="rounded-xl border border-slate-200 p-4 bg-slate-50 space-y-2"><h3 className="text-sm font-semibold text-slate-900">Saved source records</h3><p className="text-2xl font-bold tabular-nums text-slate-800">{snapshot?snapshot.sourceRecords:"—"}</p><p className="text-xs text-slate-600">A recorded source is not necessarily currently verified or sufficient evidence.</p></div>

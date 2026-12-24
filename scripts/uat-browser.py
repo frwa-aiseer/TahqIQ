@@ -353,6 +353,46 @@ def ui_results(page,project,approval):
     result=api(page,project,"analysis/result-inspect",{"draftId":did})
     check("actual Results UI rejects unknown approval, requires exact reviewed wording and synthetic label",result["current"] and result["draft"]["approvalIds"]==[approval] and "Synthetic input fixture only" in result["draft"]["text"] and result["review"]["manuscriptApproved"] is False)
     return result
+def test_sensitive_integrity(a,b):
+    probe="uat-integrity-probe";sealed="uat-concurrency-project"
+    cases=[("SOURCE_VERIFIED","sources",[{"id":"probe-source","title":"Synthetic forged source","authors":["Fixture"],"year":2026,"journalOrVenue":"Fixture journal","documentType":"Article","peerReviewStatus":"Unknown","verificationState":"Verified","state":"Metadata Verified","tags":[]}]),("CLAIM_VERIFIED","claims",[{"id":"probe-claim","state":"Verified","verificationStatus":"Verified","isResearcherApproved":True}]),("DATASET_APPROVED","datasets",[{"id":"probe-dataset","state":"Approved for Analysis","fileHash":"a"*64}]),("ANALYSIS_APPROVED_FOR_MANUSCRIPT","analysisOutputs",[{"id":"probe-output","state":"Approved for Manuscript","isApproved":True}]),("MANUSCRIPT_LOCKED","sections",[{"id":"probe-section","state":"Locked","status":"Approved","title":"Synthetic"}]),("ETHICS_APPROVED","ethicsInfo",{"approvalState":"Approved","approvalRequired":True,"consentObtained":True}),("AUTHOR_SIGNED_OFF","authors",[{"id":"probe-author","finalApproval":True}]),("SUBMISSION_READY","submissionState","Submission Ready")]
+    def direct(page,pid,field,value,restore=None):
+        return page.evaluate("""async ({pid,field,value,restore})=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser,headers={Authorization:'Bearer '+await u.getIdToken(),'Content-Type':'application/json'},base='http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/'+pid;const read=await fetch(base,{headers});if(!read.ok)throw Error('Synthetic probe read failed');const fields=(await read.json()).fields,v=Number(fields.version.integerValue);const val=x=>x===null?{nullValue:null}:typeof x==='boolean'?{booleanValue:x}:typeof x==='number'?(Number.isInteger(x)?{integerValue:String(x)}:{doubleValue:x}):typeof x==='string'?{stringValue:x}:Array.isArray(x)?{arrayValue:{values:x.map(val)}}:{mapValue:{fields:Object.fromEntries(Object.entries(x).map(([k,z])=>[k,val(z)]))}};const q=new URLSearchParams();q.append('updateMask.fieldPaths',field);q.append('updateMask.fieldPaths','version');const next={version:{integerValue:String(v+1)}};if(restore!==null){if(restore.present)next[field]=restore.raw;}else next[field]=val(value);const r=await fetch(base+'?'+q,{method:'PATCH',headers,body:JSON.stringify({fields:next})});return {status:r.status,previous:{present:Object.hasOwn(fields,field),raw:fields[field]??null},version:v};}""",{"pid":pid,"field":field,"value":value,"restore":restore})
+    for kind,field,value in cases:
+        for page in [a,b]:
+            attempt=direct(page,sealed,field,value);assert attempt["status"]==403,(kind,attempt["status"])
+        api(a,sealed,"transitions",{"transitionType":kind,"entityId":"probe","rationale":"Synthetic forged legacy action.","evidenceIds":[],"expectedRevision":1},409)
+    check("actual sealed project owner/coauthor direct SDK/REST all eight privileged category attempts denied; legacy API all eight denied",True)
+    api(b,probe,"trusted-integrity",None,403)
+    open_project(a,"UAT Synthetic Integrity Probe");a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+    diag=a.get_by_role("region",name="Current project integrity")
+    diag.get_by_role("button",name="Check trusted integrity").click()
+    expect(diag.get_by_text("Clean unsealed draft",exact=True)).to_be_visible(timeout=30000)
+    for kind,field,value in cases:
+        attempt=direct(a,probe,field,value)
+        if kind in ["ETHICS_APPROVED","SUBMISSION_READY"]:
+            assert attempt["status"]==403,(kind,attempt["status"])
+            assert api(a,probe,"trusted-integrity")["assessment"]["valid"]
+            continue
+        # Firestore cannot iterate arbitrary legacy arrays. A permitted writer may
+        # write a draft field; exact trusted server guard must detect and deny it.
+        assert attempt["status"]==200,(kind,attempt["status"])
+        result=api(a,probe,"trusted-integrity");assert result["assessment"]["valid"] is False and result["assessment"]["categories"]==[kind],(kind,result)
+        failed=api(a,probe,"analysis/inspect",{"id":"analysis-"+"a"*48},403);assert "integrity" in failed["error"].lower()
+        if kind=="SOURCE_VERIFIED":
+            diag.get_by_role("button",name="Check trusted integrity").click()
+            expect(diag.get_by_text("Server project version changed.",exact=False)).to_be_visible(timeout=30000)
+            open_project(a,"UAT Owner Synthetic Research")
+            open_project(a,"UAT Synthetic Integrity Probe");a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+            diag=a.get_by_role("region",name="Current project integrity");diag.get_by_role("button",name="Check trusted integrity").click()
+            expect(diag.get_by_text("Privileged history untrusted",exact=True)).to_be_visible(timeout=30000)
+            expect(diag.get_by_text("Source/evidence verification: untrusted flag")).to_be_visible()
+            expect(diag.get_by_text("Trusted operations are blocked.",exact=False)).to_be_visible()
+            check("actual dashboard detects persisted unsealed direct forged source flag and warns before trusted operations",True)
+        restored=direct(a,probe,field,None,attempt["previous"]);assert restored["status"]==200
+        assert api(a,probe,"trusted-integrity")["assessment"]["valid"]
+    check("actual unsealed six direct array flag mutations detectable across exact categories, protected routes fail; ethics and submission rejected at rules",True)
+    open_project(a,"UAT Owner Synthetic Research")
 def run_concurrency(a,b,browser):
     # Dedicated same-project two-tab owner and authorized collaborator autosave tests.
     CID="uat-concurrency-project";CT="UAT Shared Synthetic Concurrency"; topic="e.g., Application of Machine Learning in Academic Writing Verification"
@@ -423,6 +463,7 @@ with sync_playwright() as pw:
             print("UAT_CONCURRENCY_ONLY_PASS",flush=True)
             raise SystemExit(0)
 
+        test_sensitive_integrity(a,b)
         # Actual offline project list is unknown, not an empty workspace; reconnect and retry.
         ctx.set_offline(True)
         a.get_by_role("button",name="My Projects",exact=True).click()

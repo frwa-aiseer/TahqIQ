@@ -80,6 +80,7 @@ service cloud.firestore {
         request.resource.data.memberList[0].role == 'Owner' &&
         request.resource.data.get('trustedTransitionIntegrity', null) == null &&
         request.resource.data.get('submissionState', 'Draft') != 'Submission Ready' &&
+        request.resource.data.get('ethicsInfo', {}).get('approvalState', 'Pending') != 'Approved' &&
         request.resource.data.get('isDemoProject', false) == false;
       
       allow update: if canWriteProject(resource.data) &&
@@ -91,6 +92,7 @@ service cloud.firestore {
         request.resource.data.get('version', 0) is int &&
         request.resource.data.get('version', 0) == resource.data.get('version', 1) + 1 &&
         trustedTransitionFieldsUnchanged() &&
+        (request.resource.data.get('ethicsInfo', {}).get('approvalState', 'Pending') != 'Approved' || request.resource.data.get('ethicsInfo', {}) == resource.data.get('ethicsInfo', {})) &&
         (resource.data.get('trustedTransitionIntegrity', null) == null ||
           (request.resource.data.get('datasets', []) == resource.data.get('datasets', []) &&
            request.resource.data.get('analysisOutputs', []) == resource.data.get('analysisOutputs', []) &&

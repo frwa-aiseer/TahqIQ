@@ -38,7 +38,7 @@ import {governedAuditScope} from "./src/server/governedOperationAudit";
 import {updateGovernedMembership} from "./src/server/governedMembership";
 import type { ProjectRole } from "./src/types";
 import type { ProjectState } from "./src/types";
-import { applyTrustedTransition, validateTrustedTransitionRequest } from "./src/server/trustedTransitions";
+import { applyTrustedTransition, validateTrustedTransitionRequest, assessTrustedIntegrity } from "./src/server/trustedTransitions";
 import {
   ALL_PROJECT_ROLES,
   AuthenticatedProjectRequest,
@@ -108,7 +108,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -261,6 +261,16 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     try{const {adminAuth,adminDb}=getTrustedFirebaseAdmin(),store=workflowStoreFor(adminDb,auth,request);if(!store)return res.status(503).json({status:"failed",error:"Durable membership audit unavailable."});res.json(await updateGovernedMembership(auth,request.body,adminAuth,store));}
     catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Membership change failed safely."});}
   });
+  // Diagnostic only: read authoritative current project and role, not client
+  // claims. A consistent seal is never receipt approval or publication release.
+  app.get("/api/projects/:projectId/trusted-integrity",protectedProjectRoute(ALL_PROJECT_ROLES,2048,true),async(request,res)=>{
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    try{const {adminDb}=getTrustedFirebaseAdmin();const result=await adminDb.runTransaction(async tx=>{
+      const snap=await tx.get(adminDb.doc("projects/"+auth.projectId)),p=snap.data();
+      if(!snap.exists||!p||p.id!==auth.projectId||p.members?.[auth.actor.uid]!==auth.role)throw Error("Current member required.");
+      return {status:"trusted-integrity-diagnostic",projectId:auth.projectId,projectVersion:p.version||1,actorUid:auth.actor.uid,assessment:assessTrustedIntegrity(p as any),publicationReady:false};
+    });res.set("Cache-Control","no-store").json(result);}catch{return res.status(503).json({status:"failed",error:"Current integrity diagnostic unavailable. No trust or approval inferred."});}
+  });
   app.get("/api/projects/:projectId/trusted-audit",protectedProjectRoute(["Owner"],2048,true),async(request,res)=>{
     const auth=(request as AuthenticatedProjectRequest).projectAuth!;
     try{const {adminDb}=getTrustedFirebaseAdmin();const result=await adminDb.runTransaction(async tx=>{
@@ -287,6 +297,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   // 4. DOI Lookup Proxy Endpoint (Authoritative Registries)
   app.post("/api/sources/doi", protectedProjectRoute(ALL_PROJECT_ROLES, 16 * 1024), async (req, res) => {
     try {
+      if(!assessTrustedIntegrity((req as AuthenticatedProjectRequest).projectAuth!.project as any).valid)return res.status(403).json({status:"failed",error:"Project integrity check failed; no external lookup dispatched."});
       const requestValidation = validateDoiRequest(req.body);
       if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
       const { doi } = requestValidation.value;
@@ -342,6 +353,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
 
   app.post("/api/projects/:projectId/search-executions", protectedProjectRoute(PROJECT_WRITER_ROLES, 128 * 1024), async (req, res) => {
     try {
+      if(!assessTrustedIntegrity((req as AuthenticatedProjectRequest).projectAuth!.project as any).valid)return res.status(403).json({status:"failed",error:"Project integrity check failed; no external search dispatched."});
       const validation = validateManualPublicSearchRequest(req.body, req.params.projectId, (req as AuthenticatedProjectRequest).projectAuth!.project.dataSensitivity);
       if (!validation.valid) return rejectInvalidRequest(res, validation.errors);
       const design = createSearchExecution(validation.value);

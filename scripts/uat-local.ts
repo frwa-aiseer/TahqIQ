@@ -48,6 +48,9 @@ const shared={...concurrent,id:"uat-concurrency-project",ownerUid:owner.uid,memb
 const sealed=JSON.parse(JSON.stringify({...shared,trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"",lastTransitionId:"synthetic-fixture-only",updatedAt:new Date().toISOString(),trustedServerCreated:true}}));
 sealed.trustedTransitionIntegrity.digest=hashPrivilegedState(sealed);
 await db.doc("projects/uat-concurrency-project").set(sealed);
+const probeBase=createEmptyProject({id:"uat-integrity-probe",title:"UAT Synthetic Integrity Probe",projectType:"Original quantitative research"});
+const probe={...probeBase,id:"uat-integrity-probe",ownerUid:owner.uid,organizationId:"org-example-invalid",members:{[owner.uid]:"Owner"},memberList:[{uid:owner.uid,email:owner.email,displayName:owner.displayName,role:"Owner",joinedAt:new Date().toISOString()}],version:1,userRole:"Owner",dataSensitivity:"Public",submissionState:"Draft"};
+await db.doc("projects/uat-integrity-probe").set(JSON.parse(JSON.stringify(probe)));
 const bucket=getStorage(app).bucket("demo-tehqiq.appspot.com");
 const legacyBytes=Buffer.from("Legacy synthetic fixture"),legacyHash=createHash("sha256").update(legacyBytes).digest("hex"),legacyPath="projects/uat-owner-project/files/legacy-fixture_fixture.txt";
 await bucket.file(legacyPath).save(legacyBytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId:"uat-owner-project",uploaderUid:owner.uid,sha256:legacyHash,provenance:"Researcher Upload",firebaseStorageDownloadTokens:"00000000-0000-4000-8000-000000000021"}}});
@@ -57,7 +60,7 @@ for(const [projectId,uid,content] of [["uat-other-project",other.uid,"Other proj
  await bucket.file(path).save(bytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId,uploaderUid:uid,sha256:hash,provenance:"Researcher Upload"}}});
  await db.doc("projects/"+projectId+"/files/legacy-fixture").set({id:"legacy-fixture",projectId,storagePath:path,sha256:hash,sizeBytes:bytes.length,uploadedByUid:uid,accessMode:"Authenticated SDK"});
 }
-console.log("UAT seeded exactly two synthetic emulator accounts and four projects.");
+console.log("UAT seeded exactly two synthetic emulator accounts and five projects (including disposable integrity probe).");
 let modelCalls=0,retrievalCalls=0,registryCalls=0,suggestionCalls=0;
 const model="uat-fixture-local",provider:AiProvider={id:"gemini",generate:async request=>{modelCalls++;if(request.contents.includes('"maxResultsPerProvider":1'))return {text:"malformed synthetic fixture output",modelVersion:model,usage:{promptTokens:100,outputTokens:4,totalTokens:104}};const systematic=request.contents.includes("synthetic review screening");return {text:JSON.stringify({concepts:[{concept:systematic?"synthetic review screening":"crop irrigation",synonyms:systematic?["review process"]:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:["experimental field"],exclusionConcepts:[],ambiguities:[]}),modelVersion:model,usage:{promptTokens:100,outputTokens:40,totalTokens:140}};}};
 const budget=new InMemoryAiBudgetStore();
@@ -128,6 +131,9 @@ try{
  must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
  must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);
  if(!genericDispositions.has("AI_ARTIFACT_DISPOSITIONED"))throw Error("Missing actual generic AI disposition audit.");
+ const actualTransitions=await db.collection("projects/uat-owner-project/stateTransitions").get();
+ for(const kind of ["GOVERNED_SOURCE_VERIFIED","GOVERNED_CLAIM_VERIFIED","GOVERNED_PASSAGE_VERIFIED"]){const record=actualTransitions.docs.find(d=>d.data().transitionType===kind)?.data();if(!record||!record.immutable||!record.trustedServerCreated||record.actorUid!==owner.uid||!record.entityId||!record.reason||!Array.isArray(record.evidenceRecordIds)||! /^[a-f0-9]{64}$/.test(record.beforeHash||"")||! /^[a-f0-9]{64}$/.test(record.afterHash||"")||record.beforeHash===record.afterHash)throw Error("Missing immutable authoritative transition lineage: "+kind);}
+ console.log("Actual source, passage and claim state-transition records independently checked; other current approvals use exact authoritative receipts and immutable operation audits. Final lock/official ethics/submission remain disabled.");
  console.log("Actual persisted operation audit events:",auditCount,"; verified all three research-family and generic AI action categories, receipt digests, actors and scope.");
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}; no real provider requests.`);
  }
