@@ -12,12 +12,11 @@ import {
 } from "../../types";
 import { performStateTransition, DATASET_TRANSITIONS } from "../../lib/stateMachines";
 import { parseAndProfileDataset, updateDatasetVariableDictionary } from "../../lib/datasetIngestion";
-import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables } from "../../lib/statsEngine";
+import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "../../lib/statsEngine";
 import { createNumericEvidenceFromAnalysis } from "../../lib/numericEvidence";
 import { hasAttributableManuscriptApproval, isResearcherApprovedAnalysisPlan, transitionAnalysisOutput } from "../../lib/analysisLifecycle";
 import { ApprovalModal } from "../ApprovalModal";
 import { useAuth } from "../../context/AuthContext";
-import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
 import { requestTrustedTransition } from "../../lib/trustedTransitionsClient";
 import {
   FileSpreadsheet,
@@ -366,48 +365,19 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       let runFigures: GeneratedFigure[] = [];
       let runTables: GeneratedTable[] = [];
 
-      // Attempt secure server API execution path
-      try {
-        const res = await authenticatedProjectFetch("/api/analysis/execute", project?.id || "", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            dataset: activeDataset,
-            plan: activePlan,
-            options: {
-              ...execParams,
-              isResearcherSuppliedLog: isImportedLog,
-            },
-          }),
-        });
-
-        const data = await res.json();
-        if (data.output) {
-          runOutput = data.output;
-          runFigures = data.figures || [];
-          runTables = data.tables || [];
-        } else {
-          throw new Error(data.error || "Server response lacked output.");
-        }
-      } catch (apiErr) {
-        // Fallback to client-side engine computation
-        runOutput = executeRegisteredAnalysisMethod(activePlan.statisticalMethod, {
-          dataset: activeDataset,
-          plan: activePlan,
-          outcomeVariable: execParams.outcomeVariable,
-          conditionVariable: execParams.conditionVariable,
-          participantIdVariable: execParams.participantIdVariable,
-          periodVariable: execParams.periodVariable,
-          sequenceVariable: execParams.sequenceVariable,
-          alpha: execParams.alpha,
-          isResearcherSuppliedLog: isImportedLog,
-        });
-
-        if (runOutput.executionStatus !== "Failed") {
-          const generated = generateAnalysisFiguresAndTables(runOutput, activeDataset, activePlan);
-          runFigures = generated.figures;
-          runTables = generated.tables;
-        }
+      // The old endpoint intentionally refuses real analysis; never POST preview data or fall back after authorization failure.
+      // This component is mounted only for demo projects; real saved projects use GovernedAnalysisView.
+      if (!project?.isDemoProject) throw new Error("Use governed local statistical analysis for a saved research project.");
+      runOutput = executeRegisteredAnalysisMethod(activePlan.statisticalMethod, {
+        dataset: activeDataset, plan: activePlan, outcomeVariable: execParams.outcomeVariable,
+        conditionVariable: resolveAnalysisMethod(activePlan.statisticalMethod)?.id==="paired-crossover-comparison"||activePlan.predictorVariables.length?execParams.conditionVariable:undefined, participantIdVariable: execParams.participantIdVariable,
+        periodVariable: execParams.periodVariable, sequenceVariable: execParams.sequenceVariable,
+        alpha: execParams.alpha, isResearcherSuppliedLog: isImportedLog,
+      });
+      if (runOutput.executionStatus !== "Failed") {
+        const generated = generateAnalysisFiguresAndTables(runOutput, activeDataset, activePlan);
+        runFigures = generated.figures;
+        runTables = generated.tables;
       }
 
       setIsExecuting(false);
@@ -445,11 +415,11 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       }
 
       setParsedMessage(
-        `Statistical analysis executed cleanly for plan '${activePlan.title}' on dataset '${activeDataset.filename}'. Linked Dataset Hash: ${runOutput.datasetHash?.slice(0, 10)}...`
+        `Local demo preview completed for plan '${activePlan.title}' on dataset '${activeDataset.filename}'. Linked Dataset Hash: ${runOutput.datasetHash?.slice(0, 10)}...`
       );
     } catch (err: any) {
       setIsExecuting(false);
-      alert(`Statistical execution error: ${err.message}`);
+      setParsedMessage(`Execution Blocked/Failed: ${err.message}`);
     }
   };
 
@@ -480,7 +450,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
               Data Lab & Statistical Engine
             </h2>
             <p className="text-xs text-stone-500">
-              Paired t-tests, Wilcoxon signed-rank, Cohen's d_z, period effect carryover assessments, and figure generation.
+              Local demo previews only. Saved research projects use the governed exact-input workflow.
             </p>
           </div>
         </div>
@@ -669,7 +639,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
 
                   <button
                     onClick={() => handleExecuteStatisticalAnalysis(false)}
-                    disabled={isExecuting || !isDatasetApproved || !isPlanApproved}
+                    disabled={isExecuting || !isDatasetApproved || !isPlanApproved || resolveAnalysisMethod(activePlan?.statisticalMethod||"")?.availability!=="Enabled"}
                     className={`text-xs font-bold px-5 py-2.5 rounded-xl shadow-md flex items-center space-x-2 transition ${
                       isDatasetApproved && isPlanApproved
                         ? "bg-[#0B5D4B] hover:bg-[#0B5D4B]/90 text-white"
@@ -677,7 +647,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                     }`}
                   >
                     <Play className="w-4 h-4" />
-                    <span>{isExecuting ? "Executing Analysis..." : "Execute Real Analysis"}</span>
+                    <span>{isExecuting ? "Executing Analysis..." : "Execute Local Preview"}</span>
                   </button>
                 </div>
               </div>
@@ -723,7 +693,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                     className="w-full bg-white border border-slate-300 rounded-lg p-2 text-xs font-semibold"
                   >
                     {plans.map((p) => (
-                      <option key={p.id} value={p.id}>
+                      <option key={p.id} value={p.id} disabled={resolveAnalysisMethod(p.statisticalMethod)?.availability!=="Enabled"}>
                         {p.title} ({p.status || p.state || "Draft"})
                       </option>
                     ))}
@@ -810,16 +780,9 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                         Lifecycle: {latestOutput.state || "Completed"}
                       </span>
 
-                      {latestOutput.isResearcherSupplied && !latestOutput.isReproduced && latestOutput.reproductionStatus !== "Independently Reproduced" ? (
-                        <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1 rounded-full text-xs font-bold">
-                          Researcher-Supplied Log (Not Independently Reproduced)
-                        </span>
-                      ) : (
-                        <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-3 py-1 rounded-full text-xs font-bold flex items-center space-x-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Independently Reproduced</span>
-                        </span>
-                      )}
+                      <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1 rounded-full text-xs font-bold">
+                        Local preview — not independent reproduction
+                      </span>
                     </div>
 
                     <div className="text-[11px] font-mono text-slate-400">
@@ -869,7 +832,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                 </div>
 
                 {/* Paired Statistical Results Table */}
-                {latestOutput.numericResults && (
+                {latestOutput.numericResults && !("mean_diff" in latestOutput.numericResults) && <div className="bg-white p-5 rounded-xl border border-slate-200"><h4 className="font-bold">Exact recorded method results</h4><pre className="text-xs whitespace-pre-wrap overflow-auto">{JSON.stringify(latestOutput.numericResults,null,2)}</pre></div>}
+                {latestOutput.numericResults && "mean_diff" in latestOutput.numericResults && (
                   <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
                     <h4 className="font-serif font-bold text-sm text-[#102A43] flex items-center space-x-2">
                       <FileText className="w-4 h-4 text-[#0B5D4B]" />
@@ -879,7 +843,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
                       <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                         <span className="text-slate-500 text-[10px] uppercase block font-sans">Complete Pairs (N)</span>
-                        <span className="font-bold text-lg text-slate-900">{latestOutput.numericResults.completePairs || 0}</span>
+                        <span className="font-bold text-lg text-slate-900">{latestOutput.numericResults.completePairs ?? "Not recorded"}</span>
                       </div>
                       <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                         <span className="text-slate-500 text-[10px] uppercase block font-sans">Mean Difference</span>
@@ -892,7 +856,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                         </span>
                       </div>
                       <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
-                        <span className="text-slate-500 text-[10px] uppercase block font-sans">Exact p-value</span>
+                        <span className="text-slate-500 text-[10px] uppercase block font-sans">Reported p-value</span>
                         <span className="font-bold text-lg text-emerald-700">{latestOutput.pValues[0]?.formatted || latestOutput.numericResults.p_val}</span>
                       </div>
                     </div>
@@ -951,9 +915,10 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                   <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
                     <h4 className="font-serif font-bold text-sm text-[#102A43] flex items-center space-x-2">
                       <AlertTriangle className="w-4 h-4 text-amber-600" />
-                      <span>Carryover Assessment & Limitations</span>
+                      <span>Recorded limitations</span>
                     </h4>
 
+                    {(latestOutput.warnings||[]).map((w,i)=><p key={i} className="text-xs text-slate-700">{w}</p>)}
                     {latestOutput.carryoverReport && (
                       <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-lg text-xs space-y-2">
                         <div className="flex items-center justify-between font-bold text-amber-900 font-mono">
@@ -1018,14 +983,14 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                     <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                       <div className="flex items-center space-x-2 text-indigo-400 text-xs font-mono font-bold">
                         <Code2 className="w-4 h-4" />
-                        <span>Exact Reproducibility Code Snippet (Python & R)</span>
+                        <span>Recorded algorithm identifier or legacy code text</span>
                       </div>
                       <button
                         onClick={() => copyCodeToClipboard(latestOutput.code || "")}
                         className="bg-slate-800 hover:bg-slate-700 text-white font-bold text-[11px] px-3 py-1 rounded border border-slate-700 flex items-center space-x-1"
                       >
                         {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedCode ? "Copied!" : "Copy Code"}</span>
+                        <span>{copiedCode ? "Copied!" : "Copy record"}</span>
                       </button>
                     </div>
 
