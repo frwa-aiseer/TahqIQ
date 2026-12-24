@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { TargetOutlet } from "../../types";
-import { BASELINE_JOURNALS, BASELINE_CONFERENCES, validateOutletIntegrity } from "../../data/baselineOutlets";
+import { BASELINE_JOURNALS, BASELINE_CONFERENCES } from "../../data/baselineOutlets";
+import { buildOutletIntelligence } from "../../lib/outletIntelligenceService";
 import { Search, Award, CheckCircle2, AlertTriangle, ExternalLink, Filter, ShieldCheck, ShieldAlert, Sparkles } from "lucide-react";
 
 interface JournalFinderViewProps {
@@ -46,7 +47,7 @@ export const JournalFinderView: React.FC<JournalFinderViewProps> = ({
             Journal and conference catalogue
           </h2>
           <p className="text-xs text-slate-600 mt-1">
-            Identity-verified catalogue sourced from official publisher or society outlet pages. Requirements, indexing, metrics, and fees remain Unverified unless separately sourced.
+            Recorded catalogue identities, not current online verification. Requirements, indexing, metrics and fees remain unverified unless separately sourced.
           </p>
         </div>
       </div>
@@ -96,7 +97,8 @@ export const JournalFinderView: React.FC<JournalFinderViewProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filteredList.map((outlet) => {
           const isSelected = selectedOutlet?.id === outlet.id;
-          const integrity = validateOutletIntegrity(outlet);
+          const intelligence=buildOutletIntelligence(outlet);
+          const limit=intelligence.formatting.find(x=>x.field==="manuscriptWordLimit"),style=intelligence.formatting.find(x=>x.field==="referenceStyle");
 
           return (
             <div
@@ -111,10 +113,10 @@ export const JournalFinderView: React.FC<JournalFinderViewProps> = ({
                     <span className="text-[10px] bg-[#102A43] text-white font-bold px-2 py-0.5 rounded uppercase">
                       {outlet.subjectCategory}
                     </span>
-                    {outlet.verificationStatus === "Verified" ? (
+                    {intelligence.identityState === "Verified" ? (
                       <span className="inline-flex items-center space-x-1 text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-semibold">
                         <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        <span>Identity Verified</span>
+                        <span>Recorded catalogue identity</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center space-x-1 text-[10px] bg-amber-50 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-semibold">
@@ -146,28 +148,28 @@ export const JournalFinderView: React.FC<JournalFinderViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-[#F8F5EC] p-2.5 rounded-lg border border-slate-200">
                 <div>
                   <span className="text-slate-500 block font-medium">Word Limit</span>
-                  <strong className="text-slate-800">{outlet.wordLimit ? `${outlet.wordLimit.toLocaleString()} words` : "Unverified"}</strong>
+                  <strong className="text-slate-800">{limit?.state==="Verified"&&typeof limit.value==="number" ? `${limit.value.toLocaleString()} words` : "Unverified"}</strong>
                 </div>
                 <div>
                   <span className="text-slate-500 block font-medium">Open Access</span>
-                  <strong className="text-slate-800">{outlet.openAccessModel}</strong>
+                  <strong className="text-slate-800">Unverified</strong>
                 </div>
                 <div>
                   <span className="text-slate-500 block font-medium">Citation Style</span>
-                  <strong className="text-slate-800">{outlet.citationStyle}</strong>
+                  <strong className="text-slate-800">{style?.state==="Verified"&&typeof style.value==="string"?style.value:"Unverified"}</strong>
                 </div>
               </div>
 
               <div className="flex flex-wrap gap-2 items-center justify-between text-[11px] text-slate-500 pt-1">
-                <span className="truncate max-w-[280px]">Indexing: {outlet.indexing.length ? outlet.indexing.join(", ") : "Unverified"}</span>
-                {outlet.officialUrl && (
+                <span className="truncate max-w-[280px]">Indexing: {intelligence.indexing.length?intelligence.indexing.map(x=>x.indexName).join(", "):"Unverified"}</span>
+                {intelligence.identity?.officialUrl && (
                   <a
-                    href={outlet.officialUrl}
+                    href={intelligence.identity.officialUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="text-[#0B5D4B] font-bold hover:underline flex items-center space-x-1 shrink-0"
                   >
-                    <span>Official Portal</span>
+                    <span>Recorded portal</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}

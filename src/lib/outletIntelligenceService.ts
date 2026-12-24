@@ -71,7 +71,7 @@ function isSourcedHttps(url: string | undefined): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && !["example.com", "example.org", "example.net", "localhost"].some(
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password && parsed.hostname.includes(".") && !/^(?:\d+\.)+\d+$/.test(parsed.hostname) && !/\.(local|test|invalid|internal)$/.test(parsed.hostname) && !["example.com", "example.org", "example.net", "localhost"].some(
       (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`),
     );
   } catch {
@@ -83,7 +83,7 @@ export function validateOutletIndexingRecord(record: OutletIndexingRecord): { va
   const issues: string[] = [];
   if (!record.id?.trim() || !record.indexName?.trim() || !record.provider?.trim()) issues.push("Indexing identity and provider are required.");
   if (!isSourcedHttps(record.sourceUrl)) issues.push("Indexing claim requires a real HTTPS source URL.");
-  if (!record.retrievedAt?.trim()) issues.push("Indexing claim requires a retrieval timestamp.");
+  if (!record.retrievedAt?.trim() || !Number.isFinite(Date.parse(record.retrievedAt))) issues.push("Indexing claim requires a retrieval timestamp.");
   if (record.verificationState === "Verified" && (!record.humanConfirmed || !record.confirmedByUid?.trim() || !record.confirmedAt?.trim())) {
     issues.push("Verified indexing requires attributable human confirmation.");
   }
@@ -96,9 +96,13 @@ export function validateOutletIndexingRecord(record: OutletIndexingRecord): { va
 function requirementFact(outlet: TargetOutlet, field: OutletRequirementField): OutletIntelligenceFact {
   const record = getLatestRequirement(outlet, field);
   if (!record) return { field, value: null, state: "Unavailable" };
+  const sameVersion=(outlet.requirementsList||[]).filter(r=>r.field===field&&r.version===record.version);
+  if(sameVersion.length!==1)return {field,value:null,state:"Unverified"};
   const validation = validateOutletRequirement(record);
   const hasSource = Boolean(record.sourceProvider?.trim() && isSourcedHttps(record.sourceUrl) && record.retrievedAt?.trim());
-  if (!validation.valid || !hasSource) return { field, value: null, state: "Unverified", recordId: record.id };
+  if (!validation.valid || !hasSource || !Number.isFinite(Date.parse(record.retrievedAt!))) return { field, value: null, state: "Unverified", recordId: record.id };
+  if(record.state!=="Verified")return {field,value:null,state:record.state,recordId:record.id,sourceProvider:record.sourceProvider,sourceUrl:record.sourceUrl,retrievedAt:record.retrievedAt};
+  if(!record.confirmedByUid?.trim()||!record.confirmedAt||!Number.isFinite(Date.parse(record.confirmedAt))||record.value===null)return {field,value:null,state:"Unverified",recordId:record.id};
   return {
     field,
     value: record.value,
@@ -120,7 +124,7 @@ export function buildOutletIntelligence(outlet: TargetOutlet): OutletIntelligenc
   const warnings = [...integrity.issues];
   const indexing = (outlet.indexingRecords || []).filter((record) => {
     const validation = validateOutletIndexingRecord(record);
-    if (!validation.valid || !["Verified", "AI Extracted—Needs Review"].includes(record.verificationState)) {
+    if (!integrity.isVerified || !validation.valid || record.verificationState!=="Verified" || (outlet.indexingRecords||[]).filter(r=>r.id===record.id).length!==1) {
       warnings.push(...validation.issues.map((issue) => `Indexing ${record.id || "record"}: ${issue}`));
       return false;
     }
@@ -131,7 +135,7 @@ export function buildOutletIntelligence(outlet: TargetOutlet): OutletIntelligenc
     outletId: outlet.id,
     identityState: integrity.isVerified ? "Verified" : "Unverified",
     indexing,
-    metrics: getVerifiedOutletMetrics(outlet),
+    metrics: integrity.isVerified ? getVerifiedOutletMetrics(outlet).filter(r=>isSourcedHttps(r.sourceUrl)&&Number.isFinite(Date.parse(r.retrievedAt))&&(outlet.metrics||[]).filter(x=>x.id===r.id).length===1) : [],
     articleTypes: [], formatting: [], guidelines: [], policies: [], conference: [],
     warnings,
   };
@@ -144,7 +148,7 @@ export function buildOutletIntelligence(outlet: TargetOutlet): OutletIntelligenc
     };
   }
   for (const section of Object.keys(SECTION_FIELDS) as OutletIntelligenceSection[]) {
-    report[section] = SECTION_FIELDS[section].map((field) => requirementFact(outlet, field));
+    report[section] = SECTION_FIELDS[section].map((field) => integrity.isVerified ? requirementFact(outlet, field) : {field,value:null,state:"Unverified"});
   }
   return report;
 }

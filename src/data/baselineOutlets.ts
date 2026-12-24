@@ -18,7 +18,7 @@ export function createVerifiedStaticOutlet(
     provenanceProvider?: string;
   }
 ): TargetOutlet {
-  const identityKey = `${data.id}|${data.title}|${data.officialUrl}|${data.issnOrAcronym}`;
+  const identityKey = staticIdentityKey(data);
   if (!VERIFIED_STATIC_IDENTITY_KEYS.has(identityKey)) {
     return createUserAddedOutlet(data, undefined);
   }
@@ -57,7 +57,7 @@ export function createLiveRetrievedOutlet(
 ): TargetOutlet {
   const date = data.lastVerifiedDate || new Date().toISOString().split("T")[0];
   const sourceUrl = rawRecordUrl?.trim();
-  const hasProviderProvenance = Boolean(provider.trim() && sourceUrl?.startsWith("https://"));
+  // Caller metadata is not a trusted provider receipt. No live outlet verification adapter is mounted.
 
   return {
     id: data.id,
@@ -73,13 +73,13 @@ export function createLiveRetrievedOutlet(
     lastVerifiedDate: date,
     aiPolicySummary: "Unverified",
     outletProvenanceType: "LIVE_RETRIEVED_RECORD",
-    verificationStatus: hasProviderProvenance ? "Verified" : "Pending_Verification",
+    verificationStatus: "Pending_Verification",
     provenanceProvider: provider,
     identitySourceUrl: sourceUrl,
     identityRetrievedAt: date,
-    requirementsList: normalizeOutletRequirements(data.requirementsList),
+    requirementsList: normalizeOutletRequirements(data.requirementsList, true),
     datedClaims: [],
-    metrics: normalizeOutletMetricRecords(data.metrics),
+    metrics: normalizeOutletMetricRecords(data.metrics, true),
   };
 }
 
@@ -205,6 +205,9 @@ export function validateOutletIntegrity(outlet: TargetOutlet): {
       issues.push("Live retrieved identity must cite the provider raw-record URL, not only the outlet homepage.");
     }
   }
+
+  if (outlet.verificationStatus === "Verified" && outlet.outletProvenanceType === "VERIFIED_STATIC_SEED" && (!VERIFIED_STATIC_IDENTITY_KEYS.has(staticIdentityKey(outlet)) || outlet.identitySourceUrl !== outlet.officialUrl || outlet.identityRetrievedAt !== outlet.lastVerifiedDate)) issues.push("Static identity differs from its exact recorded catalogue record.");
+  if (outlet.verificationStatus === "Verified" && outlet.outletProvenanceType === "LIVE_RETRIEVED_RECORD") issues.push("Independent live outlet identity retrieval receipt not configured; caller-provided metadata cannot verify identity.");
 
   // 4. Provenance vs. verification alignment
   if (outlet.outletProvenanceType === "USER_ADDED_UNVERIFIED" && outlet.verificationStatus === "Verified") {
@@ -914,10 +917,10 @@ const VERIFIED_STATIC_CONFERENCES_DATA: (Omit<TargetOutlet, "outletProvenanceTyp
   },
 ];
 
-const VERIFIED_STATIC_IDENTITY_KEYS = new Set(
-  [...VERIFIED_STATIC_JOURNALS_DATA, ...VERIFIED_STATIC_CONFERENCES_DATA]
-    .map((data) => `${data.id}|${data.title}|${data.officialUrl}|${data.issnOrAcronym}`)
-);
+function staticIdentityKey(data: Pick<TargetOutlet,"id"|"title"|"type"|"officialUrl"|"issnOrAcronym"|"publisherOrSociety"|"subjectCategory"|"lastVerifiedDate"|"provenanceProvider">){
+ return JSON.stringify([data.id,data.title,data.type,data.officialUrl,data.issnOrAcronym,data.publisherOrSociety,data.subjectCategory,data.lastVerifiedDate,data.provenanceProvider?.trim()||"Official publisher or society outlet page"]);
+}
+const VERIFIED_STATIC_IDENTITY_KEYS = new Set([...VERIFIED_STATIC_JOURNALS_DATA,...VERIFIED_STATIC_CONFERENCES_DATA].map(staticIdentityKey));
 
 /** Identity-verified static catalogue. Unsourced requirements and claims are intentionally absent. */
 export const BASELINE_JOURNALS: TargetOutlet[] = VERIFIED_STATIC_JOURNALS_DATA.map(createVerifiedStaticOutlet);

@@ -1064,3 +1064,13 @@ it("R16a reports only current reviewed manuscript sections and never publication
  await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw result approval"});
  const final=await inspectResearchProgress(f.ctx,{});expect(final.reviewed).toBe(0);expect(final.publicationReady).toBe(false);
 });
+
+it("R32a recovered exact reported guideline excerpt: literal value, immutable source, hold and no raw quote in package",async()=>{
+ const f=await publicationFixture(false),input={...outletInput,sourceExcerpts:[{field:"manuscriptWordLimit",quote:"Synthetic fixture wording: maximum 10 words."}],confirmedPublicExcerpts:true};
+ const q=await savePublicationOutlet(f.ctx,input);expect(q.profile.version).toBe(2);expect(q.profile.id).not.toBe(f.profile.profile.id);const e=q.profile.sourceExcerpts![0];expect(e).toMatchObject({quoteSha256:createHash("sha256").update(input.sourceExcerpts[0].quote).digest("hex"),valueDigest:digest(10),sourceUrl:input.sourceUrl,sourceDate:input.sourceDate});expect(q.profile.verifiedSource).toBe(false);
+ expect(await savePublicationOutlet(f.ctx,input)).toMatchObject({replayed:true});expect(await inspectPublicationOutlet(f.ctx,{profileId:q.profile.id})).toMatchObject({profile:q.profile});
+ for(const sourceExcerpts of [[{field:"manuscriptWordLimit",quote:"Synthetic maximum 100 words."}],[{field:"manuscriptWordLimit",quote:"Synthetic maximum 10.5 words."}],[{field:"abstractWordLimit",quote:"Unknown 10 words."}],[...input.sourceExcerpts,...input.sourceExcerpts]])await expect(savePublicationOutlet(f.ctx,{...input,sourceExcerpts})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(savePublicationOutlet(f.ctx,{...input,confirmedPublicExcerpts:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});await expect(inspectPublicationOutlet({...f.ctx,actor:{...f.ctx.actor,role:"Reviewer"}},{profileId:q.profile.id})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ const pkg=await createPublicationPackage(f.ctx,{...f.packageRequest,profileId:q.profile.id});expect(pkg.package.manifest.outlet).toMatchObject({verifiedSource:false,sourceExcerptBindings:[{field:e.field,quoteSha256:e.quoteSha256,valueDigest:e.valueDigest}]});expect(JSON.stringify(pkg.package.manifest)).not.toContain(e.quote);
+ const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/publicationOutletProfiles/${q.profile.id}`;const changed=structuredClone(f.store.docs.get(path)) as any;changed.profile.sourceExcerpts[0].quote="Changed 10 words";changed.profileDigest=digest(changed.profile);f.store.docs.set(path,changed);await expect(inspectPublicationOutlet(f.ctx,{profileId:q.profile.id})).rejects.toThrow(/excerpt binding/i);
+});

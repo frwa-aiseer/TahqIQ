@@ -126,7 +126,8 @@ describe("TehqIQ Baseline Outlets & Zero Fabrication Policy", () => {
 
     expect(liveRecord.outletProvenanceType).toBe("LIVE_RETRIEVED_RECORD");
     expect(liveRecord.provenanceProvider).toBe("OpenAlex");
-    expect(liveRecord.verificationStatus).toBe("Verified");
+    expect(liveRecord.verificationStatus).toBe("Pending_Verification");
+    expect(isOutletVerified({...liveRecord,verificationStatus:"Verified"})).toBe(false);
 
     expect(liveRecord.identitySourceUrl).toBe("https://api.openalex.org/sources/s123");
     expect(liveRecord.requirementsList).toEqual([]);

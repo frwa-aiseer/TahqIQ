@@ -54,7 +54,7 @@ describe("TQ-VSC-037 OutletIntelligenceService", () => {
     const sourced = requirement("referenceStyle", "Vancouver", "AI Extracted—Needs Review");
     const unsourced = { ...requirement("articleType", "Original Article", "AI Extracted—Needs Review"), sourceUrl: undefined };
     const report = buildOutletIntelligence({ ...BASELINE_JOURNALS[0], requirementsList: [sourced, unsourced] });
-    expect(report.formatting.find((fact) => fact.field === "referenceStyle")).toMatchObject({ value: "Vancouver", state: "AI Extracted—Needs Review", sourceUrl });
+    expect(report.formatting.find((fact) => fact.field === "referenceStyle")).toMatchObject({ value: null, state: "AI Extracted—Needs Review", sourceUrl });
     expect(report.articleTypes[0]).toMatchObject({ value: null, state: "Unverified" });
   });
 
@@ -73,4 +73,12 @@ describe("TQ-VSC-037 OutletIntelligenceService", () => {
     expect(report.metrics).toEqual([]);
     expect(report.indexing).toEqual([]);
   });
+});
+
+it("holds altered identity, fake live verification and duplicate/conflicting outlet records",()=>{
+ const base=BASELINE_JOURNALS[0],r=requirement("manuscriptWordLimit",5000);
+ expect(buildOutletIntelligence({...base,publisherOrSociety:"Forged publisher",requirementsList:[r],metrics:[metric],indexingRecords:[indexing()]})).toMatchObject({identityState:"Unverified",metrics:[],indexing:[]});
+ expect(buildOutletIntelligence({...base,outletProvenanceType:"LIVE_RETRIEVED_RECORD",identitySourceUrl:"https://www.openalex.org/forged"}).identityState).toBe("Unverified");
+ const report=buildOutletIntelligence({...base,requirementsList:[r,{...r,id:"other",value:9999}],indexingRecords:[indexing(),indexing({indexName:"Forged index"})],metrics:[metric,metric]});
+ expect(report.formatting.find(x=>x.field==="manuscriptWordLimit")).toMatchObject({state:"Unverified",value:null});expect(report.indexing).toEqual([]);expect(report.metrics).toEqual([]);
 });

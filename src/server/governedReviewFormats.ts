@@ -113,7 +113,7 @@ async function currentExportVersion(c:Ctx,t:WorkflowTransaction,pkg:Snapshot["pa
  const p=wrapper.package,manuscriptVersion=p.projectVersion,manuscriptRevision=p.projectRevision,currentProjectVersion=project.version||1,currentProjectRevision=project.trustedTransitionIntegrity?.revision||0;
  if([manuscriptVersion,manuscriptRevision,currentProjectVersion,currentProjectRevision].some(n=>!Number.isSafeInteger(n)||n<0))return fail("Invalid trusted export version.");
  let targetOutlet:{id:string;version:number;profileDigest:string;verifiedSource:false}|null=null;
- if(pkg.manifest.outlet){const o=pkg.manifest.outlet,raw=await t.get(publicationRoot(c.projectId)+"/publicationOutletProfiles/"+o.id);if(!obj(raw)||!obj(raw.profile)||raw.profileDigest!==o.profileDigest||digest(raw.profile)!==o.profileDigest||raw.profile.version!==1||raw.profile.verifiedSource!==false)return fail("Exact current reported outlet version required.");targetOutlet={id:o.id,version:raw.profile.version,profileDigest:o.profileDigest,verifiedSource:false};}
+ if(pkg.manifest.outlet){const o=pkg.manifest.outlet,profile=await resolvePackageOutletProfile(c,t,o);if(!profile)return fail("Exact current reported outlet version required.");targetOutlet={id:o.id,version:profile.version,profileDigest:o.profileDigest,verifiedSource:false};}
  return {manuscriptVersion,manuscriptRevision,currentProjectVersion,currentProjectRevision,targetOutlet};
 }
 export async function inspectReviewExportJob(c:Ctx,b:unknown){

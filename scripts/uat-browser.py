@@ -90,7 +90,7 @@ def verify_review_archive(path,mode,selected=False):
         assert len(index["selectedArtifactIds"])==(1 if selected else 0)
         assert ("results-provenance-REVIEW-ONLY.json" in names)==selected
         assert not any("cover-letter" in x.lower() or x.startswith("figure") or x.startswith("table") for x in names)
-        assert index["targetOutlet"] is None or (index["targetOutlet"]["version"]==1 and index["targetOutlet"]["verifiedSource"] is False)
+        assert index["targetOutlet"] is None or (index["targetOutlet"]["version"] in [1,2] and index["targetOutlet"]["verifiedSource"] is False)
         checklist=json.loads(archive.read("review-checklist-REVIEW-ONLY.json"));ai=json.loads(archive.read("ai-disclosure-REVIEW-ONLY.json"));integrity=json.loads(archive.read("integrity-report-REVIEW-ONLY.json"))
         assert checklist["preflight"]["reportDigest"]==index["preflightReportDigest"]==integrity["reportDigest"] and checklist["preflight"]["gates"]==index["gateSnapshot"] and not checklist["publicationReady"] and not ai["publicationReady"] and not integrity["publicationReady"]
         comp=checklist["journalCompliance"];compDigest=comp["reportDigest"];compBody={k:v for k,v in comp.items() if k!="reportDigest"}
@@ -1561,6 +1561,16 @@ with sync_playwright() as pw:
             check("actual qualitative owner "+kind+" UI exact excerpt and separate review",True)
             downstream.get_by_role("button",name="Prepare next section or explicit revision").click()
         qpub=b.get_by_role("region",name="Governed publication package")
+        for label,value in [("Outlet title","Synthetic outlet excerpt test only"),("Publisher / society","Synthetic fixture"),("Guideline source date","2026-01-01"),("Official guideline source URL (HTTPS)","https://www.nature.com/nature/for-authors"),("Manuscript word limit","100"),("Outlet review rationale","Synthetic excerpt fixture; no actual journal reviewed.")]:qpub.get_by_label(label,exact=True).fill(value)
+        qpub.get_by_text("Optional exact public guideline excerpts",exact=True).click()
+        qpub.get_by_label("Manuscript word limit exact source excerpt").fill("Synthetic fixture maximum 100 words.")
+        qpub.get_by_label("I confirm these are exact public source excerpts",exact=False).check();qpub.get_by_label("I reviewed the actual guideline source",exact=False).check()
+        qpub.get_by_role("button",name="Save author-reviewed outlet").click()
+        expect(qpub.get_by_text("Researcher-supplied literal excerpt; not independently retrieved or interpreted",exact=False)).to_be_visible(timeout=30000)
+        oid=qpub.get_by_label("Recover outlet profile ID").input_value();oo=api(b,OTHER,"publication/outlet-inspect",{"profileId":oid});assert oo["profile"]["version"]==2 and not oo["profile"]["verifiedSource"] and oo["profile"]["sourceExcerpts"][0]["quoteSha256"]==hashlib.sha256(b"Synthetic fixture maximum 100 words.").hexdigest()
+        api(a,OTHER,"publication/outlet-inspect",{"profileId":oid},403)
+        qpub.get_by_role("button",name="Do not select an outlet yet").click();qpub.get_by_label("Recover outlet profile ID").fill(oid);qpub.get_by_role("button",name="Recover outlet profile").click();expect(qpub.get_by_text("Synthetic fixture maximum 100 words.",exact=True)).to_be_visible(timeout=30000);qpub.get_by_role("button",name="Do not select an outlet yet").click()
+        check("actual owner saves and recovers immutable exact public excerpt, outsider denied; no official verification",True)
         qpub.get_by_role("button",name="Load latest section drafts").click()
         expect(qpub.get_by_label("Methods",exact=True)).to_be_enabled(timeout=15000)
         for title in ["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]:qpub.get_by_label(title,exact=True).check()
@@ -1641,8 +1651,9 @@ with sync_playwright() as pw:
         expect(ownerReview.get_by_text("Owner response recorded. Issues remain open",exact=False)).to_be_visible(timeout=30000)
         check("actual owner responds to every unresolved specialist issue without auto-closure",True)
         # New package with changed researcher-reported outlet profile; actual revised compliance context, not official verification.
-        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":1,"abstractWordLimit":100000,"abstractStructure":None,"referenceStyle":"IEEE","referenceLimit":0,"figureLimit":0,"tableLimit":0,"supplements":None,"titlePage":None,"authors":"Synthetic formal author declaration requirement","aiPolicy":"Synthetic disclosure required","ethics":"Synthetic ethics declaration required","dataSharing":"Synthetic data availability required","apc":None,"conferenceDeadline":None,"conferenceTemplate":None,"conferenceFileRequirements":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification."})
+        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":1,"abstractWordLimit":100000,"abstractStructure":None,"referenceStyle":"IEEE","referenceLimit":0,"figureLimit":0,"tableLimit":0,"supplements":None,"titlePage":None,"authors":"Synthetic formal author declaration requirement","aiPolicy":"Synthetic disclosure required","ethics":"Synthetic ethics declaration required","dataSharing":"Synthetic data availability required","apc":None,"conferenceDeadline":None,"conferenceTemplate":None,"conferenceFileRequirements":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification.","sourceExcerpts":[{"field":"referenceLimit","quote":"Synthetic fixture permits 0 references."}],"confirmedPublicExcerpts":True})
         newer=api(b,OTHER,"publication/package",{"packageKey":"uat-qualitative-specialist-rereview","selections":qp["package"]["selections"],"profileId":profile["profile"]["id"],"confirmedDraftOnly":True,**version(b,OTHER)})
+        assert newer["package"]["manifest"]["outlet"]["sourceExcerptBindings"][0]["quoteSha256"]==hashlib.sha256(b"Synthetic fixture permits 0 references.").hexdigest() and "quote" not in newer["package"]["manifest"]["outlet"]["sourceExcerptBindings"][0]
         api(b,OTHER,"publication/review",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"],"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic changed outlet profile; no publication readiness.",**version(b,OTHER)})
         ncbody={"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]}
         nc=api(b,OTHER,"publication/journal-compliance",ncbody);nrows={r["id"]:r for r in nc["rows"]}
