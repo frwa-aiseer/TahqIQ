@@ -6,7 +6,7 @@ import type {ProjectRole} from "../types";
 import type {AiGatewayRequest} from "../server/aiGateway";
 
 const stageById:Record<AgentId,WorkflowStage>={
- "research-intake":"Intake","outlet-matching":"Outlet Selection","search-planning":"Literature","literature-retrieval":"Literature","screening":"Literature","evidence-extraction":"Evidence","literature-synthesis":"Evidence","contradiction-detection":"Evidence","research-gap":"Research Design","question-hypothesis":"Research Design","methodology-design":"Methodology","analysis-planning":"Analysis","qualitative-code-suggestion":"Analysis","results-interpretation-writing":"Results","section-writer":"Writing","peer-review":"Review","compliance":"Review","integrity-review":"Review","manuscript-editor":"Writing","export":"Export",
+ "research-intake":"Intake","outlet-matching":"Outlet Selection","search-planning":"Literature","literature-retrieval":"Literature","screening":"Literature","evidence-extraction":"Evidence","literature-synthesis":"Evidence","contradiction-detection":"Evidence","research-gap":"Research Design","question-hypothesis":"Research Design","methodology-design":"Methodology","analysis-planning":"Analysis","qualitative-code-suggestion":"Analysis","qualitative-theme-suggestion":"Analysis","results-interpretation-writing":"Results","section-writer":"Writing","peer-review":"Review","compliance":"Review","integrity-review":"Review","manuscript-editor":"Writing","export":"Export",
 };
 const roles:ProjectRole[]=["Owner","Corresponding Author","Co-author","Supervisor","Statistician","Reviewer","Viewer"];
 const byId=listAgentRuntime();
@@ -15,12 +15,12 @@ const auth={projectId:"synthetic-project",actorUid:actor.uid,actorEmail:actor.em
 function request(id:AgentId):AiGatewayRequest<unknown>{
  const row=byId.find(x=>x.id===id)!,m=row.modelContract;
  const providers=id==="search-planning"?["gemini","openrouter","local-general-llm"]:["local-general-llm"];
- return {projectId:auth.projectId,actor,agentId:id,promptVersion:m?.prompt||"unavailable",responseSchemaId:m?.schema||"unavailable",responseSchema:{type:"object",required:m?.requiredFields||[],properties:Object.fromEntries((m?.requiredFields||[]).map(f=>[f,{type:"string"}]))},systemInstruction:"Fixture only.",contents:"Fixture only.",inputArtifacts:(m?.inputArtifacts||[]).map((type,i)=>({type,id:"synthetic-"+i})),privacy:{sensitivity:"Public",includesRawUploads:id==="qualitative-code-suggestion",permittedProviders:providers,preferredTier:"FAST"},budget:{estimatedInputTokens:100,maxOutputTokens:100,loopId:"fixture",loopIteration:1,premiumReview:false},validateResponse:()=>({valid:false,errors:["Fixture; no provider call"]})};
+ return {projectId:auth.projectId,actor,agentId:id,promptVersion:m?.prompt||"unavailable",responseSchemaId:m?.schema||"unavailable",responseSchema:{type:"object",required:m?.requiredFields||[],properties:Object.fromEntries((m?.requiredFields||[]).map(f=>[f,{type:"string"}]))},systemInstruction:"Fixture only.",contents:"Fixture only.",inputArtifacts:(m?.inputArtifacts||[]).map((type,i)=>({type,id:"synthetic-"+i})),privacy:{sensitivity:"Public",includesRawUploads:["qualitative-code-suggestion","qualitative-theme-suggestion"].includes(id),permittedProviders:providers,preferredTier:"FAST"},budget:{estimatedInputTokens:100,maxOutputTokens:100,loopId:"fixture",loopIteration:1,premiumReview:false},validateResponse:()=>({valid:false,errors:["Fixture; no provider call"]})};
 }
 describe("complete registered agent runtime and planner inventory",()=>{
- it("has exactly all 20 named contracts, only four bounded model route bindings and no implied provider availability",()=>{
+ it("has exactly all 21 named contracts, only five bounded model route bindings and no implied provider availability",()=>{
   expect(byId.map(x=>x.id).sort()).toEqual(Object.keys(stageById).sort());
-  expect(byId.filter(x=>x.modelContract).map(x=>x.id).sort()).toEqual(["research-intake","search-planning","methodology-design","qualitative-code-suggestion"].sort());
+  expect(byId.filter(x=>x.modelContract).map(x=>x.id).sort()).toEqual(["research-intake","search-planning","methodology-design","qualitative-code-suggestion","qualitative-theme-suggestion"].sort());
   expect(byId.filter(x=>x.status==="Scoped deterministic route").map(x=>x.id).sort()).toEqual(["literature-retrieval","compliance","integrity-review"].sort());
   expect(byId.every(x=>x.proposalOnly&&x.scientificApproval===false&&x.automaticNextAgent===null&&Boolean(x.note))).toBe(true);
  });
@@ -40,7 +40,7 @@ describe("complete registered agent runtime and planner inventory",()=>{
    if(!model){expect(gate(r)).toMatch(/unavailable/);return;}
    expect(gate(r)).toBeNull();
    for(const bad of [{...r,projectId:"other"},{...r,actor:{...actor,uid:"other"}},{...r,actor:{...actor,role:"Reviewer" as const}},{...r,responseSchemaId:"wrong"},{...r,promptVersion:"wrong"},{...r,responseSchema:{type:"object",required:[],properties:{}}},{...r,inputArtifacts:[]},{...r,inputArtifacts:[...r.inputArtifacts,r.inputArtifacts[0]]},{...r,controlledTools:[{registryToolId:"fake",name:"fake",description:"fake",parameters:{}}]},{...r,privacy:{...r.privacy,sensitivity:"Confidential" as const}},{...r,privacy:{...r.privacy,permittedProviders:["fake"]}}])expect(gate(bad)).not.toBeNull();
-   expect(boundAgentRuntime(auth)(r)===null).toBe(id!=="qualitative-code-suggestion");
+   expect(boundAgentRuntime(auth)(r)===null).toBe(!["qualitative-code-suggestion","qualitative-theme-suggestion"].includes(id));
   });
  }
 });

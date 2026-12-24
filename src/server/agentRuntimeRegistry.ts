@@ -25,6 +25,7 @@ const table:Record<AgentId,Runtime>={
  "methodology-design":available("ai-proposals/generate","Bounded saved Public facts only; human adoption of reported planned fields, not actual performed Methods.",model("methodology-bounded-v1",generic,METHODOLOGY_FIELD_KEYS,["researcherFacts"],local)),
  "analysis-planning":manual("Governed approved local analysis plans exist; no autonomous recommendations or execution by agent."),
  "qualitative-code-suggestion":available("qualitative/suggest","Synthetic Public exact IDs only; no automatic coding; production provider intentionally unavailable.",model("QualitativeCodeCandidates-v1","qualitative-code-suggestion-v1",["suggestions"],["approvedSyntheticCorpus","approvedCodebook"],local,true),true),
+ "qualitative-theme-suggestion":available("qualitative/theme-suggest","Synthetic Public theme candidate and exact support/negative IDs only; owner adjudication and manual coding; production model unavailable.",model("QualitativeThemeCandidates-v1","qualitative-theme-suggestion-v1",["themes"],["approvedSyntheticCorpus","approvedCodebook"],local,true),true),
  "results-interpretation-writing":manual("Exact reviewed quantitative/qualitative Results drafting is deterministic; no autonomous interpretation or statistics."),
  "section-writer":manual("Deterministic exact approved claim/section drafting exists; freeform model writer disabled."),
  "peer-review":manual("Independently authorized human specialist review exists; model peer reviewer disabled."),

@@ -21,6 +21,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "qualitative/approve":["QUALITATIVE_INPUT_APPROVED","QualitativeInput"],
  "qualitative/review":["QUALITATIVE_REVIEWED","QualitativeAnalysis"],
  "qualitative/revoke":["QUALITATIVE_INPUT_REVOKED","QualitativeInput"],
+ "qualitative/theme-review":["AI_ARTIFACT_DISPOSITIONED","QualitativeThemeSuggestion"],
  "qualitative/suggestion-review":["AI_ARTIFACT_DISPOSITIONED","QualitativeSuggestion"],
  "qualitative/comparison-submit":["CODER_COMPARISON_RECORDED","QualitativeComparison"],
  "qualitative/comparison-resolve":["CODER_DISAGREEMENT_RESOLVED","QualitativeComparison"],
