@@ -74,3 +74,39 @@ describe("R31a exact named numerical fields",()=>{
   expect(records.some(x=>x.fieldPath==="numericResults.pValue")).toBe(false);
  });
 });
+
+
+import {transitiveNumericSpans,type ReviewedNumericLedger,type NumericExcerptBlock} from "../server/governedNumericEvidence";
+import {digestWorkflowPayload as digest} from "../server/durableWorkflowOrchestrator";
+describe("R31c exact current transitive numerical occurrence provenance",()=>{
+ const rootSource=(id:string,sectionId:string,text:string,spans:ReturnType<typeof reportedNumericSpan>):ReviewedNumericLedger=>{
+  const draftDigest="draft-"+id,ledger=deriveNumericEvidence({draftId:id,draftDigest,createdAt:base.createdAt,text,spans});
+  return {draftId:id,sectionId,draftDigest,reviewDigest:"review-"+id,text,ledger,ledgerDigest:digest(ledger)};
+ };
+ const block=(source:ReviewedNumericLedger,title:string,kind:string,start=0,end=source.text.length):NumericExcerptBlock=>({sectionId:source.sectionId,title,kind,draftId:source.draftId,draftDigest:source.draftDigest,reviewDigest:source.reviewDigest,sourceTextDigest:digest(source.text),start,end,exactText:source.text.slice(start,end),excerptDigest:digest(source.text.slice(start,end))});
+ const author="Exactly selected reviewed wording only.";
+ const render=(blocks:NumericExcerptBlock[],origins:string[]=[])=>({origins,blocks,text:[author,...origins,...blocks.flatMap(b=>["Exact reviewed wording from "+b.title+" (source-section scoped citations/results, not new assertions):",b.exactText]),"Limitations:"].join("\n\n")});
+ it("inherits source versus reported semantics for equal values; downstream excerpt positions and chain are exact",()=>{
+  const srcText="A fixture stated 12 volts.",src=rootSource("lit","intro",srcText,literatureNumericSpans({id:"lit",text:srcText,spans:[{text:srcText,start:0,end:srcText.length,claimDigest:"claim",directEvidence:[{sourceId:"source",evidenceId:"passage",evidenceDigest:"source-hash",exactPassage:srcText}]}]})),methodText="The plan anticipated 12 participants.",methods=rootSource("methods","methods",methodText,reportedNumericSpan(methodText,"protocol","proto"));
+  const d=render([block(src,"Introduction","Introduction"),block(methods,"Methods","Methods")],["12 incidental wording remains held."]),input=new Map([[src.draftId,src],[methods.draftId,methods]]);
+  const ledger=deriveNumericEvidence({...base,text:d.text,fieldVersion:4,spans:transitiveNumericSpans(d,author,input)});
+  const numbers=ledger.records.filter(x=>x.value===12);expect(numbers.map(x=>x.verificationState)).toEqual(["Unverified","Verified","Unverified"]);
+  expect(numbers[1]).toMatchObject({sourceType:"REVIEWED_DRAFT_EXCERPT",originSourceType:"VERIFIED_SOURCE",evidencePassageId:"passage",receiptDigest:"source-hash",unit:src.ledger.records[0].unit});
+  expect(numbers[2]).toMatchObject({originSourceType:"RESEARCHER_PROTOCOL",receiptDigest:"proto"});
+  const ancestor:ReviewedNumericLedger={draftId:base.draftId,sectionId:"discussion",draftDigest:base.draftDigest,reviewDigest:"discussion-review",text:d.text,ledger,ledgerDigest:digest(ledger)};
+  const selected=block(ancestor,"Discussion","Discussion",numbers[1].start-17,numbers[1].end+7);
+  const d2=render([selected]),next=deriveNumericEvidence({...base,draftId:"abstract",draftDigest:"abstract-hash",text:d2.text,fieldVersion:4,spans:transitiveNumericSpans(d2,author,new Map([[ancestor.draftId,ancestor]]))});
+  const n=next.records.find(x=>x.value===12)!;expect(n.originSourceType).toBe("VERIFIED_SOURCE");expect(n.transitiveChain?.map(h=>h.draftId)).toEqual([ancestor.draftId,src.draftId]);expect(n.receiptDigest).toBe("source-hash");
+  expect(n.transitiveChain?.[0]).toMatchObject({recordId:numbers[1].id,recordDigest:digest(numbers[1]),ledgerDigest:ancestor.ledgerDigest,recordStart:numbers[1].start});
+ });
+ it("rejects forged same-value change of units, stale review, wrong source/excerpt position, or ledger digest",()=>{
+  const text="The plan anticipated 12 participants.",src=rootSource("methods","methods",text,reportedNumericSpan(text,"protocol","proto")),b=block(src,"Methods","Methods"),d=render([b]);
+  const map=new Map([[src.draftId,src]]);
+  expect(()=>transitiveNumericSpans(render([{...b,reviewDigest:"stale"}]),author,map)).toThrow(/binding differs/);
+  expect(()=>transitiveNumericSpans(render([{...b,exactText:"The plan anticipated 12 volts.",excerptDigest:digest("The plan anticipated 12 volts.")}]),author,map)).toThrow(/excerpt offsets/);
+  expect(()=>transitiveNumericSpans(render([{...b,start:1}]),author,map)).toThrow(/excerpt offsets/);
+  const tampered=structuredClone(src);tampered.ledger.records[0].unit="Volts";
+  expect(()=>transitiveNumericSpans(d,author,new Map([[src.draftId,tampered]]))).toThrow(/binding differs/);
+  expect(()=>transitiveNumericSpans(d,author,new Map())).toThrow(/binding differs/);
+ });
+});

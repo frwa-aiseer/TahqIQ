@@ -143,7 +143,7 @@ def verify_review_archive(path,mode,selected=False):
         assert len(manifest["selectedSections"])==len(exact_sections)==6
         ledger=[]
         for sec,para in zip(manifest["selectedSections"],exact_sections):
-            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(3 if mode=="quantitative" and sec["kind"]=="Results" else 1)
+            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(4 if sec["kind"] in ("Abstract","Discussion","Conclusion") else 3 if mode=="quantitative" and sec["kind"]=="Results" else 1)
             assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
             raw=(para.text or "").encode("utf-16-le")
             ids=set()
@@ -152,9 +152,37 @@ def verify_review_archive(path,mode,selected=False):
                 assert raw[r["start"]*2:r["end"]*2].decode("utf-16-le")==r["rawToken"]
                 assert r["value"]==r["normalizedValue"] and r["sourceId"] and r["receiptDigest"] and r["unit"] and r["createdAt"]
                 if r["sourceType"]=="ADMINISTRATIVE":assert r["value"] is None
-                if r["sourceType"] in ("RESEARCHER_PROTOCOL","REVIEWED_DRAFT_EXCERPT","UNCLASSIFIED"):assert r["verificationState"]=="Unverified"
+                if r["sourceType"] in ("RESEARCHER_PROTOCOL","UNCLASSIFIED"):assert r["verificationState"]=="Unverified"
                 if r["sourceType"]=="ANALYSIS_OUTPUT":assert any(x.get("analysisId")==r["analysisRunId"] and x.get("datasetHash")==r["datasetHash"] and x.get("resultHash")==r["receiptDigest"] for x in sec["evidenceLinks"])
             ledger.extend(n["records"])
+        sections_by_draft={sec["draftId"]:(sec,exact_sections[i].text or "") for i,sec in enumerate(manifest["selectedSections"])}
+        traced=[]
+        for sec in manifest["selectedSections"]:
+            for record in sec["numericEvidence"]["records"]:
+                if record["sourceType"]!="REVIEWED_DRAFT_EXCERPT":continue
+                hops=record.get("transitiveChain") or []
+                if not hops:
+                    assert record["verificationState"]=="Unverified"
+                    continue
+                current=record
+                for hop in hops:
+                    upstream,upstream_text=sections_by_draft[hop["draftId"]]
+                    assert upstream["draftDigest"]==hop["draftDigest"] and upstream["reviewDigest"]==hop["reviewDigest"]
+                    prior=next(r for r in upstream["numericEvidence"]["records"] if r["id"]==hop["recordId"])
+                    raw=upstream_text.encode("utf-16-le")
+                    assert raw[hop["recordStart"]*2:hop["recordEnd"]*2].decode("utf-16-le")==current["rawToken"]==prior["rawToken"]
+                    assert hop["excerptStart"]<=hop["recordStart"]<hop["recordEnd"]<=hop["excerptEnd"] and prior["start"]==hop["recordStart"] and prior["end"]==hop["recordEnd"]
+                    assert current["value"]==prior["value"] and current["unit"]==prior["unit"] and current["receiptDigest"]==prior["receiptDigest"] and current["sourceId"]==prior["sourceId"] and current.get("fieldPath")==prior.get("fieldPath")
+                    assert (prior["verificationState"]=="Verified" or current["verificationState"]=="Unverified")
+                    assert len(hop["recordDigest"])==len(hop["ledgerDigest"])==64
+                    current=prior
+                assert current["sourceType"]==record["originSourceType"]
+                traced.append(record)
+        if mode=="quantitative":
+            assert any(x["originSourceType"]=="ANALYSIS_OUTPUT" and x.get("fieldPath") and x["verificationState"]=="Verified" for x in traced)
+            assert any(x["originSourceType"]=="ANALYSIS_OUTPUT" and len(x["transitiveChain"])>=2 for x in traced)
+            check("actual quantitative review archive exact multi-hop field and immutable upstream excerpt lineage without numeric Unit substitution",True)
+
         if mode=="quantitative":
             assert any(r["value"]==12 and r["sourceType"]=="VERIFIED_SOURCE" and r["evidencePassageId"] for r in ledger)
             assert any(r["sourceType"]=="ANALYSIS_OUTPUT" for r in ledger)

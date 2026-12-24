@@ -541,3 +541,7 @@ New immutable review packages use `review-package-markdown-manifest-v3`; quantit
 
 ### R31b numeric manifest and multi-result transaction resilience
 New review-package V4 emits quantitative Results ledger schema3 for all ten currently governed statistics/simulation methods. Nested group, condition, coefficient fields, count vs code, statistics, p and interval endpoints bind exact reviewed values; physical-unit provenance remains researcher reported or unknown. Historical V2/V3 builders remain available for exact previously reviewed receipts. Multi-result drafts use per-retry transaction read snapshots, never across transactions and never after immediate writes. Current source/analysis review, auth and final-release Hold are unchanged.
+
+
+### R31c downstream review-only numeric ancestry
+New V5 review packages use downstream ledger schema4 for Introduction/Methods/Results→Discussion/Conclusion/Abstract literal copied occurrences. Current exact source record and unit/measure/field ancestry is traceable through reviewed draft/text/excerpt hashes and offsets, never equal-numeral matching. Reported or ambiguous numerical context remains Unverified and physical unit unknowns are not inferred. Historical V2/V3/V4 package algorithms retain their original ledger representations; accepted prior receipts are not rewritten. Final submission remains disabled.

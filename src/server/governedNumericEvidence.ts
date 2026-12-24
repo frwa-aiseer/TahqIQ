@@ -2,11 +2,13 @@ import {digestWorkflowPayload as digest,WorkflowOrchestrationError} from "./dura
 import {BOOTSTRAP_VERSION,PAIRED_VERSION,WELCH_VERSION,ANOVA_VERSION,MANN_WHITNEY_VERSION,WILCOXON_VERSION,KRUSKAL_VERSION,REPEATED_VERSION,LINEAR_VERSION,LOGISTIC_VERSION} from "../lib/governedStatistics";
 import {hasExactNumericStatementSupport} from "../lib/governedScientificText";
 
+type OriginNumericSource="VERIFIED_SOURCE"|"ANALYSIS_OUTPUT"|"RESEARCHER_PROTOCOL"|"SYSTEMATIC_FLOW"|"UNCLASSIFIED";
+type NumericHop={draftId:string;draftDigest:string;reviewDigest:string;sourceTextDigest:string;excerptDigest:string;excerptStart:number;excerptEnd:number;recordId:string;recordDigest:string;recordStart:number;recordEnd:number;ledgerDigest:string};
 type Basis={
  sourceType:"VERIFIED_SOURCE"|"ANALYSIS_OUTPUT"|"RESEARCHER_PROTOCOL"|"SYSTEMATIC_FLOW"|"REVIEWED_DRAFT_EXCERPT"|"ADMINISTRATIVE"|"UNCLASSIFIED";
  sourceId:string; datasetHash?:string|null;analysisRunId?:string|null;variableName?:string|null;evidencePassageId?:string|null;
  verificationState:"Verified"|"Unverified";
- unit:string; contextDigest:string; receiptDigest:string; detail:string; relatedEvidenceIds?:string[]; sourceStart?:number;sourceEnd?:number;sourceTextDigest?:string; fieldPath?:string;measure?:string;algorithmVersion?:string;planHash?:string;
+ unit:string; contextDigest:string; receiptDigest:string; detail:string; relatedEvidenceIds?:string[]; sourceStart?:number;sourceEnd?:number;sourceTextDigest?:string; fieldPath?:string;measure?:string;algorithmVersion?:string;planHash?:string;originSourceType?:OriginNumericSource;transitiveChain?:NumericHop[];
 };
 type Span={start:number;end:number;basis:Basis};
 const UNKNOWN_UNIT="Not independently established; inspect exact reviewed wording";
@@ -30,24 +32,24 @@ export type NumericEvidenceRecord={
  id:string;value:number|null;normalizedValue:number|null;unit:string;sourceType:Basis["sourceType"];sourceId:string;
  datasetHash:string|null;analysisRunId:string|null;variableName:string|null;evidencePassageId:string|null;
  verificationState:Basis["verificationState"];createdAt:string;rawToken:string;start:number;end:number;
- contextDigest:string;receiptDigest:string;detail:string;relatedEvidenceIds:string[];sourceStart:number|null;sourceEnd:number|null;sourceTextDigest:string|null;fieldPath?:string|null;measure?:string|null;algorithmVersion?:string|null;planHash?:string|null;
+ contextDigest:string;receiptDigest:string;detail:string;relatedEvidenceIds:string[];sourceStart:number|null;sourceEnd:number|null;sourceTextDigest:string|null;fieldPath?:string|null;measure?:string|null;algorithmVersion?:string|null;planHash?:string|null;originSourceType?:OriginNumericSource|null;transitiveChain?:NumericHop[];
 };
 /** Only accepts exact text resolved from an immutable reviewed draft by the server.
  * Record verification concerns provenance, not independent scientific correctness. */
-export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2|3}){
+export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2|3|4}){
  const {text,draftId,draftDigest,createdAt}=input;
  const records:NumericEvidenceRecord[]=[];
  for(const m of text.matchAll(tokenPattern)){
   const start=m.index!,end=start+m[0].length;
-  let basis=(input.fieldVersion!==undefined?input.spans.find(s=>s.start===start&&s.end===end&&s.basis.fieldPath):undefined)?.basis??input.spans.find(s=>s.start<=start&&s.end>=end)?.basis??unknown(draftId,draftDigest);
+  let basis=(input.fieldVersion!==undefined?input.spans.find(s=>s.start===start&&s.end===end&&(s.basis.fieldPath||(input.fieldVersion===4&&s.basis.transitiveChain?.length))):undefined)?.basis??input.spans.find(s=>s.start<=start&&s.end>=end)?.basis??unknown(draftId,draftDigest);
   if(/^\[(?:S|A)\d/.test(m[0]))basis={sourceType:"ADMINISTRATIVE",sourceId:draftId,verificationState:"Verified",unit:"Internal citation/result reference label, not an empirical number",contextDigest:digest(m[0]),receiptDigest:draftDigest,detail:"Exact server-assembled section-scoped bibliography or analysis label."};
   const value=basis.sourceType==="ADMINISTRATIVE"?null:numericValue(m[0]);
-  const record={value,normalizedValue:value,unit:m[0].endsWith("%")&&basis.sourceType!=="ADMINISTRATIVE"&&!basis.fieldPath?"Percent as literally written; no conversion":basis.unit,sourceType:basis.sourceType,sourceId:basis.sourceId,datasetHash:basis.datasetHash??null,analysisRunId:basis.analysisRunId??null,variableName:basis.variableName??null,evidencePassageId:basis.evidencePassageId??null,verificationState:(value===null&&basis.sourceType!=="ADMINISTRATIVE"?"Unverified":basis.verificationState) as Basis["verificationState"],createdAt,rawToken:m[0],start,end,contextDigest:basis.contextDigest,receiptDigest:basis.receiptDigest,detail:basis.detail,relatedEvidenceIds:basis.relatedEvidenceIds??[],sourceStart:basis.sourceStart??null,sourceEnd:basis.sourceEnd??null,sourceTextDigest:basis.sourceTextDigest??null,...(input.fieldVersion!==undefined?{fieldPath:basis.fieldPath??null,measure:basis.measure??null,algorithmVersion:basis.algorithmVersion??null,planHash:basis.planHash??null}:{})};
+  const record={value,normalizedValue:value,unit:m[0].endsWith("%")&&basis.sourceType!=="ADMINISTRATIVE"&&!basis.fieldPath&&!basis.transitiveChain?.length?"Percent as literally written; no conversion":basis.unit,sourceType:basis.sourceType,sourceId:basis.sourceId,datasetHash:basis.datasetHash??null,analysisRunId:basis.analysisRunId??null,variableName:basis.variableName??null,evidencePassageId:basis.evidencePassageId??null,verificationState:(value===null&&basis.sourceType!=="ADMINISTRATIVE"?"Unverified":basis.verificationState) as Basis["verificationState"],createdAt,rawToken:m[0],start,end,contextDigest:basis.contextDigest,receiptDigest:basis.receiptDigest,detail:basis.detail,relatedEvidenceIds:basis.relatedEvidenceIds??[],sourceStart:basis.sourceStart??null,sourceEnd:basis.sourceEnd??null,sourceTextDigest:basis.sourceTextDigest??null,...(input.fieldVersion!==undefined?{fieldPath:basis.fieldPath??null,measure:basis.measure??null,algorithmVersion:basis.algorithmVersion??null,planHash:basis.planHash??null}:{}),...(input.fieldVersion===4?{originSourceType:basis.originSourceType??null,transitiveChain:basis.transitiveChain??[]}:{})};
   records.push({id:"numeric-"+digest({draftId,draftDigest,start,end,rawToken:m[0],receiptDigest:basis.receiptDigest}).slice(0,48),...record});
   if(records.length>512)return fail("Numeric provenance exceeds bounded section coverage; select shorter reviewed draft.");
  }
- if(input.fieldVersion!==undefined&&input.spans.filter(s=>s.basis.fieldPath).some(s=>!records.some(r=>r.start===s.start&&r.end===s.end&&r.fieldPath===s.basis.fieldPath)))return fail("Named numeric field occurrence was not captured exactly. Review a new draft before export.");
- return {schemaVersion:input.fieldVersion??1,scope:input.fieldVersion!==undefined?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length};
+ if(input.fieldVersion!==undefined&&input.spans.filter(s=>s.basis.fieldPath||(input.fieldVersion===4&&s.basis.transitiveChain?.length)).some(s=>!records.some(r=>r.start===s.start&&r.end===s.end&&r.fieldPath===(s.basis.fieldPath??null)&&(!s.basis.transitiveChain||digest(r.transitiveChain)===digest(s.basis.transitiveChain)))))return fail("Named numeric field occurrence was not captured exactly. Review a new draft before export.");
+ return {schemaVersion:input.fieldVersion??1,scope:input.fieldVersion===4?"Exact reviewed downstream occurrence with literal excerpt-to-upstream field/passage chain when current and supported; no new fact, physical-unit inference or scientific approval. Unresolved context remains held.":input.fieldVersion!==undefined?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length};
 }
 export function literatureNumericSpans(d:{id:string;text:string;spans:Array<{text:string;start:number;end:number;claimDigest:string;directEvidence:Array<{sourceId:string;evidenceId:string;exactPassage:string;evidenceDigest:string}>}>}):Span[]{
  return d.spans.map(s=>{
@@ -185,6 +187,39 @@ export function reportedNumericSpan(text:string,id:string,hash:string):Span[]{
 }
 export function downstreamNumericSpans(d:{text:string;blocks:Array<{exactText:string;draftId:string;draftDigest:string;reviewDigest:string;excerptDigest:string;start:number;end:number;sourceTextDigest:string}>}):Span[]{
  let cursor=0;return d.blocks.map(b=>{const start=d.text.indexOf(b.exactText,cursor);if(start<0)return fail("Exact reviewed excerpt missing.");cursor=start+b.exactText.length;return boundedSpan(d.text,start,cursor,{sourceType:"REVIEWED_DRAFT_EXCERPT",sourceId:b.draftId,unit:UNKNOWN_UNIT,verificationState:"Unverified",contextDigest:b.excerptDigest,receiptDigest:b.reviewDigest,sourceStart:b.start,sourceEnd:b.end,sourceTextDigest:b.sourceTextDigest,detail:"Exact immutable current reviewed upstream excerpt; retain original source-specific provenance and numeric interpretation, no new verification."});});
+}
+export type ReviewedNumericLedger={draftId:string;sectionId:string;draftDigest:string;reviewDigest:string;text:string;ledger:ReturnType<typeof deriveNumericEvidence>;ledgerDigest:string};
+export type NumericExcerptBlock={sectionId:string;title:string;kind:string;exactText:string;draftId:string;draftDigest:string;reviewDigest:string;excerptDigest:string;start:number;end:number;sourceTextDigest:string};
+/** Resolve exact numeric occurrence ancestry from server-generated current reviewed ledgers only.
+ * The current downstream resolver has already revalidated each immutable dependency; never accept
+ * these ledgers or excerpt offsets from a client. No fuzzy text or equal-numeral matching. */
+export function transitiveNumericSpans(d:{text:string;origins:string[];blocks:NumericExcerptBlock[]},authorChoice:string,sources:ReadonlyMap<string,ReviewedNumericLedger>):Span[]{
+ const prefix=[authorChoice,...d.origins].join("\n\n");if(!d.text.startsWith(prefix))return fail("Exact downstream numeric render prefix differs.");
+ let cursor=prefix.length;const spans:Span[]=[];
+ for(const b of d.blocks){
+  const header="\n\nExact reviewed wording from "+b.title+" (source-section scoped citations/results, not new assertions):\n\n";
+  if(d.text.slice(cursor,cursor+header.length)!==header)return fail("Exact downstream numeric render header differs.");
+  const start=cursor+header.length,end=start+b.exactText.length;cursor=end;
+  if(d.text.slice(start,end)!==b.exactText)return fail("Exact downstream numeric render excerpt differs.");
+  const source=sources.get(b.draftId);
+  if(!source||source.sectionId!==b.sectionId||source.draftId!==b.draftId||source.draftDigest!==b.draftDigest||source.reviewDigest!==b.reviewDigest||source.ledger.draftId!==source.draftId||source.ledger.draftDigest!==source.draftDigest||source.ledger.textDigest!==digest(source.text)||source.ledgerDigest!==digest(source.ledger)||digest(source.text)!==b.sourceTextDigest)return fail("Current reviewed upstream numerical ledger or text binding differs.");
+  if(!Number.isSafeInteger(b.start)||!Number.isSafeInteger(b.end)||b.start<0||b.end<=b.start||b.end>source.text.length||source.text.slice(b.start,b.end)!==b.exactText||digest(b.exactText)!==b.excerptDigest)return fail("Exact reviewed upstream numeric excerpt offsets differ.");
+  spans.push(boundedSpan(d.text,start,end,{sourceType:"REVIEWED_DRAFT_EXCERPT",sourceId:b.draftId,unit:UNKNOWN_UNIT,verificationState:"Unverified",contextDigest:b.excerptDigest,receiptDigest:b.reviewDigest,sourceStart:b.start,sourceEnd:b.end,sourceTextDigest:b.sourceTextDigest,detail:"Exact immutable upstream excerpt; unmatched or unresolved numeric wording is not newly verified."}));
+  for(const n of source.ledger.records){
+   if(n.start<b.start||n.end>b.end||n.sourceType==="ADMINISTRATIVE")continue;
+   if(!Number.isSafeInteger(n.start)||!Number.isSafeInteger(n.end)||n.end<=n.start||source.text.slice(n.start,n.end)!==n.rawToken||n.value!==numericValue(n.rawToken)||n.normalizedValue!==n.value||n.id!=="numeric-"+digest({draftId:source.draftId,draftDigest:source.draftDigest,start:n.start,end:n.end,rawToken:n.rawToken,receiptDigest:n.receiptDigest}).slice(0,48))return fail("Exact upstream numeric occurrence corrupted.");
+   const destStart=start+n.start-b.start,destEnd=start+n.end-b.start;
+   if(d.text.slice(destStart,destEnd)!==n.rawToken)return fail("Transitive numerical occurrence changed context or offset.");
+   const origin=n.sourceType==="REVIEWED_DRAFT_EXCERPT"?n.originSourceType:n.sourceType;
+   if(!origin||!["VERIFIED_SOURCE","ANALYSIS_OUTPUT","RESEARCHER_PROTOCOL","SYSTEMATIC_FLOW","UNCLASSIFIED"].includes(origin))continue;
+   const prior=n.transitiveChain??[];
+   if(prior.length>=4||(n.sourceType==="REVIEWED_DRAFT_EXCERPT"&&!prior.length))return fail("Bounded transitive numeric chain missing or too deep.");
+   const hop:NumericHop={draftId:source.draftId,draftDigest:source.draftDigest,reviewDigest:source.reviewDigest,sourceTextDigest:b.sourceTextDigest,excerptDigest:b.excerptDigest,excerptStart:b.start,excerptEnd:b.end,recordId:n.id,recordDigest:digest(n),recordStart:n.start,recordEnd:n.end,ledgerDigest:source.ledgerDigest};
+   const verificationState=n.verificationState==="Verified"&&["VERIFIED_SOURCE","ANALYSIS_OUTPUT","SYSTEMATIC_FLOW"].includes(origin)&&!(origin==="VERIFIED_SOURCE"&&n.relatedEvidenceIds.length>1)?"Verified":"Unverified";
+   spans.push(boundedSpan(d.text,destStart,destEnd,{sourceType:"REVIEWED_DRAFT_EXCERPT",originSourceType:origin,sourceId:n.sourceId,datasetHash:n.datasetHash,analysisRunId:n.analysisRunId,variableName:n.variableName,evidencePassageId:n.evidencePassageId,verificationState,unit:n.unit,contextDigest:digest({hop,sourceContext:n.contextDigest,prior}),receiptDigest:n.receiptDigest,detail:"Literal occurrence from exact current separately reviewed upstream ledger; inherited provenance only, not new scientific validation.",relatedEvidenceIds:n.relatedEvidenceIds,sourceStart:n.start,sourceEnd:n.end,sourceTextDigest:b.sourceTextDigest,fieldPath:n.fieldPath??undefined,measure:n.measure??undefined,algorithmVersion:n.algorithmVersion??undefined,planHash:n.planHash??undefined,transitiveChain:[hop,...prior]}));
+  }
+ }
+ return spans;
 }
 /** Systematic reporting values bind exact immutable report-level flow rather than pretending
  * to be measurements or unique-study counts. Unclassified findings stay on Hold. */
