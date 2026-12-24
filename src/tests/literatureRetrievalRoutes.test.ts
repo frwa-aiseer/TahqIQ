@@ -1,3 +1,4 @@
+import {reviewComparisonVisuals} from "../server/governedResultVisuals";
 import { validateClaimEvidenceGraph } from "../lib/claimEvidenceGraph";
 import { jsPDF } from "jspdf";
 import { createHash } from "node:crypto";
@@ -865,7 +866,16 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const checklist=JSON.parse(await zip.file("review-checklist-REVIEW-ONLY.json")!.async("string"));expect(checklist.preflight.reportDigest).toBe(index.preflightReportDigest);expect(checklist.publicationReady).toBe(false);
  const ai=JSON.parse(await zip.file("ai-disclosure-REVIEW-ONLY.json")!.async("string"));expect(ai.authorReported.state).toBe("Unknown");expect(ai.ledgerCompleteness).toContain("Unknown");
  const integrity=JSON.parse(await zip.file("integrity-report-REVIEW-ONLY.json")!.async("string"));expect(integrity.reportDigest).toBe(index.preflightReportDigest);expect(integrity.publicationReady).toBe(false);
- const opts=await listReviewExportOptions(f.ctx,exportInput);expect(opts.options).toHaveLength(1);expect(opts.unavailable.map(x=>x.kind)).toContain("Figures");const id=opts.options[0].id;
+ const opts=await listReviewExportOptions(f.ctx,exportInput);expect(opts.options).toHaveLength(1);expect(opts.visual?.reviewed).toBe(false);const id=opts.options[0].id;
+ const vis=opts.visual!;expect(vis.summary.dataKind).toContain("Synthetic");
+ await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
+ const vb={...exportInput,artifactId:vis.id,artifactDigest:vis.artifactDigest,confirmedExact:true,decision:"Reviewed",rationale:"Checked exact synthetic estimates and confidence interval."};
+ await expect(reviewComparisonVisuals(coauthor,vb)).rejects.toThrow();
+ await expect(reviewComparisonVisuals(f.ctx,{...vb,artifactDigest:"f".repeat(64)})).rejects.toThrow();
+ await reviewComparisonVisuals(f.ctx,vb);
+ const vo=await listReviewExportOptions(f.ctx,exportInput);expect(vo.options.some(x=>x.id===vis.id)).toBe(true);
+ const va=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id,id]});for(const f of vis.files){const item=va.files.find(x=>x.filename===f.filename)!;expect(item.sha256).toBe(f.sha256);expect(item.size).toBe(f.size);}
+ await reviewComparisonVisuals(f.ctx,{...vb,decision:"Withdraw"});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
  const selected=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]});const selectedZip=await JSZip.loadAsync(Buffer.from(selected.files.find(x=>x.filename.endsWith(".zip"))!.contentBase64,"base64"),{checkCRC32:true});
  const si=JSON.parse(await selectedZip.file("archive-manifest-REVIEW-ONLY.json")!.async("string")),sr=JSON.parse(await selectedZip.file("results-provenance-REVIEW-ONLY.json")!.async("string"));expect(si.selectedArtifactIds).toEqual([id]);expect(sr.artifactId).toBe(id);expect(sr.binding.packageDigest).toBe(newPkg.packageDigest);expect(sr.binding.evidenceDigest).toBe(digest(sr.links));expect(JSON.stringify(sr)).not.toContain("score,group");expect(selected.exportJob.exportId).not.toBe(binary.exportJob.exportId);
  const earlier=await listReviewExportOptions(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[earlier.options[0].id]})).rejects.toThrow(/outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:["reviewresults-"+"f".repeat(48)]})).rejects.toThrow(/absent|outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id,id]})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
@@ -912,7 +922,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]})).rejects.toThrow();
  expect(await inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId})).toMatchObject({historicalOnly:true,publicationReady:false});
  const stale=await inspectSubmissionPreflight(f.ctx,exportInput);expect(stale.packageCurrent).toBe(false);expect(stale.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Blocked");expect(stale.publicationReady).toBe(false);
-});
+},15000);
 
 it("review format ZIP rejects unsafe names and duplicates; CRC known vector and LaTeX escaping",()=>{expect(crc32(Buffer.from("123456789"))).toBe(0xcbf43926);const f={filename:"../unsafe.txt",mime:"text/plain",bytes:Buffer.from("x")};expect(()=>reviewZip([f])).toThrow(/Unsafe/);const safe={...f,filename:"safe.txt"};expect(()=>reviewZip([safe,safe])).toThrow(/duplicate/);expect(escapeReviewLatex("\\input{evil}%")).toBe("\\textbackslash{}input\\{evil\\}\\%");});
 

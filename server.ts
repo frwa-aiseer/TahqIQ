@@ -1,3 +1,4 @@
+import {reviewComparisonVisuals} from "./src/server/governedResultVisuals";
 import {inspectSystematicGap,saveSystematicGap} from "./src/server/governedSystematicGapRoutes";
 import {inspectSystematicReporting} from "./src/server/governedSystematicReportingRoutes";
 import {previewSystematicDraft,createSystematicDraft,inspectSystematicDraft,reviewSystematicDraft} from "./src/server/governedSystematicDraftRoutes";
@@ -753,6 +754,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Reviewer"],64*1024,true),literatureRoute(action));
   }
   app.post("/api/projects/:projectId/publication/formats",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(exportReviewFormats));
+  app.post("/api/projects/:projectId/publication/visual-review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewComparisonVisuals));
   app.post("/api/projects/:projectId/publication/format-options",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(listReviewExportOptions));
   app.post("/api/projects/:projectId/publication/export-job-inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectReviewExportJob));
   app.post("/api/projects/:projectId/publication/declarations-save",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(saveDeclarations));

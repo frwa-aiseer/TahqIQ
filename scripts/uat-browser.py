@@ -588,7 +588,34 @@ with sync_playwright() as pw:
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         verify_all_direct_formats(a,pub,"quantitative")
         pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
-        expect(pub.get_by_text("Figures:",exact=False)).to_be_visible()
+        expect(pub.get_by_text("Comparison table and interval figure · Needs separate review",exact=False)).to_be_visible()
+        v=api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["visual"]
+        expect(pub.get_by_role("img",name="Mean difference and method-specific uncertainty interval")).to_be_visible()
+        pub.get_by_role("img",name="Mean difference and method-specific uncertainty interval").screenshot(path=str(OUT/"comparison-figure-preview.png"))
+        vb={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"artifactId":v["id"],"artifactDigest":v["artifactDigest"],"confirmedExact":True,"decision":"Reviewed","rationale":"Checked exact synthetic comparison summary and preview."}
+        api(b,OWNER,"publication/visual-review",vb,403)
+        api(a,OWNER,"publication/formats",{"packageId":vb["packageId"],"packageDigest":vb["packageDigest"],"selectedArtifactIds":[v["id"]]},403)
+        pub.get_by_label("I reviewed the exact summary and file hashes.").check()
+        pub.get_by_label("Artifact review rationale").fill(vb["rationale"])
+        pub.get_by_role("button",name="Record comparison artifact review").click()
+        expect(pub.get_by_text("Comparison artifact disposition recorded.",exact=False)).to_be_visible(timeout=30000)
+        pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed comparison table and interval figure")).to_be_visible(timeout=30000)
+        pub.get_by_label("Reviewed comparison table and interval figure").check()
+        with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"quantitative-visuals.zip"))
+        import zipfile,xml.etree.ElementTree as ET
+        with zipfile.ZipFile(OUT/"quantitative-visuals.zip") as visual_archive:
+            ix=json.loads(visual_archive.read("archive-manifest-REVIEW-ONLY.json"));assert visual_archive.testzip() is None and ix["selectedArtifactIds"]==[v["id"]]
+            for f in v["files"]:assert hashlib.sha256(visual_archive.read(f["filename"])).hexdigest()==f["sha256"]
+            table=json.loads(visual_archive.read("table-comparison-REVIEW-ONLY.json"));assert table==v["summary"] and table["publicationReady"] is False; assert table["rows"][0][1]==ar["result"]["numericResults"]["meanDifference"] and table["rows"][1][1]==ar["result"]["numericResults"]["ciLower"] and table["rows"][2][1]==ar["result"]["numericResults"]["ciUpper"]
+            svg=ET.fromstring(visual_archive.read("figure-comparison-REVIEW-ONLY.svg"));assert svg.tag.endswith("svg") and len(svg.findall(".//{http://www.w3.org/2000/svg}circle"))==1
+        check("actual reviewed numerical summary and SVG hashes, exact archive, prior unreviewed and outsider denied",True)
+        pub.get_by_label("I reviewed the exact summary and file hashes.").check();pub.get_by_label("Artifact review rationale").fill("Withdraw synthetic artifact review for regression.")
+        pub.get_by_role("button",name="Withdraw comparison artifact review").click()
+        expect(pub.get_by_text("Comparison artifact disposition recorded.",exact=False)).to_be_visible(timeout=30000)
+        api(a,OWNER,"publication/formats",{"packageId":vb["packageId"],"packageDigest":vb["packageDigest"],"selectedArtifactIds":[v["id"]]},403)
+        pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
+        check("withdrawn visual cannot be included",True)
         pub.get_by_label("Reviewed Results provenance (JSON supplement)").check()
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-selected-package.zip"));selected_index=verify_review_archive(OUT/"quantitative-selected-package.zip","quantitative",selected=True)
