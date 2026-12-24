@@ -411,7 +411,7 @@ it("authoritative exact DOI registry plus explicit source and passage approval u
   const project=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(project.claims).toEqual([]);expect(project.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(project).valid).toBe(true);
   expect(validateTrustedTransitionIntegrity({...project,evidenceRecords:[{...project.evidenceRecords[0],exactPassage:"forged"}]}).valid).toBe(false);
   expect(validateTrustedTransitionIntegrity({...project,sources:[{...project.sources[0],title:"forged"}]}).valid).toBe(false);
-  const next=applyTrustedTransition(project,{transitionType:"ETHICS_APPROVED",entityId:"ethics",rationale:"Reviewed exemption",expectedRevision:3,evidenceIds:[]},f.ctx.actor).project;expect(next.trustedTransitionIntegrity?.schemaVersion).toBe(2);expect(validateTrustedTransitionIntegrity(next).valid).toBe(true);
+  expect(()=>applyTrustedTransition(project,{transitionType:"ETHICS_APPROVED",entityId:"ethics",rationale:"Reviewed exemption",expectedRevision:3,evidenceIds:[]},f.ctx.actor)).toThrow(/governed declarations/);expect(project.trustedTransitionIntegrity?.schemaVersion).toBe(2);expect(validateTrustedTransitionIntegrity(project).valid).toBe(true);
 });
 it.each([
   [{...registryRecord,DOI:"10.1234/mismatch"},"Mismatch"],
@@ -785,6 +785,7 @@ it("R10b recursively resolves reviewed qualitative Methods/Findings through six-
  await revokeQualitative(f.ctx,{id:q.receipt.id,rationale:"Synthetic correction"});expect((await inspectSynthesisDraft(f.ctx,{draftId:abstractId})).current).toBe(false);await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
 });
 
+import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "../server/governedDeclarationsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "../server/governedSpecialistReviewRoutes";
 it("R11a independently attributed scoped specialist review, exact provenance, owner response and re-review of genuinely changed package",async()=>{
  const f=await publicationFixture(true,true),p=f.store.docs.get("projects/p1")!;
@@ -820,6 +821,21 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await expect(inspectSpecialistReviewer(reviewer,{assignmentId:a.assignment.id})).rejects.toThrow(/superseded/);
  expect(await inspectSpecialistReviewer(reviewer,{assignmentId:null})).toMatchObject({assignment:{id:next.assignment.id},previous:{assignmentId:a.assignment.id,response:{issuesClosed:false}}});
  const reReview=await submitSpecialistReview(reviewer,{...body,assignmentId:next.assignment.id,packageDigest:newPkg.packageDigest});expect(reReview.review.overall).toBe("Hold");
+ const liveAuthors=f.store.docs.get("projects/p1")!;(liveAuthors.members as Record<string,string>).coauthor="Co-author";(liveAuthors.memberList as any[]).push({uid:"coauthor",email:"coauthor@example.invalid",role:"Co-author"});
+ const coauthor={...f.ctx,actor:{uid:"coauthor",email:"coauthor@example.invalid",role:"Co-author" as const}},authorInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest,priorDigest:null,authors:[{uid:"owner",publicationName:"Synthetic Owner",contribution:"Fixture study design"},{uid:"coauthor",publicationName:"Synthetic Coauthor",contribution:"Fixture data review"}],declarations:["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"].map(category=>({category,state:"Unknown",rationale:"Unknown for synthetic fixture; no independent verification.",sectionId:null,sectionSha256:null})),confirmedPublicScope:true,confirmedReportedOnly:true};
+ await expect(saveDeclarations(coauthor,authorInput)).rejects.toThrow(/Owner/);
+ await expect(saveDeclarations(f.ctx,{...authorInput,authors:[...authorInput.authors,{uid:"reviewer",publicationName:"Synthetic Reviewer",contribution:"Not eligible author"}]})).rejects.toThrow(/eligible author/);
+ await expect(saveDeclarations(f.ctx,{...authorInput,declarations:authorInput.declarations.map(x=>({...x,sectionId:"fake",sectionSha256:"f".repeat(64)}))})).rejects.toThrow(/accessible/);
+ const declaration=await saveDeclarations(f.ctx,authorInput),attest={declarationDigest:declaration.declarationDigest,decision:"Reviewed",personalConflict:"No conflicts reported in synthetic fixture.",rationale:"Personally reviewed exact synthetic declaration.",confirmedOwnIdentity:true,confirmedReviewOnly:true};
+ await expect(attestDeclarations(f.ctx,{...attest,actorUid:"coauthor"})).rejects.toThrow(/proxy/);
+ await expect(inspectDeclarations(reviewer,{})).rejects.toThrow(/author role/);
+ await attestDeclarations(f.ctx,attest);expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
+ await attestDeclarations(coauthor,attest);expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:true,publicationReady:false});
+ await withdrawDeclarations(coauthor,{declarationDigest:declaration.declarationDigest,rationale:"Withdraw synthetic personal attestation.",confirmedWithdrawal:true});
+ expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
+ const revised=await saveDeclarations(f.ctx,{...authorInput,priorDigest:declaration.declarationDigest});
+ await expect(attestDeclarations(coauthor,attest)).rejects.toThrow(/version changed/);expect(await inspectDeclarations(coauthor,{})).toMatchObject({declarationDigest:revised.declarationDigest,allAuthorsAttested:false});
+ (f.store.docs.get("projects/p1")!.members as Record<string,string>).coauthor="Viewer";await expect(inspectDeclarations(coauthor,{})).rejects.toThrow(/role/);
  let live=f.store.docs.get("projects/p1")!;live.dataSensitivity="Confidential";await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow(/Public/);
  live=f.store.docs.get("projects/p1")!;live.dataSensitivity="Public";(live.members as Record<string,string>).reviewer="Viewer";
  await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow(/Reviewer/);
@@ -828,4 +844,5 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
 
  await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw synthetic analysis"});await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow();
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
+ expect(await inspectDeclarations(f.ctx,{})).toMatchObject({status:"stale",publicationReady:false});
 });

@@ -186,6 +186,63 @@ with sync_playwright() as pw:
         legacy_js="""async()=>{const {readVerifiedProjectFile}=await import('/src/lib/storageService.ts');try{const x=await readVerifiedProjectFile('uat-owner-project','legacy-fixture');return {ok:true,text:new TextDecoder().decode(x.bytes),legacy:x.legacyTokenReviewRequired}}catch(e){return {ok:false,error:String(e)}}}"""
         check("legacy owner file preserved with review flag",a.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True})
         check("legacy outsider access denied",not b.evaluate(legacy_js)["ok"])
+        # Fixture-only Admin emulator grants existing B coauthor scope after earlier outsider tests.
+        # This is not a production invite or role change; exact role and identity verified by server.
+        from urllib.request import Request, urlopen
+        from urllib.parse import urlencode
+        project_url="http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/"+OWNER
+        admin={"Authorization":"Bearer owner"}
+        with urlopen(Request(project_url,headers=admin),timeout=10) as raw: fields=json.load(raw)["fields"]
+        fields["members"]["mapValue"]["fields"]["uat-other-synthetic"]={"stringValue":"Co-author"}
+        fields["memberList"]["arrayValue"]["values"].append({"mapValue":{"fields":{k:{"stringValue":v} for k,v in {"uid":"uat-other-synthetic","email":"uat-other@example.invalid","displayName":"UAT Other Synthetic","role":"Co-author","joinedAt":"2026-01-01T00:00:00Z"}.items()}}})
+        with urlopen(Request(project_url+"?"+urlencode([("updateMask.fieldPaths","members"),("updateMask.fieldPaths","memberList")]),headers={**admin,"Content-Type":"application/json"},data=json.dumps({"fields":{"members":fields["members"],"memberList":fields["memberList"]}}).encode(),method="PATCH"),timeout=10) as r: assert r.status==200
+        # Recover real package ID from previous actual browser workflow.
+        package_id=pub.get_by_label("Recover review package ID").input_value()
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+        a.reload(wait_until="domcontentloaded");a.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+        open_project(a,"UAT Owner Synthetic Research")
+        a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        dec=a.get_by_role("region",name="Governed author declarations")
+        expect(dec).to_be_visible(timeout=30000)
+        dec.get_by_label("Exact reviewed package ID").fill(package_id)
+        dec.get_by_role("button",name="Load exact package references").click()
+        expect(dec.get_by_label("Ethics reviewed section reference")).to_be_visible(timeout=30000)
+        dec.get_by_label("Ethics reviewed section reference").select_option(index=1)
+        for email,name in [("uat-owner@example.invalid","Synthetic UAT Owner"),("uat-other@example.invalid","Synthetic UAT Other")]:
+            dec.get_by_label(email,exact=False).first.check()
+            dec.get_by_label("Publication name for "+email).fill(name)
+            dec.get_by_label("Contribution for "+email).fill("Synthetic fixture research contribution, author reported only.")
+        for category in ["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"]:
+            dec.get_by_label(category+" status").select_option("Unknown")
+            dec.get_by_label(category+" rationale").fill("Synthetic fixture status unknown, no independent verification.")
+        dec.get_by_label("I confirm this exact Public draft",exact=False).check()
+        dec.get_by_role("button",name="Save reported declarations").click()
+        expect(dec.get_by_text("Immutable declaration version saved",exact=False)).to_be_visible(timeout=30000)
+        def attest_ui(view):
+            view.get_by_label("My personal conflict disclosure").fill("Synthetic fixture only, no conflicts independently verified.")
+            view.get_by_label("My decision").select_option("Reviewed")
+            view.get_by_label("My review rationale").fill("Personally reviewed exact synthetic declaration and package.")
+            view.get_by_label("I personally reviewed this exact version",exact=False).check()
+            view.get_by_role("button",name="Record my attestation").click()
+            expect(view.get_by_text("Own personal attestation recorded.")).to_be_visible(timeout=30000)
+        attest_ui(dec)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Owner Synthetic Research");b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        co=b.get_by_role("region",name="Governed author declarations")
+        expect(co).to_be_visible(timeout=30000);co.get_by_role("button",name="Inspect current declarations").click()
+        expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
+        attest_ui(co)
+        expect(co.get_by_text("All listed authors reviewed: Yes.",exact=False)).to_be_visible(timeout=30000)
+        with b.expect_download(timeout=30000) as item:co.get_by_role("button",name="Download declarations review-only JSON").click()
+        item.value.save_as(str(OUT/"declarations-review-only.json"))
+        declaration=json.loads((OUT/"declarations-review-only.json").read_text())
+        check("actual two personally authenticated authors attest exact reviewed package; still Hold",declaration["publicationReady"] is False and len(declaration["attestations"])==2 and declaration["declaration"]["officialEthicsVerified"] is False and declaration["allAuthorsAttested"] is True)
+        co.get_by_label("Withdrawal rationale").fill("Withdraw my synthetic attestation for regression.")
+        co.get_by_role("button",name="Withdraw my attestation").click()
+        expect(co.get_by_text("My attestation: Withdrawn")).to_be_visible(timeout=30000)
+        expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
+        check("actual author withdraws own immutable attestation",True)
+        api(b,OWNER,"publication/declarations-save",{},403)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")

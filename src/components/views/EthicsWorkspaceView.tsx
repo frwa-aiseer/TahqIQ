@@ -18,7 +18,7 @@ export const EthicsWorkspaceView: React.FC<EthicsWorkspaceViewProps> = ({ ethics
           Ethical Approval & Participant Protection Workspace
         </h2>
         <p className="text-xs text-slate-600 mt-1">
-          Verify institutional review board (IRB) approval numbers, trial registration, and consent documentation.
+          Historical researcher-entered fields, not independently verified. For the current reviewed manuscript use Author declarations & personal review in Publication.
         </p>
       </div>
 
@@ -35,7 +35,7 @@ export const EthicsWorkspaceView: React.FC<EthicsWorkspaceViewProps> = ({ ethics
           <div className="bg-[#F8F5EC] p-3.5 rounded-lg border border-slate-200">
             <span className="text-slate-500 font-semibold block">Informed Consent Status</span>
             <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded mt-1 inline-block">
-              {ethicsInfo.consentObtained ? "Confirmed & Logged" : "Missing — researcher input required"}
+              {ethicsInfo.consentObtained ? "Researcher-reported; unverified" : "Missing — researcher input required"}
             </span>
           </div>
         </div>

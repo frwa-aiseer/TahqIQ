@@ -1,3 +1,4 @@
+import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "./src/server/governedDeclarationsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "./src/server/governedSpecialistReviewRoutes";
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
 import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
@@ -272,6 +273,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
 
       const validation = validateTrustedAuditRequest(req.body, auth.role);
       if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
+      if (["AUTHOR_SIGNED_OFF","ETHICS_STATUS_CHANGED"].includes(validation.request.action)) return res.status(409).json({status:"failed",error:"Legacy author/ethics audit claims blocked; use exact governed personal attestations and declarations."});
       const auditedEntity = getAuditedEntity(project, validation.request.entityType, validation.request.entityId);
       if (!auditedEntity) {
         return res.status(400).json({ status: "failed", error: "Audited entity does not exist in the project." });
@@ -307,7 +309,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       const auth = req.projectAuth!;
       const validation = validateTrustedTransitionRequest(req.body, auth.role);
       if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
-      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT","MANUSCRIPT_LOCKED"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim or analysis review. Legacy client flags cannot authorize privileged transitions or submission."});
+      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT","MANUSCRIPT_LOCKED","ETHICS_APPROVED","AUTHOR_SIGNED_OFF"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim, analysis or author declarations review. Legacy client flags cannot authorize privileged transitions or submission."});
       const projectRef = auth.projectRef as any;
       const transitionRef = projectRef.collection("stateTransitions").doc();
       const { adminDb } = getTrustedFirebaseAdmin();
@@ -641,7 +643,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative | typeof disposeQualitativeSuggestions | typeof inspectQualitativeComparison | typeof compareQualitative | typeof resolveQualitativeComparison | typeof previewQualitativeDraft | typeof createQualitativeDraft | typeof inspectQualitativeDraft | typeof reviewQualitativeDraft | typeof assignSpecialistReview | typeof inspectSpecialistReviewer | typeof submitSpecialistReview | typeof inspectSpecialistOwner | typeof respondSpecialistReview) => async (request: express.Request, res: express.Response) => {
+  const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative | typeof disposeQualitativeSuggestions | typeof inspectQualitativeComparison | typeof compareQualitative | typeof resolveQualitativeComparison | typeof previewQualitativeDraft | typeof createQualitativeDraft | typeof inspectQualitativeDraft | typeof reviewQualitativeDraft | typeof assignSpecialistReview | typeof inspectSpecialistReviewer | typeof submitSpecialistReview | typeof inspectSpecialistOwner | typeof respondSpecialistReview | typeof saveDeclarations | typeof inspectDeclarations | typeof attestDeclarations | typeof withdrawDeclarations) => async (request: express.Request, res: express.Response) => {
     const req = request as AuthenticatedProjectRequest;
     const auth = req.projectAuth!;
     try {
@@ -738,6 +740,10 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   }
   for(const [name,action] of Object.entries({"specialist-reviewer-inspect":inspectSpecialistReviewer,"specialist-reviewer-submit":submitSpecialistReview})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Reviewer"],64*1024,true),literatureRoute(action));
+  }
+  app.post("/api/projects/:projectId/publication/declarations-save",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(saveDeclarations));
+  for(const [name,action] of Object.entries({"declarations-inspect":inspectDeclarations,"declarations-attest":attestDeclarations,"declarations-withdraw":withdrawDeclarations})){
+    app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner","Co-author","Corresponding Author"],64*1024,true),literatureRoute(action));
   }
   for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{

@@ -60,9 +60,8 @@ describe("trusted sensitive transitions", () => {
     let project = baseProject();
     project.ethicsInfo = { approvalRequired: true, committeeName: "Researcher supplied committee", approvalNumber: "Researcher supplied ID", consentObtained: true, approvalState: "Pending" };
     project.authors = [{ id: "author-1", fullName: "Researcher", publicationName: "Researcher", email: actor.email, department: "", institution: "", city: "", country: "", isCorresponding: true, order: 1, creditRoles: [], conflictDeclaration: "", finalApproval: false }];
-    project = applyTrustedTransition(project, request("ETHICS_APPROVED", "ethics"), actor).project;
-    project = applyTrustedTransition(project, request("AUTHOR_SIGNED_OFF", "author-1", 1), actor).project;
-    expect(project.authors[0]).toMatchObject({ finalApproval: true, approvalActorUid: actor.uid, approvalRationale: expect.any(String) });
+    expect(()=>applyTrustedTransition(project, request("ETHICS_APPROVED", "ethics"), actor)).toThrow(/governed declarations/);
+    expect(()=>applyTrustedTransition(project, request("AUTHOR_SIGNED_OFF", "author-1"), actor)).toThrow(/own authenticated/);
     project.sections = project.sections.map((section) => ({ ...section, state: "Locked", status: "Approved" }));
     project = seal(project, 2);
     expect(()=>applyTrustedTransition(project, request("SUBMISSION_READY", project.id, 2), actor)).toThrow(/trusted claim linkage/);
@@ -88,13 +87,13 @@ describe("trusted sensitive transitions", () => {
   it("binds trusted digests to approval attribution and ethics identifiers", () => {
     let authorProject = baseProject();
     authorProject.authors = [{ id: "author-1", fullName: "Researcher", publicationName: "Researcher", email: actor.email, department: "", institution: "", city: "", country: "", isCorresponding: true, order: 1, creditRoles: [], conflictDeclaration: "", finalApproval: false }];
-    const signed = applyTrustedTransition(authorProject, request("AUTHOR_SIGNED_OFF", "author-1"), actor).project;
+    const signed = seal({...authorProject,authors:authorProject.authors.map(a=>({...a,finalApproval:true,approvalActorUid:actor.uid,approvalRationale:"Historical review record",approvalTimestamp:"2026-01-01"}))});
     const forgedAuthor = { ...signed, authors: signed.authors.map((item) => ({ ...item, approvalRationale: "Client-forged rationale" })) };
     expect(validateTrustedTransitionIntegrity(forgedAuthor).valid).toBe(false);
 
     let ethicsProject = baseProject();
     ethicsProject.ethicsInfo = { approvalRequired: true, committeeName: "Researcher supplied committee", approvalNumber: "IRB-1", consentObtained: true, approvalState: "Pending" };
-    const approved = applyTrustedTransition(ethicsProject, request("ETHICS_APPROVED", "ethics"), actor).project;
+    const approved = seal({...ethicsProject,ethicsInfo:{...ethicsProject.ethicsInfo,approvalState:"Approved"}});
     const forgedEthics = { ...approved, ethicsInfo: { ...approved.ethicsInfo, approvalNumber: "IRB-client-forged" } };
     expect(validateTrustedTransitionIntegrity(forgedEthics).valid).toBe(false);
   });

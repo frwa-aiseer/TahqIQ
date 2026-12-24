@@ -162,21 +162,9 @@ export function applyTrustedTransition(
   } else if (request.transitionType === "MANUSCRIPT_LOCKED") {
     throw new Error("Manuscript lock requires governed sentence provenance and future final manuscript approval; legacy flags cannot authorize it.");
   } else if (request.transitionType === "ETHICS_APPROVED") {
-    entityType = "Ethics";
-    if (request.entityId !== "ethics" && request.entityId !== project.id) throw new Error("Ethics entity does not exist.");
-    if (project.ethicsInfo.approvalRequired && (!project.ethicsInfo.committeeName?.trim() || !project.ethicsInfo.approvalNumber?.trim())) throw new Error("Ethics approval requires researcher-supplied committee and approval identifiers.");
-    fromState = project.ethicsInfo.approvalState || "Pending";
-    toState = "Approved";
-    updated.ethicsInfo = { ...project.ethicsInfo, approvalState: "Approved" };
+    throw new Error("Official ethics cannot be approved by researcher supplied identifiers; use governed declarations.");
   } else if (request.transitionType === "AUTHOR_SIGNED_OFF") {
-    entityType = "Author";
-    const author = project.authors.find((item) => item.id === request.entityId);
-    if (!author) throw new Error("Author does not exist.");
-    if (actor.role !== "Owner" && actor.role !== "Corresponding Author" && author.email.toLowerCase() !== actor.email.toLowerCase()) throw new Error("Only the author, owner, or corresponding author may record sign-off.");
-    fromState = author.finalApproval ? "Signed Off" : "Pending";
-    if (author.finalApproval) throw new Error("Author sign-off is already locked.");
-    toState = "Signed Off";
-    updated.authors = project.authors.map((item) => item.id === author.id ? { ...item, finalApproval: true, approvalTimestamp: timestamp, approvalActorUid: actor.uid, approvalRationale: request.rationale } : item);
+    throw new Error("Author sign-off requires exact governed declaration and own authenticated attestation, not legacy flags.");
   } else {
     throw new Error("Submission Ready requires trusted claim linkage and publication approval; not yet configured.");
 
