@@ -41,3 +41,13 @@ it("successful current export verifies actual file SHA-256 before invoking local
  fireEvent.click(screen.getByText("Download review manifest (.json)"));expect(await screen.findByRole("alert")).toHaveTextContent("File SHA-256 mismatch");expect(click).toHaveBeenCalledTimes(1);
  }finally{click.mockRestore();Object.defineProperty(URL,"createObjectURL",{configurable:true,value:oldCreate});Object.defineProperty(URL,"revokeObjectURL",{configurable:true,value:oldRevoke});vi.unstubAllGlobals();}
 });
+
+it("submission preflight is server-only, exact scope and always Hold; rejects a forged readiness report",async()=>{
+ const gates=["citation-validity","analysis-approval","applicable-ethics","author-reviewer-signoff","demo-contamination"].map(category=>({category,state:"Blocked",reason:"Exact current prerequisite missing",action:"Review source",bindingDigest:null}));
+ const report={projectId:"p1",actorUid:"owner",packageId:id,packageDigest:hash,publicationReady:false,submissionEnabled:false,releaseAuthorized:false,reportDigest:hash,checkedAt:"2026-12-24T00:00:00Z",projectVersion:6,projectRevision:5,packageCurrent:false,gates,outlet:{state:"Blocked",reason:"Official requirements missing"}};
+ mock.mockResolvedValueOnce(response({status:"ok",current:true,package:pkg,packageDigest:hash,review:{decision:"Reviewed"}})).mockResolvedValueOnce(response(report)).mockResolvedValueOnce(response({...report,publicationReady:true}));
+ render(view());fireEvent.change(screen.getByLabelText("Recover review package ID"),{target:{value:id}});fireEvent.click(screen.getByText("Inspect package"));await screen.findByText("Check submission preflight");
+ fireEvent.click(screen.getByText("Check submission preflight"));await screen.findByText("Publication on Hold — no final file authorized.");expect(screen.getByText("Final submission disabled")).toBeVisible();expect(screen.getByText("Applicable ethics and consent")).toBeVisible();
+ expect(JSON.parse(String(mock.mock.calls[1][2]?.body))).toEqual({packageId:id,packageDigest:hash});
+ fireEvent.click(screen.getByText("Check submission preflight"));expect(await screen.findByRole("alert")).toHaveTextContent("No valid current server submission preflight");expect(screen.queryByText("Publication on Hold — no final file authorized.")).toBeNull();expect(screen.queryByRole("button",{name:/submit manuscript|download final/i})).toBeNull();
+});

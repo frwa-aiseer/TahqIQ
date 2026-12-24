@@ -169,6 +169,20 @@ def verify_all_direct_formats(page,region,mode):
             else:assert actual==expected,(mode,name)
         check("actual "+mode+" all eight standalone non-PDF files match independently parsed archive content",True)
 
+def check_preflight(page,project,body,label,expected):
+    report=api(page,project,"publication/submission-preflight",body)
+    gates={g["category"]:g for g in report["gates"]}
+    assert set(gates)=={"citation-validity","analysis-approval","applicable-ethics","author-reviewer-signoff","demo-contamination"}
+    assert all(gates[k]["state"]==v for k,v in expected.items()),(label,gates)
+    assert report["packageId"]==body["packageId"] and report["packageDigest"]==body["packageDigest"] and report["projectId"]==project
+    assert report["publicationReady"] is False and report["submissionEnabled"] is False and report["releaseAuthorized"] is False and "files" not in report and "exactPassage" not in json.dumps(report)
+    value={k:v for k,v in report.items() if k!="reportDigest"}
+    assert hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==report["reportDigest"]
+    denied=api(page,project,"publication/submission-export",body,403)
+    assert "files" not in denied and "disabled" in denied["error"].lower()
+    check(label,True)
+    return report,gates
+
 def version(page,project=OWNER):
     p=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');const p=await getProjectById(id,true);return p?{version:p.version||1,revision:p.trustedTransitionIntegrity?.revision||0}:null;}""",project)
     assert p
@@ -535,6 +549,21 @@ with sync_playwright() as pw:
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         verify_all_direct_formats(a,pub,"quantitative")
+        qp0=api(a,OWNER,"publication/inspect",{"packageId":package_id});quant_body={"packageId":package_id,"packageDigest":qp0["packageDigest"]}
+        pre=pub.get_by_role("region",name="Submission preflight checklist");pre.get_by_role("button",name="Check submission preflight").click()
+        expect(pre.get_by_text("Publication on Hold — no final file authorized.")).to_be_visible(timeout=60000)
+        expect(pre.get_by_text("Applicable ethics and consent",exact=True)).to_be_visible()
+        check("actual authenticated preflight UI shows five categories and no final release control",pre.locator("li").count()==5 and pre.get_by_role("button",name=re.compile("submit manuscript|download final",re.I)).count()==0)
+        report,gates=check_preflight(a,OWNER,quant_body,"actual missing applicable ethics, withdrawn author and synthetic inputs each block final export",{"citation-validity":"Current review evidence","analysis-approval":"Current review evidence","applicable-ethics":"Blocked","author-reviewer-signoff":"Blocked","demo-contamination":"Blocked"})
+        assert report["packageCurrent"] and "applicable ethics approval" in gates["applicable-ethics"]["reason"] and report["outlet"]["state"]=="Blocked"
+        api(b,OWNER,"publication/submission-preflight",quant_body,403);api(b,OWNER,"publication/submission-export",quant_body,403)
+        api(a,OWNER,"publication/submission-preflight",{**quant_body,"publicationReady":True},400)
+        api(a,OWNER,"publication/submission-preflight",{**quant_body,"packageDigest":"f"*64},403)
+        partial=api(a,OWNER,"publication/package",{"packageKey":"uat-preflight-partial","selections":[x for x in qp0["package"]["selections"] if x["kind"]=="Literature"],"profileId":qp0["package"]["profileId"],"confirmedDraftOnly":True,**version(a)})
+        partial_body={"packageId":partial["package"]["id"],"packageDigest":partial["packageDigest"]}
+        api(a,OWNER,"publication/review",{**partial_body,"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic partial review, no missing analysis approval assumed.",**version(a)})
+        check_preflight(a,OWNER,partial_body,"actual missing reviewed Methods/Results blocks final export independently",{"analysis-approval":"Blocked","citation-validity":"Unknown"})
+
         api(b,OWNER,"publication/formats",{"packageId":package_id,"packageDigest":"f"*64},403)
         # Two new real browser numerical methods, explicit saved plan, exact
         # synthetic inputs, individual approvals, execution/download/review.
@@ -590,6 +619,20 @@ with sync_playwright() as pw:
             api(b,OWNER,"analysis/execute",{"id":run_id},403)
             check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
             stats.get_by_role("button",name="Start separate proposal").click()
+        # Revoke the exact original quantitative receipt only after all numerical UAT checks.
+        api(a,OWNER,"analysis/revoke",{"id":an["id"],"rationale":"Synthetic original analysis withdrawn to verify final gate."})
+        check_preflight(a,OWNER,quant_body,"actual revoked original analysis blocks final export independently",{"analysis-approval":"Blocked","citation-validity":"Unknown"})
+        # Isolated admin emulator fixture marks the project as demo, then restores the exact flag.
+        # This never modifies real cloud data or bypasses the actual authenticated route.
+        demo_patch=project_url+"?"+urlencode([("updateMask.fieldPaths","isDemoProject")])
+        def fixture_demo_flag(value):
+            req=Request(demo_patch,headers={**admin,"Content-Type":"application/json"},data=json.dumps({"fields":{"isDemoProject":{"booleanValue":value}}}).encode(),method="PATCH")
+            with urlopen(req,timeout=10) as response:assert response.status==200
+        fixture_demo_flag(True)
+        try:
+            demo,_=check_preflight(a,OWNER,quant_body,"actual persisted demo project flag independently blocks final export",{"demo-contamination":"Blocked"})
+            assert demo["packageIdentityVerified"] is False and demo["manifestSha256"] is None
+        finally:fixture_demo_flag(False)
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.
@@ -851,6 +894,8 @@ with sync_playwright() as pw:
         check("actual qualitative approval revoked, immutable output retained",qr["current"] is False and qr["result"]["result"]["manuscriptApproved"] is False)
         api(b,OTHER,"publication/export",{"packageId":qpkgid,"packageDigest":qpkgdigest},403)
         api(b,OTHER,"publication/formats",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
+        check_preflight(b,OTHER,{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},"actual revoked qualitative coding independently blocks final export",{"analysis-approval":"Blocked"})
+
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)
         check("actual revoked package blocks scoped independent reviewer access",True)
@@ -1094,6 +1139,8 @@ with sync_playwright() as pw:
         api(b,REVIEW,"publication/progress",{},403)
 
         api(a,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
+        check_preflight(a,REVIEW,{"packageId":spkgid,"packageDigest":spkgdigest},"actual revoked literature receipt independently blocks final export",{"citation-validity":"Blocked","analysis-approval":"Blocked"})
+
         api(b,REVIEW,"publication/specialist-reviewer-inspect",{"assignmentId":said},403)
         # Real project creation through the second authenticated browser's UI.
         b.get_by_role("button",name="My Projects",exact=True).click()

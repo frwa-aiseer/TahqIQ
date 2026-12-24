@@ -301,3 +301,105 @@ export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTra
  if(required.some(k=>pkg.manifest.selectedSections.filter(s=>s.kind===k).length!==1))return fail("Full six canonical current reviewed sections required; declarations/outlet/ethics gaps remain visible.");
  return {id:pkg.id,packageDigest:digest(pkg),reviewDigest:digest(review),manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256};
 }
+
+/** Server-only submission PRE-FLIGHT. It never establishes official certification or produces final bytes. */
+import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
+import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
+import {assertReviewCitations} from "./governedStructuredFormats";
+const preflightCategories=["citation-validity","analysis-approval","applicable-ethics","author-reviewer-signoff","demo-contamination"] as const;
+type PreflightCategory=typeof preflightCategories[number];
+type PreflightGate={category:PreflightCategory;state:"Current review evidence"|"Blocked"|"Unknown";reason:string;action:string;bindingDigest:string|null};
+const gate=(category:PreflightCategory,state:PreflightGate["state"],reason:string,action:string,binding?:unknown):PreflightGate=>({category,state,reason,action,bindingDigest:binding===undefined?null:digest(binding)});
+const unknown=(category:PreflightCategory)=>gate(category,"Unknown","Current exact prerequisite not established.","Resolve current saved records before checking again.");
+const preflightHold=(category:PreflightCategory,reason:string,action:string)=>gate(category,"Blocked",reason,action);
+// Inspect actual evidence-bearing project collections, not caller assertions. Bounded and conservative;
+// absence of a flag is not proof that externally acquired material is genuine.
+function inspectDemoFlags(p:ProjectState){
+ const groups=["sections","sources","claims","evidenceRecords","datasets","analysisPlans","analysisOutputs","figures","tables","researchArtifacts","researchQuestions","qualitativeAnalysis"] as const;
+ const flagged:string[]=[];let nodes=0,overflow=false;
+ const scan=(value:unknown,depth:number):boolean=>{
+  if(!value||typeof value!=="object")return false;
+  if(++nodes>30000||depth>12){overflow=true;return false;}
+  if(Array.isArray(value))return value.some(v=>scan(v,depth+1));
+  const record=value as Record<string,unknown>;
+  if(record.isDemo===true||record.isSynthetic===true||record.isDemoProject===true)return true;
+  return Object.values(record).some(v=>scan(v,depth+1));
+ };
+ for(const group of groups)if(scan(p[group],0))flagged.push(group);
+ return {flagged,overflow,projectMarkedDemo:p.isDemoProject===true};
+}
+export async function inspectSubmissionPreflight(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["packageId","packageDigest"])||typeof body.packageId!=="string"||!packagePattern.test(body.packageId)||typeof body.packageDigest!=="string"||!shaPattern.test(body.packageDigest))return fail("Exact review package ID and digest required; client readiness flags are not accepted.","INVALID_OPERATION_REQUEST");
+ const request={packageId:body.packageId,packageDigest:body.packageDigest};
+ return requireStore(ctx).transaction(async original=>{
+  const cache=new Map<string,Promise<unknown|null>>(),tx:WorkflowTransaction={get:path=>{let pending=cache.get(path);if(!pending){pending=original.get(path);cache.set(path,pending);}return pending;},create:()=>fail("Read-only submission preflight."),set:()=>fail("Read-only submission preflight.")};
+  const raw=await tx.get("projects/"+ctx.projectId);
+  if(!obj(raw)||raw.id!==ctx.projectId||ctx.actor.role!=="Owner"||raw.ownerUid!==ctx.actor.uid||!obj(raw.members)||raw.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email)return fail("Current authenticated project owner required.","UNAUTHORIZED_SCOPE");
+  const p=raw as unknown as ProjectState,checkedAt=now(),flags=inspectDemoFlags(p);
+  const gates=Object.fromEntries(preflightCategories.map(k=>[k,unknown(k)])) as Record<PreflightCategory,PreflightGate>;
+  let packageCurrent=false,packageIdentityVerified=false,manifestSha256:string|null=null,manuscriptSha256:string|null=null,ownerReviewDigest:string|null=null;
+  let outlet={state:"Unknown",reason:"Current official outlet requirements not established.",profileDigest:null as string|null};
+  const result=()=>{
+   const report={schemaVersion:1,algorithmVersion:"submission-preflight-v1",projectId:ctx.projectId,actorUid:ctx.actor.uid,packageId:request.packageId,packageDigest:request.packageDigest,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,checkedAt,manifestSha256,manuscriptSha256,ownerReviewDigest,packageCurrent,packageIdentityVerified,gates:preflightCategories.map(k=>gates[k]),outlet,status:"Hold — final submission disabled",publicationReady:false as const,submissionEnabled:false as const,releaseAuthorized:false as const,limitations:["Local exact receipt checks are not scientific certification; official ethics, journal requirements and final author/reviewer approval are not established.","Read-only snapshot at checkedAt; repeat after any change. No final export bytes or submission are available."]};
+   return {...report,reportDigest:digest(report)};
+  };
+  if(flags.projectMarkedDemo||flags.flagged.length){gates["demo-contamination"]=preflightHold("demo-contamination","Project or active research records carry explicit demo/synthetic flags.","Exclude demonstration records from the actual research project and re-review exact evidence.");}
+  else if(flags.overflow)gates["demo-contamination"]=gate("demo-contamination","Unknown","Bounded scan cannot establish absence of marked demonstration records.","Review and reduce the bounded scope before rechecking.");
+  else gates["demo-contamination"]=gate("demo-contamination","Current review evidence","No explicit demo/synthetic flags found in the bounded active project records; this does not verify real-world provenance.","Independently establish real data/evidence origin.",flags);
+  if(flags.projectMarkedDemo)return result();
+  if(p.dataSensitivity!=="Public"||p.submissionState==="Submission Ready"||!validateTrustedTransitionIntegrity(p).valid){
+   // No stale/corrupt/unauthorized evidence is evaluated or disclosed.
+   gates["citation-validity"]=preflightHold("citation-validity","Current Public draft with valid project integrity required.","Restore a current trusted draft and review source provenance.");return result();
+  }
+  try{assertTrustedBootstrap(p);}catch{gates["citation-validity"]=preflightHold("citation-validity","Privileged project history is not trusted.","Restore attributable trusted history before review.");return result();}
+  await project(ctx,tx);
+  const pkg=readPackage(ctx,await tx.get(packagePath(ctx,request.packageId)),request.packageId);
+  if(digest(pkg)!==request.packageDigest)return fail("Exact package digest mismatch.");
+  packageIdentityVerified=true;manifestSha256=pkg.manifestSha256;manuscriptSha256=pkg.manuscriptSha256;
+  const review=await readPackageReview(ctx,tx,pkg);ownerReviewDigest=review?digest(review):null;
+  const selected=(kind:Selection["kind"])=>pkg.selections.filter(s=>s.kind===kind);
+  const one=(kind:Selection["kind"])=>{const ss=selected(kind);if(ss.length!==1)throw new WorkflowOrchestrationError("Exact selected section missing or ambiguous.","PREREQUISITES_BLOCKED");return ss[0];};
+  const fullKinds=["Abstract","Literature","Methods","Results","Discussion","Conclusion"] as const;
+  try{if(review?.decision!=="Reviewed"||fullKinds.some(k=>selected(k).length!==1))throw new WorkflowOrchestrationError("Current individually reviewed full package required.","PREREQUISITES_BLOCKED");await validatePackageCurrent(ctx,tx,p,pkg,checkedAt);packageCurrent=true;}catch(e){if(!(e instanceof WorkflowOrchestrationError))throw e;}
+  try{
+   const sel=one("Literature"),r=await resolvePublicationLiteratureDraft(ctx,tx,sel.draftId,sel.draftDigest,checkedAt);
+   if(r.draft.sectionId!==sel.sectionId||!r.draft.citations.length)throw new WorkflowOrchestrationError("Literature draft lacks bound current citations.","PREREQUISITES_BLOCKED");
+   const citations=pkg.manifest.selectedSections.flatMap(s=>s.citations) as any[];
+   const byDoi=new Map<string,any>();for(const c of citations){if(!c||typeof c.doi!=="string")throw Error("Malformed citation.");const k=c.doi.toLowerCase(),value={key:"ref"+sha(k).slice(0,24),title:c.title,authors:c.authors,year:c.year??null,venue:c.venue,doi:c.doi};const existing=byDoi.get(k);if(existing&&digest(existing)!==digest(value))throw Error("Conflicting citation.");byDoi.set(k,value);}
+   assertReviewCitations([...byDoi.values()]);
+   // If another section is stale, downstream citation closure cannot be claimed.
+   gates["citation-validity"]=packageCurrent?gate("citation-validity","Current review evidence","All selected current reviewed sections and primary literature citations revalidated; official outlet citation style and scientific truth remain unverified.","Verify actual publication references and outlet style.",{draft:r.draftDigest,review:r.reviewDigest,citations:pkg.manifest.selectedSections.map(s=>({id:s.sectionId,citations:s.citations}))}):gate("citation-validity","Unknown","Primary literature is current, but not every downstream selected draft and citation scope is current.","Replace stale or missing reviewed sections and recheck.",{draft:r.draftDigest,review:r.reviewDigest});
+  }catch(e){if(e instanceof WorkflowOrchestrationError&&e.code==="UNAUTHORIZED_SCOPE")throw e;gates["citation-validity"]=preflightHold("citation-validity","Missing, malformed, revoked or superseded exact literature/citation evidence.","Resolve current reviewed claims, sources and selected citation scope.");}
+  try{
+   const m=one("Methods"),r=one("Results");let actual:unknown;
+   if(p.projectType==="Systematic review"){
+    const [a,b]=await Promise.all([resolvePublicationSystematicDraft(ctx,tx,m.draftId,m.draftDigest,checkedAt),resolvePublicationSystematicDraft(ctx,tx,r.draftId,r.draftDigest,checkedAt)]);
+    if(a.draft.assembly.kind!=="Methods"||b.draft.assembly.kind!=="Results"||a.draft.assembly.sectionId!==m.sectionId||b.draft.assembly.sectionId!==r.sectionId)throw Error("Mismatch.");
+    actual={methods:a.draftDigest,results:b.draftDigest,reviews:[a.reviewDigest,b.reviewDigest],kind:"Systematic report synthesis; no empirical dataset or pooling required"};
+   }else if(p.projectType==="Original qualitative research"){
+    const [a,b]=await Promise.all([resolvePublicationQualitativeDraft(ctx,tx,m.draftId,m.draftDigest),resolvePublicationQualitativeDraft(ctx,tx,r.draftId,r.draftDigest)]);
+    if(a.draft.assembly.kind!=="Methods"||b.draft.assembly.kind!=="Results"||a.draft.assembly.sectionId!==m.sectionId||b.draft.assembly.sectionId!==r.sectionId)throw Error("Mismatch.");
+    actual={methods:a.draftDigest,results:b.draftDigest,reviews:[a.reviewDigest,b.reviewDigest],kind:"Qualitative coding and researcher interpretations"};
+   }else{
+    const [a,b]=await Promise.all([resolvePublicationMethodsDraft(ctx,tx,m.draftId,m.draftDigest),resolvePublicationResultDraft(ctx,tx,r.draftId,r.draftDigest)]);
+    if(a.draft.assembly.sectionId!==m.sectionId||b.draft.sectionId!==r.sectionId)throw Error("Mismatch.");actual={methods:a.draftDigest,results:b.draftDigest,reviews:[a.reviewDigest,b.reviewDigest],kind:"Governed local analysis and approved literal result wording"};
+   }
+   gates["analysis-approval"]=gate("analysis-approval","Current review evidence","Exact selected Methods and Results and their design-specific current approval dependencies revalidated. No scientific validity or independent reproduction certification.","Confirm research design, applicable assumptions, genuine input origin and final interpretation.",actual);
+  }catch(e){if(e instanceof WorkflowOrchestrationError&&e.code==="UNAUTHORIZED_SCOPE")throw e;gates["analysis-approval"]=preflightHold("analysis-approval","Missing, unapproved, revoked or stale exact Methods/Results analysis or synthesis receipts.","Review current design-specific analysis/qualitative/systematic inputs and revise dependent sections.");}
+  const synthetic=pkg.manifest.blockers.some(b=>b.key==="synthetic-results")||pkg.manifest.selectedSections.some(s=>s.evidenceLinks.some(l=>obj(l)&&(l.dataKind==="Synthetic"||obj(l.analysis)&&l.analysis.dataKind==="Synthetic")));
+  if(synthetic&&!flags.projectMarkedDemo&&!flags.flagged.length)gates["demo-contamination"]=gate("demo-contamination","Blocked","Current package contains explicitly synthetic research input. This may be valid simulation methodology, but must not be represented as real observations; final scientific origin not established.","Obtain independent confirmation of deliberate simulation design or genuine ethically obtained data.",{packageDigest:request.packageDigest,synthetic:true});
+  let declarations:Awaited<ReturnType<typeof resolveDeclarationExportSummary>>|undefined,specialist:Awaited<ReturnType<typeof resolveSpecialistExportSummary>>|undefined;
+  if(packageCurrent){try{declarations=await resolveDeclarationExportSummary(ctx,tx,pkg.id,request.packageDigest);}catch(e){if(!(e instanceof WorkflowOrchestrationError))throw e;}try{specialist=await resolveSpecialistExportSummary(ctx,tx,pkg.id,request.packageDigest);}catch(e){if(!(e instanceof WorkflowOrchestrationError))throw e;}}
+  const ethics=declarations?.declarations.find(d=>d.category==="Ethics"),consent=declarations?.declarations.find(d=>d.category==="Consent");
+  gates["applicable-ethics"]=gate("applicable-ethics",p.ethicsInfo?.approvalRequired===true||!ethics||!consent||ethics.state==="Unknown"||consent.state==="Unknown"?"Blocked":"Unknown",p.ethicsInfo?.approvalRequired===true?"Project reports applicable ethics approval; no independently verified approval or consent evidence has been established.":"Official ethics/consent applicability and any waiver or approval remain independently unverified; author-reported declarations are not certification.","Obtain and verify actual applicable ethics/consent documentation or an authoritative not-applicable decision.",{reportedRequired:p.ethicsInfo?.approvalRequired??null,ethics:ethics?.state??null,consent:consent?.state??null,declarationDigest:declarations?.declarationDigest??null});
+  const authorsReviewed=declarations?.allAuthorsAttested===true,specialistReviewed=!!specialist?.reviews.length&&specialist.reviews.every(r=>r.overall==="Structural pass only"&&r.unresolved.length===0&&!!r.reviewDigest);
+  gates["author-reviewer-signoff"]=gate("author-reviewer-signoff",packageCurrent&&authorsReviewed&&specialistReviewed?"Unknown":"Blocked",packageCurrent&&authorsReviewed&&specialistReviewed?"Current personal author attestations and distinct structural reviewer pass exist, but final author/reviewer publication approval and official certifications do not.":"Exact current owner package review, all personal author attestations and a distinct reviewer without unresolved issues are not all established.","Obtain each current author's own final signoff and independent reviewer resolution after any changes.",{ownerReviewDigest,declarationDigest:declarations?.declarationDigest??null,authorsReviewed,specialistReviewed,reviewDigests:specialist?.reviews.map(r=>r.reviewDigest)??[]});
+  const profile=pkg.manifest.outlet;outlet={state:"Blocked",reason:profile?"Current selected outlet record is author reported only, not independently verified against official source or requirements.":"No current selected independently verified outlet and requirements.",profileDigest:profile?.profileDigest??null};
+  return result();
+ });
+}
+/** Deliberate deny-only server boundary, including when a local checklist has no reported conflicts. */
+export async function denySubmissionExport(ctx:Context,body:unknown){
+ const report=await inspectSubmissionPreflight(ctx,body);
+ return fail("Final submission export is disabled; current preflight remains Hold ("+report.reportDigest+"). No final file generated.");
+}

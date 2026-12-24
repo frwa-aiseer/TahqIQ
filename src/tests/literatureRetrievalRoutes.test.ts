@@ -625,7 +625,7 @@ it("R05b literature critique records current structural gaps and later stale evi
  const stale=await critiqueGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(stale).toMatchObject({replayed:false,critique:{checks:expect.arrayContaining([expect.objectContaining({key:"current-evidence",status:"Blocked"})])}});
 });
 
-import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,inspectResearchProgress,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
+import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,inspectResearchProgress,inspectSubmissionPreflight,denySubmissionExport,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "../server/governedPublicationRoutes";
 import {proposeAnalysis,approveAnalysis,executeAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,reviewResultDraft} from "../server/governedAnalysisRoutes";
 import {BOOTSTRAP_METHOD} from "../lib/governedStatistics";
 const outletInput={title:"Synthetic fixture outlet",type:"Journal",publisher:"Fixture publisher",sourceUrl:"https://www.nature.com/nature/for-authors",sourceDate:"2026-01-01",requiredSections:["Introduction","Results","Methods"],requirements:{articleType:"Synthetic test only",manuscriptWordLimit:10,abstractWordLimit:null,referenceStyle:null,aiPolicy:null,ethics:null,dataSharing:null,apc:null},confirmedReviewedSource:true,rationale:"Synthetic fixture metadata; no actual guideline verified."};
@@ -706,6 +706,24 @@ it("R06 stale revoked source, contradiction and revoked analysis prevent package
  const g=await publicationFixture(false),q=await g.createPackage();await reviewPublicationPackage(g.ctx,packageDecision(q));await proposeGovernedClaim(g.ctx,{...g.claimBody,proposalKey:"contradict-publication",expectedVersion:6,expectedRevision:5,evidenceLinks:[{...g.claimBody.evidenceLinks[0],relationship:"Contradicts"}]});await expect(exportPublicationPackage(g.ctx,{packageId:q.package.id,packageDigest:q.packageDigest})).rejects.toThrow(/contradiction/);
  const h=await publicationFixture(),r=await h.createPackage();await reviewPublicationPackage(h.ctx,packageDecision(r));(h.store.docs.get("projects/p1")!.analysisPlans as any[])[0].outcomeVariable="changed";await expect(exportPublicationPackage(h.ctx,{packageId:r.package.id,packageDigest:r.packageDigest})).rejects.toThrow(/changed/);
  const i=await publicationFixture(),s=await i.createPackage();await reviewPublicationPackage(i.ctx,packageDecision(s));await revokeAnalysis(i.ctx,{id:i.analysisId!,rationale:"Withdraw synthetic input approval"});await expect(exportPublicationPackage(i.ctx,{packageId:s.package.id,packageDigest:s.packageDigest})).rejects.toThrow(/nonrevoked/);
+});
+
+it("R18a missing analysis, official ethics, signoff and demo flags can never authorize submission; malformed/outsider denied",async()=>{
+ const f=await publicationFixture(false),pkg=await f.createPackage(),body={packageId:pkg.package.id,packageDigest:pkg.packageDigest};
+ await reviewPublicationPackage(f.ctx,packageDecision(pkg));
+ const report=await inspectSubmissionPreflight(f.ctx,body);const by=Object.fromEntries(report.gates.map(g=>[g.category,g]));
+ expect(report).toMatchObject({packageIdentityVerified:true,packageCurrent:false,publicationReady:false,submissionEnabled:false,releaseAuthorized:false,outlet:{state:"Blocked"}});
+ expect(by["citation-validity"].state).toBe("Unknown");expect(by["analysis-approval"].state).toBe("Blocked");expect(by["applicable-ethics"].state).toBe("Blocked");expect(by["author-reviewer-signoff"].state).toBe("Blocked");
+ const {reportDigest,...hashable}=report;expect(reportDigest).toBe(digest(hashable));expect(JSON.stringify(report)).not.toContain("exactPassage");expect(report).not.toHaveProperty("files");
+ await expect(denySubmissionExport(f.ctx,body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+ await expect(inspectSubmissionPreflight(f.ctx,{...body,publicationReady:true})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(inspectSubmissionPreflight(f.ctx,{...body,packageDigest:"f".repeat(64)})).rejects.toThrow(/digest mismatch/);
+ await expect(inspectSubmissionPreflight({...f.ctx,actor:{...f.ctx.actor,role:"Reviewer"}},body)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ const p=f.store.docs.get("projects/p1")!;p.isDemoProject=true;
+ const contaminated=await inspectSubmissionPreflight(f.ctx,body);expect(contaminated.packageIdentityVerified).toBe(false);expect(contaminated.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(contaminated.publicationReady).toBe(false);
+ await expect(denySubmissionExport(f.ctx,body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});f.store.docs.get("projects/p1")!.isDemoProject=false;
+ await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw source consent for preflight"});
+ const revoked=await inspectSubmissionPreflight(f.ctx,body);expect(revoked.gates.find(g=>g.category==="citation-validity")?.state).toBe("Blocked");expect(revoked.publicationReady).toBe(false);
 });
 
 it("R06 legacy draft without authoritative latest head is never assumed current for packaging",async()=>{
@@ -834,6 +852,8 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await attestDeclarations(f.ctx,attest);expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
  await attestDeclarations(coauthor,attest);expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:true,publicationReady:false});
  const exportInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest};
+ const pf=await inspectSubmissionPreflight(f.ctx,exportInput);expect(pf.packageCurrent).toBe(true);expect(pf.gates.find(g=>g.category==="citation-validity")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="author-reviewer-signoff")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="applicable-ethics")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(pf.publicationReady).toBe(false);
+
  const binary=await exportReviewFormats(f.ctx,exportInput);expect(binary.publicationReady).toBe(false);
  const zipFile=binary.files.find(x=>x.filename.endsWith(".zip"))!,zip=await JSZip.loadAsync(Buffer.from(zipFile.contentBase64,"base64"),{checkCRC32:true});
  expect(Object.keys(zip.files).sort()).toEqual(binary.files.filter(x=>!x.filename.endsWith(".zip")).map(x=>x.filename).sort());
@@ -875,6 +895,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
  expect(await inspectDeclarations(f.ctx,{})).toMatchObject({status:"stale",publicationReady:false});
  await expect(exportReviewFormats(f.ctx,exportInput)).rejects.toThrow();
+ const stale=await inspectSubmissionPreflight(f.ctx,exportInput);expect(stale.packageCurrent).toBe(false);expect(stale.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Blocked");expect(stale.publicationReady).toBe(false);
 });
 
 it("review format ZIP rejects unsafe names and duplicates; CRC known vector and LaTeX escaping",()=>{expect(crc32(Buffer.from("123456789"))).toBe(0xcbf43926);const f={filename:"../unsafe.txt",mime:"text/plain",bytes:Buffer.from("x")};expect(()=>reviewZip([f])).toThrow(/Unsafe/);const safe={...f,filename:"safe.txt"};expect(()=>reviewZip([safe,safe])).toThrow(/duplicate/);expect(escapeReviewLatex("\\input{evil}%")).toBe("\\textbackslash{}input\\{evil\\}\\%");});

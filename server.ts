@@ -14,7 +14,7 @@ import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFi
 import {assertLocalEmulatorEnvironment} from "./src/server/localEmulatorPolicy";
 import {pathToFileURL} from "node:url";
 import type {LiteratureRetrievalAgentOptions} from "./src/lib/literatureRetrievalAgent";
-import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,inspectResearchProgress,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "./src/server/governedPublicationRoutes";
+import {savePublicationOutlet,inspectPublicationOutlet,listPublicationSections,inspectResearchProgress,inspectSubmissionPreflight,denySubmissionExport,createPublicationPackage,inspectPublicationPackage,reviewPublicationPackage,exportPublicationPackage} from "./src/server/governedPublicationRoutes";
 import {proposeAnalysis,approveAnalysis,executeAnalysis,inspectAnalysis,reviewAnalysis,revokeAnalysis,proposeResultWording,approveResultWording,createResultDraft,inspectResultDraft,reviewResultDraft,exportResultDraft,critiqueResultDraft,inspectResultWordingApproval} from "./src/server/governedAnalysisRoutes";
 import express from "express";
 import path from "path";
@@ -757,7 +757,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   for(const [name,action] of Object.entries({"declarations-inspect":inspectDeclarations,"declarations-attest":attestDeclarations,"declarations-withdraw":withdrawDeclarations})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner","Co-author","Corresponding Author"],64*1024,true),literatureRoute(action));
   }
-  for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,progress:inspectResearchProgress,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage})){
+  for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,progress:inspectResearchProgress,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage,"submission-preflight":inspectSubmissionPreflight,"submission-export":denySubmissionExport})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
       const auth=(request as AuthenticatedProjectRequest).projectAuth!;
       try{const firestore=(auth.projectRef as any).firestore;const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);res.json(result);}
