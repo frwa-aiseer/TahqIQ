@@ -898,6 +898,22 @@ with sync_playwright() as pw:
             check("actual owner "+kind+" UI exact excerpt and separate review",True)
             downstream.get_by_role("button",name="Prepare next section or explicit revision").click()
         api(b,OWNER,"manuscript/synthesis-inputs",{"kind":"Abstract"},403)
+        # Actual generic editor checks every current section without creating new factual text.
+        es=api(a,OWNER,"publication/sections",{})["sections"];current_sections=[x for x in es if x.get("head")]
+        assert len(current_sections)==6
+        for x in current_sections:
+            ep=api(a,OWNER,"publication/editorial-preview",{"sectionId":x["sectionId"]});assert ep["binding"]["draftDigest"]==x["head"]["draftDigest"] and ep["comparison"]["factChange"] is False and ep["publicationReady"] is False
+        ed=a.get_by_role("region",name="Evidence-bound editorial review");expect(ed).to_be_visible(timeout=15000)
+        ed.get_by_label("Editorial source section").select_option(next(x["sectionId"] for x in current_sections if x["title"]=="Results"));ed.get_by_role("button",name="Check reviewed section and prepare copy").click()
+        candidate=ed.get_by_label("Editorial candidate (spacing and line wrapping only)");expect(candidate).to_be_visible(timeout=30000);original_copy=candidate.input_value()
+        candidate.fill(original_copy+"\nInvented unsupported scientific claim.");ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_label("Editorial proposal rationale").fill("Synthetic exact source editorial copy review.");ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_role("alert")).to_contain_text("Unsupported edit",timeout=30000)
+        candidate.fill(original_copy);ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_text("Needs separate human review · review-only",exact=True)).to_be_visible(timeout=30000)
+        editorial_id=ed.get_by_label("Recover editorial proposal ID").input_value();erd=api(a,OWNER,"publication/editorial-inspect",{"proposalId":editorial_id});editor_req={"proposalId":editorial_id,"proposalDigest":erd["proposalDigest"]};api(b,OWNER,"publication/editorial-inspect",{"proposalId":editorial_id},403);api(a,OWNER,"publication/editorial-export",editor_req,403)
+        ed.get_by_label("I reviewed this exact copy",exact=False).check();ed.get_by_label("Editorial review rationale").fill("Exact reviewed source words, numbers, and qualification retained.");ed.get_by_role("button",name="Record editorial review").click();expect(ed.get_by_role("button",name="Download reviewed editorial copy")).to_be_enabled(timeout=30000)
+        with a.expect_download(timeout=30000) as dl:ed.get_by_role("button",name="Download reviewed editorial copy").click()
+        dl.value.save_as(str(OUT/"section-editorial-REVIEW-ONLY.txt"));edit_bytes=(OUT/"section-editorial-REVIEW-ONLY.txt").read_bytes();assert edit_bytes.endswith(original_copy.encode()) and edit_bytes.startswith(b"EDITORIAL REVIEW COPY ONLY")
+        ed.get_by_label("I reviewed this exact copy",exact=False).check();ed.get_by_label("Editorial review rationale").fill("Withdraw exact review-only copy now.");ed.get_by_role("button",name="Withdraw editorial review").click();expect(ed.get_by_text("Withdrawn · review-only",exact=True)).to_be_visible(timeout=30000);api(a,OWNER,"publication/editorial-export",editor_req,403)
+        check("actual six quantitative reviewed sections and editorial proposal, unsupported claim blocked, owner review/download/withdraw with no source change",True)
         pub=a.get_by_role("region",name="Governed publication package")
         expect(pub).to_be_visible(timeout=15000)
         pub.get_by_role("button",name="Load latest section drafts").click()
@@ -1560,6 +1576,10 @@ with sync_playwright() as pw:
             expect(downstream.get_by_text("Disposition: Reviewed.",exact=False)).to_be_visible(timeout=30000)
             check("actual qualitative owner "+kind+" UI exact excerpt and separate review",True)
             downstream.get_by_role("button",name="Prepare next section or explicit revision").click()
+        qedit=api(b,OTHER,"publication/sections",{})["sections"];qcurrent=[x for x in qedit if x.get("head")];assert len(qcurrent)==6
+        for x in qcurrent:
+            ep=api(b,OTHER,"publication/editorial-preview",{"sectionId":x["sectionId"]});assert ep["binding"]["draftDigest"]==x["head"]["draftDigest"] and not ep["comparison"]["factChange"]
+        check("actual six qualitative current section editor previews preserve exact source and evidence",True)
         qpub=b.get_by_role("region",name="Governed publication package")
         for label,value in [("Outlet title","Synthetic outlet excerpt test only"),("Publisher / society","Synthetic fixture"),("Guideline source date","2026-01-01"),("Official guideline source URL (HTTPS)","https://www.nature.com/nature/for-authors"),("Manuscript word limit","100"),("Outlet review rationale","Synthetic excerpt fixture; no actual journal reviewed.")]:qpub.get_by_label(label,exact=True).fill(value)
         qpub.get_by_text("Optional exact public guideline excerpts",exact=True).click()
@@ -2038,6 +2058,10 @@ with sync_playwright() as pw:
         check("actual six systematic reviewed sections and reporting checklist, no publication readiness",len(reporting["sections"])==6 and all(x["status"]=="Current reviewed" for x in reporting["sections"]) and not reporting["publicationReady"] and reporting["flow"]["includedStudies"] is None)
         api(b,REVIEW,"systematic-review/reporting",{},403)
         a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        sedit=api(a,REVIEW,"publication/sections",{})["sections"];scurrent=[x for x in sedit if x.get("head")];assert len(scurrent)==6
+        for x in scurrent:
+            ep=api(a,REVIEW,"publication/editorial-preview",{"sectionId":x["sectionId"]});assert ep["binding"]["draftDigest"]==x["head"]["draftDigest"] and not ep["comparison"]["factChange"]
+        check("actual six systematic current section editor previews preserve exact source and evidence",True)
         spub=a.get_by_role("region",name="Governed publication package");expect(spub).to_be_visible(timeout=30000)
         spub.get_by_role("button",name="Load latest section drafts").click();expect(spub.get_by_label("Methods",exact=True)).to_be_enabled(timeout=20000)
         for title in ["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]:spub.get_by_label(title,exact=True).check()

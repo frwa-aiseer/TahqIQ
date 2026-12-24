@@ -45,6 +45,9 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/review":["PACKAGE_REVIEWED","ReviewPackage"],
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],
  "publication/specialist-reviewer-submit":["SPECIALIST_REVIEW_RECORDED","SpecialistReview"],
+ "publication/editorial-propose":["EDITORIAL_PROPOSAL_RECORDED","EditorialProposal"],
+ "publication/editorial-decide":["EDITORIAL_REVIEW_DISPOSITIONED","EditorialProposal"],
+ "publication/editorial-export":["EXPORT_RECORDED","EditorialProposal",true],
  "publication/revision-decide":["REVISION_DECISION_RECORDED","RevisionDecision"],
  "publication/specialist-respond":["SPECIALIST_RESPONSE_RECORDED","SpecialistReview"],
  "publication/ethics-save":["ETHICS_SCOPE_RECORDED","EthicsScope"],
@@ -63,7 +66,7 @@ export function governedAuditScope(projectId:string,actor:{uid:string;email:stri
  if(!actor.email)throw Error("Authenticated attributable audit actor required.");
  // Entity ID is accepted ONLY for grouping a successful server-validated export;
  // actual before/after authoritative reads and result receipt are hashed.
- const b=body as any,entityId=spec[2]&&typeof(b?.draftId??b?.packageId)==="string"?(b.draftId??b.packageId):undefined;
+ const b=body as any,entityId=spec[2]&&typeof(b?.draftId??b?.packageId??b?.proposalId)==="string"?(b.draftId??b.packageId??b.proposalId):undefined;
  return {projectId,actorUid:actor.uid,actorEmail:actor.email,actorRole:actor.role,action:spec[0],entityType:spec[1],route:name,...(entityId?{entityId}:{}),...(spec[2]?{exportRead:true}:{})};
 }
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);

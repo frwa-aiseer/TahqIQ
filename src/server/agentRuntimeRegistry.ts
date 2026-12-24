@@ -31,7 +31,7 @@ const table:Record<AgentId,Runtime>={
  "peer-review":manual("Independently authorized human specialist review exists; model peer reviewer disabled."),
  "compliance":deterministic("publication/submission-preflight","Current five category preflight only; unknown official verification holds final submission."),
  "integrity-review":deterministic("publication/submission-preflight","Scoped current provenance and review gates; whole historical AI completeness unknown."),
- "manuscript-editor":manual("Human versioned review/revision exists; model editor unavailable."),
+ "manuscript-editor":manual("Exact current-reviewed local editorial review copies and human revision exist; semantic model editor unavailable."),
  "export":manual("Review-only formats available through publication/formats; final submission-ready export contract disabled."),
 };
 const ids=agentRegistry.list().map(c=>c.id);

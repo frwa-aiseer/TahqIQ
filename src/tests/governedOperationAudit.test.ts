@@ -51,3 +51,11 @@ it("caches exact repeated unaudited transaction reads, refreshes across transact
  await expect(store.transaction(async tx=>{await tx.get("projects/proj");tx.set("projects/proj",{...project,title:"must roll back"});await tx.get("projects/proj");})).rejects.toThrow(/reads must precede/);
  expect(docs.get("projects/proj").title).toBe("new snapshot");
 });
+
+it("R33a exact editorial review-copy export audit is atomic and route-scoped, including byte-output digest without raw text",async()=>{
+ const actor={uid:"owner",email:"owner@example.invalid",role:"Owner" as const},id="editorial-"+"a".repeat(48),out={status:"review-copy",proposalId:id,publicationReady:false,sourceMutation:false,file:{filename:"section-editorial-REVIEW-ONLY.txt",content:"synthetic exact review-only bytes"}};
+ const scope=governedAuditScope("proj",actor,"/api/projects/proj/publication/editorial-export",{proposalId:id})!;const {db,docs}=fakeDb();await new FirestoreAtomicWorkflowStore(db,scope).transaction(async()=>out);
+ const event=[...docs].find(([k])=>k.includes("trustedOperationAudits"))![1];expect(event).toMatchObject({entityId:id,route:"publication/editorial-export",generationOnly:true,exportResultDigest:digestWorkflowPayload(out)});expect(JSON.stringify(event)).not.toContain(out.file.content);
+ const failed=fakeDb(true);await expect(new FirestoreAtomicWorkflowStore(failed.db,scope).transaction(async()=>out)).rejects.toThrow(/Audit unavailable/);
+ const other=fakeDb(),otherScope=governedAuditScope("proj",actor,"/api/projects/proj/publication/export",{packageId:id})!;await new FirestoreAtomicWorkflowStore(other.db,otherScope).transaction(async()=>out);expect([...other.docs].some(([k])=>k.includes("trustedOperationAudits"))).toBe(false);
+});

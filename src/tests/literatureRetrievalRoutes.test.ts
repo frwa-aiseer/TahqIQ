@@ -1074,3 +1074,26 @@ it("R32a recovered exact reported guideline excerpt: literal value, immutable so
  const pkg=await createPublicationPackage(f.ctx,{...f.packageRequest,profileId:q.profile.id});expect(pkg.package.manifest.outlet).toMatchObject({verifiedSource:false,sourceExcerptBindings:[{field:e.field,quoteSha256:e.quoteSha256,valueDigest:e.valueDigest}]});expect(JSON.stringify(pkg.package.manifest)).not.toContain(e.quote);
  const path=`workflowOrchestrationProjects/${digest(f.ctx.projectId)}/publicationOutletProfiles/${q.profile.id}`;const changed=structuredClone(f.store.docs.get(path)) as any;changed.profile.sourceExcerpts[0].quote="Changed 10 words";changed.profileDigest=digest(changed.profile);f.store.docs.set(path,changed);await expect(inspectPublicationOutlet(f.ctx,{profileId:q.profile.id})).rejects.toThrow(/excerpt binding/i);
 });
+
+import {compareEditorialCopy,previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy} from "../server/governedEditorialRoutes";
+it("R33a editorial comparer catches unsupported new fact, same-word reorder, changed numeric labels, uncertainty deletion and paragraph rearrangement",()=>{
+ const before="A may not increase 10 points [S1].\n\nB was 10 points [A1].";
+ expect(compareEditorialCopy(before,"A may not increase\n10 points [S1].\n\nB was 10 points [A1].")).toMatchObject({factChange:false,sourceMutation:false,paragraphCount:2});
+ for(const bad of ["A may increase not 10 points [S1].\n\nB was 10 points [A1].",before.replace("may ",""),before.replace("10 points","10 kg"),before.replace("[S1]","[A1]"),before.split("\n\n").reverse().join("\n\n"),before+" New unsupported finding.",before.replace("\n\n","\n")])expect(()=>compareEditorialCopy(before,bad)).toThrow(/Unsupported edit/);
+});
+it("R33a owner current exact literary, Methods and Results editorial review only; stale source, forbidden candidate, review/withdrawal and export gates",async()=>{
+ const f=await publicationFixture(true,true),before=structuredClone(f.store.docs.get("projects/p1"));
+ const intro=await previewEditorialCopy(f.ctx,{sectionId:"intro"}),methods=await previewEditorialCopy(f.ctx,{sectionId:"methods"}),result=await previewEditorialCopy(f.ctx,{sectionId:"results"});
+ expect([intro.binding.kind,methods.binding.kind,result.binding.kind]).toEqual(["Literature","Methods","Results"]);expect(result.comparison.factChange).toBe(false);
+ const body={sectionId:"intro",draftDigest:intro.binding.draftDigest,reviewDigest:intro.binding.reviewDigest,candidateText:intro.candidateText,confirmedExactSource:true,rationale:"Review-only fixture formatting."};
+ await expect(proposeEditorialCopy(f.ctx,{...body,candidateText:body.candidateText+" Invented finding."})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(proposeEditorialCopy(f.ctx,{...body,reviewDigest:"0".repeat(64)})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+ await expect(previewEditorialCopy({...f.ctx,actor:{...f.ctx.actor,role:"Reviewer"}},{sectionId:"intro"})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ const p=await proposeEditorialCopy(f.ctx,body);expect(p.proposal).toMatchObject({sourceMutation:false,publicationReady:false});expect(await proposeEditorialCopy(f.ctx,body)).toMatchObject({replayed:true});
+ const id=String(p.proposal.id),req={proposalId:id,proposalDigest:p.proposalDigest};expect(await inspectEditorialCopy(f.ctx,{proposalId:id})).toMatchObject({current:true,sourceText:intro.sourceText});await expect(exportEditorialCopy(f.ctx,req)).rejects.toThrow(/reviewed Public/);
+ const rv={...req,decision:"Reviewed",confirmedExactCopy:true,rationale:"Checked exact original wording and review copy."};await decideEditorialCopy(f.ctx,rv);expect(await decideEditorialCopy(f.ctx,rv)).toMatchObject({replayed:true});
+ const file=await exportEditorialCopy(f.ctx,req);expect(file.file.sha256).toBe(createHash("sha256").update(file.file.content).digest("hex"));expect(file.file.content).toContain(body.candidateText);expect(f.store.docs.get("projects/p1")).toEqual(before);
+ await decideEditorialCopy(f.ctx,{...rv,decision:"Withdraw",rationale:"Withdraw this review-only copy."});await expect(exportEditorialCopy(f.ctx,req)).rejects.toThrow(/reviewed Public/);
+ const other=await proposeEditorialCopy(f.ctx,{...body,rationale:"A separate current formatting test."});await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw exact source for test"});
+ const stale=await inspectEditorialCopy(f.ctx,{proposalId:String(other.proposal.id)});expect(stale).toMatchObject({current:false,status:"historical"});expect(stale).not.toHaveProperty("sourceText");expect(stale).not.toHaveProperty("proposal");
+});
