@@ -18,9 +18,9 @@ function request(id:AgentId):AiGatewayRequest<unknown>{
  return {projectId:auth.projectId,actor,agentId:id,promptVersion:m?.prompt||"unavailable",responseSchemaId:m?.schema||"unavailable",responseSchema:{type:"object",required:m?.requiredFields||[],properties:Object.fromEntries((m?.requiredFields||[]).map(f=>[f,{type:"string"}]))},systemInstruction:"Fixture only.",contents:"Fixture only.",inputArtifacts:(m?.inputArtifacts||[]).map((type,i)=>({type,id:"synthetic-"+i})),privacy:{sensitivity:"Public",includesRawUploads:["qualitative-code-suggestion","qualitative-theme-suggestion"].includes(id),permittedProviders:providers,preferredTier:"FAST"},budget:{estimatedInputTokens:100,maxOutputTokens:100,loopId:"fixture",loopIteration:1,premiumReview:false},validateResponse:()=>({valid:false,errors:["Fixture; no provider call"]})};
 }
 describe("complete registered agent runtime and planner inventory",()=>{
- it("has exactly all 21 named contracts, only five bounded model route bindings and no implied provider availability",()=>{
+ it("has exactly all 21 named contracts, only six bounded model route bindings and no implied provider availability",()=>{
   expect(byId.map(x=>x.id).sort()).toEqual(Object.keys(stageById).sort());
-  expect(byId.filter(x=>x.modelContract).map(x=>x.id).sort()).toEqual(["research-intake","search-planning","methodology-design","qualitative-code-suggestion","qualitative-theme-suggestion"].sort());
+  expect(byId.filter(x=>x.modelContract).map(x=>x.id).sort()).toEqual(["research-intake","search-planning","methodology-design","qualitative-code-suggestion","qualitative-theme-suggestion","manuscript-editor"].sort());
   expect(byId.filter(x=>x.status==="Scoped deterministic route").map(x=>x.id).sort()).toEqual(["literature-retrieval","compliance","integrity-review"].sort());
   expect(byId.every(x=>x.proposalOnly&&x.scientificApproval===false&&x.automaticNextAgent===null&&Boolean(x.note))).toBe(true);
  });

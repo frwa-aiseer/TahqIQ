@@ -1,4 +1,4 @@
-import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy} from "./src/server/governedEditorialRoutes";
+import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy,generateEditorialCritic,inspectEditorialCritic,decideEditorialCritic,assertEditorialModelConsent} from "./src/server/governedEditorialRoutes";
 import {productionReadiness,configuredFirebaseProjectId,assertAdminProjectScope,isPublicClientAssetPath} from "./src/server/productionReadiness";
 import {reviewFactualCover} from "./src/server/governedCoverLetter";
 import {inspectEmpiricalGap,saveEmpiricalGap} from "./src/server/governedEmpiricalGapRoutes";
@@ -161,7 +161,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
-    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);});
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);});
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -611,6 +611,14 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       const auth=(request as AuthenticatedProjectRequest).projectAuth!;
       try{const firestore=(auth.projectRef as any).firestore;const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(firestore,auth,request)},request.body);res.json(result);}
       catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Editorial review operation failed safely."});}
+    });
+  }
+
+  for(const name of ["generate","inspect","decide"]){
+    app.post("/api/projects/:projectId/publication/editorial-critic-"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
+      const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};
+      try{res.json(name==="generate"?await generateEditorialCritic(ctx,req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)):name==="inspect"?await inspectEditorialCritic(ctx,req.body):await decideEditorialCritic(ctx,req.body));}
+      catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Editorial priority proposal failed safely; no fallback."});}
     });
   }
 

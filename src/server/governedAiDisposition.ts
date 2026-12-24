@@ -4,7 +4,7 @@ const obj=(x:unknown):x is Record<string,any>=>!!x&&typeof x==="object"&&!Array.
 const fail=(m:string):never=>{throw new WorkflowOrchestrationError(m,"PREREQUISITES_BLOCKED");};
 export type AiReceiptBinding={traceId:string;artifactId:string;eventId:string;artifactDigest:string};
 export type AiHumanDisposition="Accepted"|"Edited & Accepted"|"Rejected";
-export type AiDispositionRecord={projectId:string;actorUid:string;actorEmail:string;traceId:string;artifactId:string;artifactDigest:string;eventId:string;domain:"search"|"qualitative"|"qualitative-theme"|"generic-intake"|"generic-methodology";domainId:string;proposalDigest:string;humanDecisionDigest:string;decision:AiHumanDisposition;decidedAt:string;scientificApproval:false};
+export type AiDispositionRecord={projectId:string;actorUid:string;actorEmail:string;traceId:string;artifactId:string;artifactDigest:string;eventId:string;domain:"search"|"qualitative"|"qualitative-theme"|"generic-intake"|"generic-methodology"|"editorial-priority";domainId:string;proposalDigest:string;humanDecisionDigest:string;decision:AiHumanDisposition;decidedAt:string;scientificApproval:false};
 export const dispositionPath=(p:string,trace:string)=>"projects/"+p+"/aiGatewayDispositions/"+trace;
 export function gatewayBinding(g:AiGatewayResult<unknown>):AiReceiptBinding|undefined{
  return g.durableAttemptRecorded===true?{traceId:g.traceId,artifactId:g.outputArtifact.id,eventId:g.ledgerEvent.id,artifactDigest:digest(g.outputArtifact)}:undefined;
@@ -26,6 +26,6 @@ export async function prepareAiDisposition(t:WorkflowTransaction,record:AiDispos
  return {path,value:{record,receiptDigest:digest(record),immutable:true}};
 }
 export function parseAiDisposition(raw:unknown):AiDispositionRecord|null{
- if(!obj(raw)||raw.immutable!==true||!obj(raw.record)||raw.receiptDigest!==digest(raw.record)||!["search","qualitative","qualitative-theme","generic-intake","generic-methodology"].includes(raw.record.domain)||!["Accepted","Edited & Accepted","Rejected"].includes(raw.record.decision)||raw.record.scientificApproval!==false)return null;
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.record)||raw.receiptDigest!==digest(raw.record)||!["search","qualitative","qualitative-theme","generic-intake","generic-methodology","editorial-priority"].includes(raw.record.domain)||!["Accepted","Edited & Accepted","Rejected"].includes(raw.record.decision)||raw.record.scientificApproval!==false)return null;
  return raw.record as AiDispositionRecord;
 }

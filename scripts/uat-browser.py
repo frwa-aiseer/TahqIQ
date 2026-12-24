@@ -919,6 +919,23 @@ with sync_playwright() as pw:
         ed=a.get_by_role("region",name="Evidence-bound editorial review");expect(ed).to_be_visible(timeout=15000)
         ed.get_by_label("Editorial source section").select_option(next(x["sectionId"] for x in current_sections if x["title"]=="Results"));ed.get_by_role("button",name="Check reviewed section and prepare copy").click()
         candidate=ed.get_by_label("Editorial candidate (spacing and line wrapping only)");expect(candidate).to_be_visible(timeout=30000);original_copy=candidate.input_value()
+        priority=ed.get_by_role("region",name="Local model checklist priority");expect(priority).to_be_visible()
+        priority.get_by_label("I authorize local-only processing",exact=False).check();priority.get_by_role("button",name="Request model priority").click();expect(priority.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
+        cid=priority.get_by_label("Recover model priority ID").input_value();cr=api(a,OWNER,"publication/editorial-critic-inspect",{"id":cid});assert cr["state"]=="Proposed" and cr["scientificApproval"] is False and cr["sourceMutation"] is False and cr["candidate"]["priorityCheckIds"]
+        api(b,OWNER,"publication/editorial-critic-inspect",{"id":cid},403)
+        api(a,OWNER,"publication/editorial-critic-decide",{"id":cid,"proposalDigest":"0"*64,"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Synthetic priority only verified."},403)
+        priority.get_by_label("I reviewed checklist priority only",exact=False).check();priority.get_by_label("Priority disposition rationale").fill("Synthetic priority ordering reviewed only.");priority.get_by_role("button",name="Accept checklist priority").click();expect(priority.get_by_text("· Accepted",exact=False)).to_be_visible(timeout=30000)
+        priority.get_by_role("button",name="Recover model priority").click();expect(priority.get_by_text("· Accepted",exact=False)).to_be_visible(timeout=30000)
+        model_read=api(a,OWNER,"ai-ledger/inspect",{});assert any(x["agentId"]=="manuscript-editor" and x["humanDecision"]["domain"]=="editorial-priority" and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in model_read["rows"])
+        check("actual mounted local-loopback priority proposal, separate owner disposition, exact ledger and outsider/forged digest denial",True)
+        pr_source=api(a,OWNER,"publication/editorial-preview",{"sectionId":next(x["sectionId"] for x in current_sections if x["title"]=="Results")})
+        pr_request={"sectionId":pr_source["binding"]["sectionId"],"draftDigest":pr_source["binding"]["draftDigest"],"reviewDigest":pr_source["binding"]["reviewDigest"],"expectedVersion":pr_source["projectVersion"],"expectedRevision":pr_source["projectRevision"],"requestKey":"uat-unavailable-local","confirmedLocalProcessing":True}
+        api(a,OWNER,"publication/editorial-critic-generate",{**pr_request,"confirmedLocalProcessing":False},400)
+        failed_critic=api(a,OWNER,"publication/editorial-critic-generate",pr_request);assert failed_critic["status"]=="failed" and failed_critic["candidate"] is None and "Not Configured" in failed_critic["failure"]
+        failed_read=api(a,OWNER,"publication/editorial-critic-inspect",{"id":failed_critic["id"]});assert failed_read["state"]=="Failed" and failed_read["candidate"] is None
+        api(a,OWNER,"publication/editorial-critic-generate",pr_request,409)
+        check("actual local unavailable failure persisted, recoverable and duplicate not dispatched",True)
+
         candidate.fill(original_copy+"\nInvented unsupported scientific claim.");ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_label("Editorial proposal rationale").fill("Synthetic exact source editorial copy review.");ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_role("alert")).to_contain_text("Unsupported edit",timeout=30000)
         candidate.fill(original_copy);ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_text("Needs separate human review · review-only",exact=True)).to_be_visible(timeout=30000)
         editorial_id=ed.get_by_label("Recover editorial proposal ID").input_value();erd=api(a,OWNER,"publication/editorial-inspect",{"proposalId":editorial_id});editor_req={"proposalId":editorial_id,"proposalDigest":erd["proposalDigest"]};api(b,OWNER,"publication/editorial-inspect",{"proposalId":editorial_id},403);api(a,OWNER,"publication/editorial-export",editor_req,403)
