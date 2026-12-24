@@ -1,7 +1,7 @@
 import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
-import {prepareAiDisposition,exactGatewayOutput,gatewayBinding,type AiReceiptBinding,type AiDispositionRecord} from "./governedAiDisposition";
+import {prepareAiDisposition,exactGatewayOutput,gatewayBinding,parseAiDisposition,dispositionPath,type AiReceiptBinding,type AiDispositionRecord} from "./governedAiDisposition";
 import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
@@ -746,7 +746,8 @@ const draftVersion="exact-claim-spans-v1";
 const sectionName=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
 type DraftCitation={label:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
 type DraftSpan={sentenceId:string;text:string;start:number;end:number;claimId:string;claimDigest:string;claimProposalId:string;directEvidence:EvidenceBinding[];contextEvidence:Array<{relationship:ClaimEvidenceRelationship;binding:EvidenceBinding}>;citationLabels:string[]};
-type DraftDocument={id:string;projectId:string;actorUid:string;actorEmail:string;sectionId:string;sectionTitle:string;sectionVersion:number;parentDraftId:string|null;claimIds:string[];spans:DraftSpan[];citations:DraftCitation[];text:string;limitations:string[];algorithmVersion:string;createdAt:string;projectVersion:number;sealRevision:number;sealDigest:string;requestDigest:string;state:"Draft only"};
+export type LocalWriterUseProvenance={version:"accepted-local-arrangement-use-v1";proposalId:string;proposalDigest:string;acceptanceDigest:string;dispositionDigest:string;sourceSnapshotDigest:string;orderedClaimIds:string[];sectionId:string;draftId:string;parentDraftId:string|null;assemblyDigest:string;gateway:{traceId:string;eventId:string;artifactId:string;artifactDigest:string;requestDigest:string;eventDigest:string;model:string;provider:"local-general-llm";promptVersion:string;responseSchemaId:string;usage:{promptTokens:number;outputTokens:number;totalTokens:number}};actorUid:string;acceptedAt:string;usedAt:string;scientificApproval:false};
+type DraftDocument={id:string;projectId:string;actorUid:string;actorEmail:string;sectionId:string;sectionTitle:string;sectionVersion:number;parentDraftId:string|null;claimIds:string[];spans:DraftSpan[];citations:DraftCitation[];text:string;limitations:string[];algorithmVersion:string;createdAt:string;projectVersion:number;sealRevision:number;sealDigest:string;requestDigest:string;state:"Draft only";localWriterProvenance?:LocalWriterUseProvenance};
 async function draftingProject(ctx:Context,tx:WorkflowTransaction){
  const project=await currentProject(ctx,tx) as unknown as ProjectState;
  if(project.trustedTransitionIntegrity?.schemaVersion!==2||project.trustedTransitionIntegrity.trustedServerCreated!==true||!validateTrustedTransitionIntegrity(project).valid||project.submissionState==="Submission Ready")return error("Current verified v2 evidence seal and draft project required.");
@@ -827,7 +828,7 @@ async function assembleDraft(ctx:Context,tx:WorkflowTransaction,project:ProjectS
  if(Buffer.byteLength(JSON.stringify(result),"utf8")>560_000)return error("Draft exceeds safe storage bounds. Choose fewer exact claims.");
  return result;
 }
-const draftRequest=(b:Record<string,unknown>)=>({sectionId:b.sectionId,claimIds:b.claimIds,parentDraftId:b.parentDraftId});
+const draftRequest=(b:Record<string,unknown>)=>({sectionId:b.sectionId,claimIds:b.claimIds,parentDraftId:b.parentDraftId,...(typeof b.writerProposalId==="string"?{writerProposalId:b.writerProposalId,writerProposalDigest:b.writerProposalDigest}:{})});
 function readDraft(ctx:Context,raw:unknown,id:string):DraftDocument{
  if(!obj(raw)||!obj(raw.draft)||raw.immutable!==true||raw.draftDigest!==digest(raw.draft))return error("Immutable draft missing or corrupt.");
  const d=raw.draft as unknown as DraftDocument;
@@ -846,6 +847,7 @@ async function verifyDraftCurrent(ctx:Context,tx:WorkflowTransaction,project:Pro
  const next=await assembleDraft(ctx,tx,project,d.sectionId,d.claimIds,timestamp);
  const recorded={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,claimIds:d.claimIds,spans:d.spans,citations:d.citations,text:d.text,limitations:d.limitations};
  if(digest(next)!==digest(recorded))return error("Draft inputs changed; a new reviewed draft version is required.");
+ if(d.localWriterProvenance)await verifyConsumedLocalWriter(ctx,tx,d,next);
  return next;
 }
 async function getDraftReview(ctx:Context,tx:WorkflowTransaction,d:DraftDocument){
@@ -855,7 +857,10 @@ async function getDraftReview(ctx:Context,tx:WorkflowTransaction,d:DraftDocument
  return existing;
 }
 export async function createGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
- if(!exact(body,["draftKey","sectionId","claimIds","parentDraftId","confirmedExactAssembly","expectedRevision","expectedVersion"])||typeof body.draftKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.draftKey)||!boundedId(body.sectionId)||!Array.isArray(body.claimIds)||body.claimIds.length<1||body.claimIds.length>8||body.claimIds.some(c=>typeof c!=="string"||!actualClaimPattern.test(c))||new Set(body.claimIds).size!==body.claimIds.length||!(body.parentDraftId===null||typeof body.parentDraftId==="string"&&draftPattern.test(body.parentDraftId))||body.confirmedExactAssembly!==true||!revisions(body))return error("Exact section, 1–8 distinct approved claim IDs, explicit assembly confirmation and current version required.","INVALID_OPERATION_REQUEST");
+ const fields=["draftKey","sectionId","claimIds","parentDraftId","confirmedExactAssembly","expectedRevision","expectedVersion"];
+ if((!exact(body,fields)&&!exact(body,[...fields,"writerProposalId","writerProposalDigest"]))||typeof body.draftKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.draftKey)||!boundedId(body.sectionId)||!Array.isArray(body.claimIds)||body.claimIds.length<1||body.claimIds.length>8||body.claimIds.some(c=>typeof c!=="string"||!actualClaimPattern.test(c))||new Set(body.claimIds).size!==body.claimIds.length||!(body.parentDraftId===null||typeof body.parentDraftId==="string"&&draftPattern.test(body.parentDraftId))||body.confirmedExactAssembly!==true||!revisions(body))return error("Exact section, 1–8 distinct approved claim IDs, explicit assembly confirmation and current version required.","INVALID_OPERATION_REQUEST");
+ const aiUse=Object.hasOwn(body,"writerProposalId");
+ if(aiUse&&(typeof body.writerProposalId!=="string"||!localWriterPattern.test(body.writerProposalId)||typeof body.writerProposalDigest!=="string"||!SHA256.test(body.writerProposalDigest)))return error("Exact accepted writer proposal ID and digest required.","INVALID_OPERATION_REQUEST");
  const id=`draft-${digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.draftKey}).slice(0,48)}`,timestamp=now(),requestDigest=digest(draftRequest(body));
  return requireStore(ctx).transaction(async tx=>{
   const project=await draftingProject(ctx,tx),path=draftPath(ctx,id),prior=await tx.get(path);
@@ -866,7 +871,9 @@ export async function createGovernedDraft(ctx:Context,body:unknown,now=()=>new D
   const previousHead=await readPublicationDraftHead(ctx,tx,body.sectionId as string);
   if(previousHead?(previousHead.kind!=="Literature"||parentId!==previousHead.draftId):parentId!==null)return error("Revision must identify the current literature draft head.","OPERATION_IDENTITY_CONFLICT");
   const assembled=await assembleDraft(ctx,tx,project,body.sectionId as string,body.claimIds as string[],timestamp);
-  const d:DraftDocument={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,algorithmVersion:draftVersion,createdAt:timestamp,projectVersion:project.version||1,sealRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,requestDigest,state:"Draft only"};
+  const localWriterProvenance=aiUse?await authorizeLocalWriterUse(ctx,tx,String(body.writerProposalId),String(body.writerProposalDigest),id,parentId,assembled,timestamp):undefined;
+  const d:DraftDocument={...assembled,...(localWriterProvenance?{localWriterProvenance}:{}),id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,algorithmVersion:draftVersion,createdAt:timestamp,projectVersion:project.version||1,sealRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,requestDigest,state:"Draft only"};
+  if(localWriterProvenance){const use={projectId:ctx.projectId,actorUid:ctx.actor.uid,proposalId:localWriterProvenance.proposalId,proposalDigest:localWriterProvenance.proposalDigest,draftId:d.id,draftDigest:digest(d),parentDraftId:parentId,proofDigest:digest(localWriterProvenance),usedAt:timestamp,scientificApproval:false};tx.create(localWriterUsePath(ctx,localWriterProvenance.proposalId),{use,useDigest:digest(use),immutable:true});}
   tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});
   setPublicationDraftHead(ctx,tx,d.sectionId,"Literature",d.id,digest(d),d.createdAt,previousHead);
   return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};
@@ -939,8 +946,8 @@ export async function currentOptionalLiteratureSupplement(ctx:Context,tx:Workflo
   const safe=(e:EvidenceBinding)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentId:e.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:e.chunkId,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest,...(e.systematicProof?{systematicProof:e.systematicProof}:{})});
   const spans=d.spans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,claimId:s.claimId,claimDigest:s.claimDigest,claimProposalId:s.claimProposalId,citationLabels:s.citationLabels,directEvidence:s.directEvidence.map(safe),contextEvidence:s.contextEvidence.map(c=>({relationship:c.relationship,binding:safe(c.binding)}))}));
   const numericEvidence=deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)});
-  const binding={projectId:ctx.projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,sectionId:d.sectionId,draftId:d.id,draftDigest:r.draftDigest,reviewDigest:r.reviewDigest,textSha256:createHash("sha256").update(d.text,"utf8").digest("hex"),citationDigest:digest(d.citations),evidenceDigest:digest(spans),numericEvidenceDigest:digest(numericEvidence)},id="reviewliterature-"+digest(binding).slice(0,48);
-  return {id,filename:"literature-review-REVIEW-ONLY.json",label:"Separately owner-reviewed Literature Review (JSON supplement)",binding,text:d.text,citations:d.citations,spans,numericEvidence,limitations:[...d.limitations,"Optional owner-reviewed supplement, not part of the canonical six-section manuscript or specialist-reviewed package; no independent synthesis, scientific or publication approval."]};
+  const binding={projectId:ctx.projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,sectionId:d.sectionId,draftId:d.id,draftDigest:r.draftDigest,reviewDigest:r.reviewDigest,textSha256:createHash("sha256").update(d.text,"utf8").digest("hex"),citationDigest:digest(d.citations),evidenceDigest:digest(spans),numericEvidenceDigest:digest(numericEvidence),...(d.localWriterProvenance?{localWriterProvenanceDigest:digest(d.localWriterProvenance)}:{})},id="reviewliterature-"+digest(binding).slice(0,48);
+  return {id,filename:"literature-review-REVIEW-ONLY.json",label:"Separately owner-reviewed Literature Review (JSON supplement)",binding,text:d.text,citations:d.citations,spans,numericEvidence,...(d.localWriterProvenance?{localWriterProvenance:d.localWriterProvenance}:{}),limitations:[...d.limitations,"Optional owner-reviewed supplement, not part of the canonical six-section manuscript or specialist-reviewed package; no independent synthesis, scientific or publication approval."]};
  }catch(e){if(e instanceof WorkflowOrchestrationError&&["PREREQUISITES_BLOCKED","OPERATION_IDENTITY_CONFLICT"].includes(e.code))return null;throw e;}
 }
 
@@ -1053,7 +1060,7 @@ async function verifyLocalWriter(ctx:Context,tx:WorkflowTransaction,r:any){
 }
 export async function inspectLocalWriter(ctx:Context,b:unknown){
  if(!exact(b,["id"])||typeof b.id!=="string")return error("Exact writer proposal ID required.","INVALID_OPERATION_REQUEST");
- return requireStore(ctx).transaction(async tx=>{await draftingProject(ctx,tx);const {r,proposalDigest}=await loadLocalWriter(ctx,tx,String(b.id)),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");let current=false;try{await verifyLocalWriter(ctx,tx,r);current=true;}catch{/* historical or failed: no content */}return {status:"ok",id:r.id,proposalDigest,state:r.state,current,assembly:current?r.assembly:null,model:r.model,failure:r.failure,decision:obj(review)?review.decision:null,scientificApproval:false,sourceMutation:false};});
+ return requireStore(ctx).transaction(async tx=>{const project=await draftingProject(ctx,tx),{r,proposalDigest}=await loadLocalWriter(ctx,tx,String(b.id)),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");const use=await readLocalWriterUse(ctx,tx,r.id);let current=false;try{if(use){const d=readDraft(ctx,await tx.get(draftPath(ctx,use.draftId)),use.draftId);await verifyDraftCurrent(ctx,tx,project,d,new Date().toISOString());}else await verifyLocalWriter(ctx,tx,r);current=true;}catch{/* historical or failed: no content */}return {status:"ok",id:r.id,proposalDigest,state:use?"Consumed":r.state,current,assembly:current&&!use?r.assembly:null,usedDraftId:use?.draftId??null,model:r.model,failure:r.failure,decision:obj(review)?review.decision:null,scientificApproval:false,sourceMutation:false};});
 }
 export async function decideLocalWriter(ctx:Context,b:unknown){
  if(!exact(b,["id","proposalDigest","decision","confirmedArrangementOnly","rationale"])||typeof b.id!=="string"||typeof b.proposalDigest!=="string"||!SHA256.test(b.proposalDigest)||!["Accepted","Rejected"].includes(String(b.decision))||b.confirmedArrangementOnly!==true||!text(b.rationale))return error("Separate exact arrangement-only human disposition required.","INVALID_OPERATION_REQUEST");
@@ -1063,4 +1070,48 @@ export async function decideLocalWriter(ctx:Context,b:unknown){
   tx.create(base+"/decisions/review",review);tx.create(d.path,d.value);return {status:"disposed",id:r.id,decision:review.decision,scientificApproval:false,sourceMutation:false};
  });
 }
-export async function currentLocalWriterDisposition(ctx:Context,tx:WorkflowTransaction,d:AiDispositionRecord){try{const {r,proposalDigest}=await loadLocalWriter(ctx,tx,d.domainId),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");if(proposalDigest!==d.proposalDigest||!obj(review)||digest(review)!==d.humanDecisionDigest||review.decision!==d.decision||review.actorUid!==ctx.actor.uid||r.binding?.traceId!==d.traceId)return false;await verifyLocalWriter(ctx,tx,r);return true;}catch{return false;}}
+export async function currentLocalWriterDisposition(ctx:Context,tx:WorkflowTransaction,d:AiDispositionRecord){try{const {r,proposalDigest}=await loadLocalWriter(ctx,tx,d.domainId),review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");if(proposalDigest!==d.proposalDigest||!obj(review)||digest(review)!==d.humanDecisionDigest||review.decision!==d.decision||review.actorUid!==ctx.actor.uid||r.binding?.traceId!==d.traceId)return false;const use=await readLocalWriterUse(ctx,tx,r.id);if(use){const p=await draftingProject(ctx,tx),draft=readDraft(ctx,await tx.get(draftPath(ctx,use.draftId)),use.draftId);await verifyDraftCurrent(ctx,tx,p,draft,new Date().toISOString());}else await verifyLocalWriter(ctx,tx,r);return true;}catch{return false;}}
+
+// R35b: immutable single-use link, read before all draft/head writes.
+const localWriterUsePath=(ctx:Context,id:string)=>localWriterPath(ctx,id)+"/decisions/use";
+async function readLocalWriterUse(ctx:Context,tx:WorkflowTransaction,id:string){
+ const raw=await tx.get(localWriterUsePath(ctx,id));if(raw===null)return null;
+ if(!obj(raw)||raw.immutable!==true||!obj(raw.use)||raw.useDigest!==digest(raw.use))return error("Immutable writer use receipt missing or invalid.");
+ const u=raw.use as any;if(u.projectId!==ctx.projectId||u.actorUid!==ctx.actor.uid||u.proposalId!==id||!draftPattern.test(u.draftId)||!SHA256.test(u.draftDigest)||!SHA256.test(u.proofDigest)||u.scientificApproval!==false)return error("Writer use scope or digest invalid.");
+ return u as {projectId:string;actorUid:string;proposalId:string;proposalDigest:string;draftId:string;draftDigest:string;parentDraftId:string|null;proofDigest:string;usedAt:string;scientificApproval:false};
+}
+async function acceptedLocalWriterProof(ctx:Context,tx:WorkflowTransaction,r:any,proposalDigest:string,draftId:string,parentDraftId:string|null,assembled:Awaited<ReturnType<typeof assembleDraft>>,usedAt:string):Promise<LocalWriterUseProvenance>{
+ if(r.state!=="Proposed"||!r.binding||!r.candidate||!r.assembly||r.snapshot.sectionId!==assembled.sectionId||digest(safeWriterAssembly(assembled))!==digest(r.assembly))return error("Selected draft does not match exact accepted writer arrangement and evidence.");
+ const data=await exactGatewayOutput(tx,ctx.projectId,ctx.actor.uid,r.binding,"section-writer");
+ if(digest(data)!==digest(r.candidate))return error("Exact writer gateway output no longer valid.");
+ const keys=r.snapshot.claimIds.map((_:unknown,i:number)=>"c"+(i+1)),ordered=validateLocalWriterOrder(data,keys).orderedClaimKeys.map(k=>r.snapshot.claimIds[Number(k.slice(1))-1]);
+ if(digest(ordered)!==digest(assembled.claimIds))return error("Exact model-ordered approved claim selection required.");
+ const review=await tx.get(localWriterPath(ctx,r.id)+"/decisions/review");
+ if(!obj(review)||review.id!==r.id||review.projectId!==ctx.projectId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.proposalDigest!==proposalDigest||review.decision!=="Accepted"||review.scientificApproval!==false||review.sourceMutation!==false||typeof review.reviewedAt!=="string")return error("Separate current owner acceptance of exact arrangement required.");
+ const rawDisp=await tx.get(dispositionPath(ctx.projectId,r.binding.traceId)),disp=parseAiDisposition(rawDisp);
+ if(!disp||disp.projectId!==ctx.projectId||disp.actorUid!==ctx.actor.uid||disp.actorEmail!==ctx.actor.email||disp.domain!=="literature-arrangement"||disp.domainId!==r.id||disp.proposalDigest!==proposalDigest||disp.humanDecisionDigest!==digest(review)||disp.decision!=="Accepted"||disp.traceId!==r.binding.traceId||disp.eventId!==r.binding.eventId||disp.artifactId!==r.binding.artifactId||disp.artifactDigest!==r.binding.artifactDigest)return error("Exact attributable arrangement acceptance receipt required.");
+ const event=await tx.get("projects/"+ctx.projectId+"/aiGatewayEvents/"+r.binding.eventId),attempt=await tx.get("projects/"+ctx.projectId+"/aiGatewayAttempts/"+r.binding.traceId);
+ if(!obj(event)||!obj(attempt)||!obj(attempt.attempt)||event.provider!=="local-general-llm"||event.model!==r.model||event.promptVersion!=="local-exact-claim-arrangement-v1"||event.responseSchemaId!=="local-claim-permutation-v1"||typeof event.eventDigest!=="string"||typeof attempt.attempt.requestDigest!=="string"||!obj(event.usage))return error("Exact local model/prompt/usage record required.");
+ const {promptTokens,outputTokens,totalTokens}=event.usage as any;
+ if(![promptTokens,outputTokens,totalTokens].every(x=>Number.isSafeInteger(x)&&x>=0)||outputTokens<1||promptTokens+outputTokens!==totalTokens)return error("Actual complete local token usage required for AI-linked draft.");
+ return {version:"accepted-local-arrangement-use-v1",proposalId:r.id,proposalDigest,acceptanceDigest:digest(review),dispositionDigest:digest(disp),sourceSnapshotDigest:digest(r.snapshot),orderedClaimIds:ordered,sectionId:assembled.sectionId,draftId,parentDraftId,assemblyDigest:digest(assembled),gateway:{traceId:r.binding.traceId,eventId:r.binding.eventId,artifactId:r.binding.artifactId,artifactDigest:r.binding.artifactDigest,requestDigest:String(attempt.attempt.requestDigest),eventDigest:String(event.eventDigest),model:String(event.model),provider:"local-general-llm",promptVersion:String(event.promptVersion),responseSchemaId:String(event.responseSchemaId),usage:{promptTokens,outputTokens,totalTokens}},actorUid:ctx.actor.uid,acceptedAt:String(review.reviewedAt),usedAt,scientificApproval:false};
+}
+async function authorizeLocalWriterUse(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,draftId:string,parentDraftId:string|null,assembled:Awaited<ReturnType<typeof assembleDraft>>,usedAt:string){
+ const {r,proposalDigest}=await loadLocalWriter(ctx,tx,id);if(proposalDigest!==expectedDigest)return error("Exact writer proposal digest mismatch.");
+ if(await readLocalWriterUse(ctx,tx,id))return error("Accepted writer arrangement already used; create a fresh proposal.","OPERATION_IDENTITY_CONFLICT");
+ await verifyLocalWriter(ctx,tx,r);
+ return acceptedLocalWriterProof(ctx,tx,r,proposalDigest,draftId,parentDraftId,assembled,usedAt);
+}
+async function verifyConsumedLocalWriter(ctx:Context,tx:WorkflowTransaction,d:DraftDocument,assembled:Awaited<ReturnType<typeof assembleDraft>>){
+ const proof=d.localWriterProvenance;if(!proof||proof.version!=="accepted-local-arrangement-use-v1"||proof.draftId!==d.id||proof.parentDraftId!==d.parentDraftId||proof.sectionId!==d.sectionId||proof.usedAt!==d.createdAt)return error("AI-linked draft use proof scope invalid.");
+ const {r,proposalDigest}=await loadLocalWriter(ctx,tx,proof.proposalId),use=await readLocalWriterUse(ctx,tx,proof.proposalId);
+ if(!use||use.draftId!==d.id||use.draftDigest!==digest(d)||use.proposalDigest!==proposalDigest||proof.proposalDigest!==proposalDigest||use.parentDraftId!==d.parentDraftId||use.usedAt!==d.createdAt||use.proofDigest!==digest(proof))return error("Exact immutable writer use receipt no longer matches draft.");
+ // The proposal's original head is intentionally superseded by this draft.
+ // Revalidate actual assembled evidence and exact model/acceptance proof instead.
+ const current=await acceptedLocalWriterProof(ctx,tx,r,proposalDigest,d.id,d.parentDraftId,assembled,d.createdAt);
+ if(digest(proof)!==digest(current))return error("AI-linked draft writer provenance changed.");
+}
+
+export async function inspectLocalWriterUseBinding(ctx:Context,tx:WorkflowTransaction,d:AiDispositionRecord){
+ try{const use=await readLocalWriterUse(ctx,tx,d.domainId);if(!use||use.proposalDigest!==d.proposalDigest||d.decision!=="Accepted")return null;return {usedDraftId:use.draftId,usedDraftDigest:use.draftDigest,useProofDigest:use.proofDigest};}catch{return null;}
+}

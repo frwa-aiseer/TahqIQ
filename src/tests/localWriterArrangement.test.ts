@@ -14,3 +14,10 @@ it("writer pre-call consent rejects private scope, raw upload, cloud and wrong i
  expect(()=>assertLocalWriterConsent({...p,dataSensitivity:"Confidential"},a,body)).toThrow();
  expect(()=>assertLocalWriterConsent(p,a,{...body,confirmedLocalProcessing:false})).toThrow();
 });
+
+import {governedAuditScope} from "../server/governedOperationAudit";
+it("AI-linked manuscript draft creates scoped audit only when explicit writer proposal selected; manual request unchanged",()=>{
+ const actor={uid:"owner",email:"owner@example.invalid",role:"Owner" as const},route="/api/projects/p/manuscript/draft";
+ expect(governedAuditScope("p",actor,route,{draftKey:"manual-key"})).toBeUndefined();
+ expect(governedAuditScope("p",actor,route,{writerProposalId:"writer-"+ "a".repeat(48)})).toMatchObject({projectId:"p",actorUid:"owner",action:"AI_ARRANGEMENT_USED_IN_DRAFT",entityType:"LiteratureDraft",route:"manuscript/draft"});
+});

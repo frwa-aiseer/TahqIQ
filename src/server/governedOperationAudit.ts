@@ -36,6 +36,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "systematic-review/resolve-fulltext":["SYSTEMATIC_FULLTEXT_RESOLVED","SystematicReview"],
  "empirical/gap-save":["EMPIRICAL_GAP_QUESTION_REVIEWED","EmpiricalGap"],
  "systematic-review/gap-save":["SYSTEMATIC_GAP_REVIEWED","SystematicGap"],
+ "manuscript/draft":["AI_ARRANGEMENT_USED_IN_DRAFT","LiteratureDraft"],
  "manuscript/local-writer-decide":["AI_ARTIFACT_DISPOSITIONED","LiteratureArrangement"],
  "manuscript/review":["ARTIFACT_REVIEWED","LiteratureDraft"],
  "manuscript/methods-review":["ARTIFACT_REVIEWED","MethodsDraft"],
@@ -65,7 +66,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/formats":["EXPORT_RECORDED","ReviewExportJob"],
 };
 export function governedAuditScope(projectId:string,actor:{uid:string;email:string|null;role:ProjectRole},route:string,body:unknown):AuditScope|undefined{
- const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec)return;
+ const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec||name==="manuscript/draft"&&!(body&&typeof body==="object"&&Object.hasOwn(body,"writerProposalId")))return;
  if(!actor.email)throw Error("Authenticated attributable audit actor required.");
  // Entity ID is accepted ONLY for grouping a successful server-validated export;
  // actual before/after authoritative reads and result receipt are hashed.
@@ -87,7 +88,7 @@ function extractReceiptFacts(v:unknown,rationales:Set<string>,ids:Set<string>,de
   }
   // Only known immutable decision wrappers, never raw scientific payload, corpus,
   // prompts, model responses or arbitrary client data.
-  if(["review","approval","receipt","disposition","declaration","record","job","attestation","withdrawal","transition"].includes(key))extractReceiptFacts(val,rationales,ids,depth+1);
+  if(["review","approval","receipt","disposition","declaration","record","job","attestation","withdrawal","transition","use","draft","localWriterProvenance","gateway"].includes(key))extractReceiptFacts(val,rationales,ids,depth+1);
  }
 }
 export type AuditMutation={path:string;before:unknown;after:unknown;operation:"create"|"set"};
@@ -97,7 +98,7 @@ export function buildGovernedAuditEvent(scope:AuditScope,mutations:AuditMutation
  if(scope.exportRead&&readResult){extractReceiptFacts(readResult,rationales,ids);for(const r of validatedReads){extractReceiptFacts(r.value,rationales,ids);ids.add(r.path.split("/").at(-1)!);}}
  const entities=mutations.map(m=>({receiptPath:m.path,operation:m.operation,before:summary(m.before,digest),after:summary(m.after,digest)}));
  const logicalKeys:Record<string,string[]>={ProjectMember:["targetUid"],Claim:["claimId","id"],Source:["sourceId","id"],EvidencePassage:["evidenceId","id"],AnalysisInput:["analysisId","id"],AnalysisOutput:["analysisId","id"],ResultsDraft:["draftId","id"],ReviewPackage:["packageId","id"],ReviewExportJob:["exportId","id"],AuthorAttestation:["authorUid","id"],EthicsScope:["receiptDigest","packageId"],AiArtifact:["artifactId","proposalId","id"]};
- const candidates=mutations.flatMap(m=>obj(m.after)?[m.after,...["approval","review","record","job","disposition","receipt","attestation"].flatMap(k=>obj(m.after)&&obj(m.after[k])?[m.after[k] as Record<string,unknown>]:[])]:[]);
+ const candidates=mutations.flatMap(m=>obj(m.after)?[m.after,...["approval","review","record","job","disposition","receipt","attestation","use","draft"].flatMap(k=>obj(m.after)&&obj(m.after[k])?[m.after[k] as Record<string,unknown>]:[])]:[]);
  const logical=(logicalKeys[scope.entityType]??["draftId","proposalId","reviewId","id"]).flatMap(k=>candidates.flatMap(c=>typeof c[k]==="string"&&c[k]!==scope.projectId?[c[k] as string]:[]))[0];
  const entityId=scope.entityId??logical??mutations[0]?.path.split("/").at(-1)??id;
  const event={schemaVersion:1,id,projectId:scope.projectId,actor:{uid:scope.actorUid,email:scope.actorEmail,role:scope.actorRole},action:scope.action,entityType:scope.entityType,entityId,route:scope.route,timestamp,rationale:[...rationales].slice(0,8).join("\n")||"System record of exact server-validated "+scope.action.toLowerCase().replace(/_/g," ")+". No independent scientific approval.",evidenceIds:[...ids].slice(0,100),before:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.before})),...validatedReads.map(r=>({receiptPath:r.path,state:summary(r.value,digest)}))],after:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.after})),...(scope.exportRead&&readResult?[{receiptPath:entityId,state:{digest:digest(readResult),status:"Generated review-only bytes"}}]:[])],...(scope.exportRead&&readResult?{exportResultDigest:digest(readResult),generationOnly:true}:{}),immutable:true,trustedServerCreated:true,publicationReady:false};

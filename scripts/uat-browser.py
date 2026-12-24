@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==1 and known["currentRejected"]==1 and known["modelFailed"]==1
+        if mode=="quantitative":assert known["currentAccepted"]==2 and known["currentRejected"]==1 and known["modelFailed"]==1 and known["historicalDispositions"]==1
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
             supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
@@ -371,24 +371,6 @@ def ui_literature(page,project,title,claims):
     for claim in claims:
         panel.get_by_text(claim,exact=True).locator("xpath=..").get_by_role("checkbox").check()
     expect(panel.get_by_role("button",name="Assemble exact draft")).to_be_disabled()
-    writer_id=None
-    if project==OWNER and len(claims)==2:
-        before=api(page,project,"publication/sections",{})["sections"]
-        local=panel.get_by_role("region",name="Local evidence-bound writing proposal")
-        expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
-        local.get_by_label("I authorize local-only processing",exact=False).check();local.get_by_role("button",name="Request evidence-bound arrangement").click()
-        expect(local.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
-        writer_id=local.get_by_label("Recover writing proposal ID").input_value()
-        proposal=api(page,project,"manuscript/local-writer-inspect",{"id":writer_id});asa=proposal["assembly"]
-        assert proposal["current"] and set(asa["claimIds"])==set(claims) and all(asa["text"][sp["start"]:sp["end"]]==sp["text"] and sp["citationLabels"] and sp["directEvidence"] for sp in asa["spans"]) and "exactPassage" not in json.dumps(asa)
-        assert "The experiment concerns crop irrigation." in asa["text"] and "The synthetic fixture recorded 12 plot labels." in asa["text"]
-        api(page,project,"manuscript/local-writer-decide",{"id":writer_id,"proposalDigest":"0"*64,"decision":"Accepted","confirmedArrangementOnly":True,"rationale":"Synthetic exact claim order only."},403)
-        local.get_by_label("I reviewed the exact claim arrangement only",exact=False).check();local.get_by_label("Arrangement disposition rationale").fill("Synthetic exact claim order reviewed only; no manuscript change.");local.get_by_role("button",name="Accept arrangement only").click()
-        expect(local.get_by_text("· Accepted",exact=False)).to_be_visible(timeout=30000)
-        after=api(page,project,"publication/sections",{})["sections"];assert after==before
-        ledger=api(page,project,"ai-ledger/inspect",{});assert any(x["agentId"]=="section-writer" and x["humanDecision"]["domain"]=="literature-arrangement" and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger["rows"])
-        expect(local.get_by_role("button",name="Load accepted order for separate draft")).to_be_enabled()
-        check("actual evidence-grounded local writer arrangement, literal citations and separate human acceptance; canonical head unchanged",True)
     panel.get_by_label("I selected exact approved claims",exact=False).check()
     panel.get_by_role("button",name="Assemble exact draft").click()
     expect(panel.get_by_text("Exact literature claim draft saved.",exact=False)).to_be_visible(timeout=30000)
@@ -400,7 +382,6 @@ def ui_literature(page,project,title,claims):
     expect(panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
     result=api(page,project,"manuscript/inspect",{"draftId":did})
     check("actual "+title+" Introduction UI exact claims only; five other section selectors deny legacy literature injection",result["current"] and result["draft"]["claimIds"]==claims and result["review"]["manuscriptApproved"] is False)
-    if writer_id: result["writerProposalId"]=writer_id
     return result
 
 def ui_results(page,project,approval):
@@ -836,13 +817,38 @@ with sync_playwright() as pw:
         gap_state=api(a,OWNER,"empirical/gap-inspect",{});gapid=gap_state["current"]["receipt"]["id"]
         check("actual empirical evidence-scoped no-established-gap decision and reaffirmed current question, exact source no raw passage",gapid.startswith("empgap-") and gap_state["current"]["receipt"]["assembly"]["evidence"][0]["evidenceId"]==eid and "exactPassage" not in json.dumps(gap_state))
         ld=ui_literature(a,OWNER,"UAT Owner Synthetic Research",[claim,numclaim])
-        writer_id=ld["writerProposalId"];historical=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});assert historical["current"] is False and historical["assembly"] is None
-        api(b,OWNER,"manuscript/local-writer-inspect",{"id":writer_id},403)
-        api(a,OWNER,"manuscript/local-writer-generate",{"sectionId":"optional-literature-review-v1","claimIds":[claim,numclaim],"requestKey":"uat-writer-wrong-section","confirmedLocalProcessing":True,**version(a)},403)
-        check("actual local writer receipt becomes historical after separate canonical draft; outsider and wrong-section claim denied",True)
         oldld=ld
-        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
-        api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic revised literature draft reviewed",**version(a)})
+        writer_panel=a.get_by_role("region",name="Governed manuscript drafting");writer_panel.get_by_role("button",name="Create separate revision").click()
+        before=api(a,OWNER,"publication/sections",{})["sections"]
+        local=writer_panel.get_by_role("region",name="Local evidence-bound writing proposal")
+        expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
+        local.get_by_label("I authorize local-only processing",exact=False).check();local.get_by_role("button",name="Request evidence-bound arrangement").click()
+        expect(local.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
+        writer_id=local.get_by_label("Recover writing proposal ID").input_value();proposal=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});asa=proposal["assembly"];assert proposal["current"] and set(asa["claimIds"])=={claim,numclaim} and all(asa["text"][sp["start"]:sp["end"]]==sp["text"] and sp["citationLabels"] and sp["directEvidence"] for sp in asa["spans"]) and "exactPassage" not in json.dumps(asa)
+        assert "The experiment concerns crop irrigation." in asa["text"] and "The synthetic fixture recorded 12 plot labels." in asa["text"]
+        writer_request={"draftKey":"uat-writer-unaccepted","sectionId":"sec-2","claimIds":asa["claimIds"],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,"writerProposalId":writer_id,"writerProposalDigest":proposal["proposalDigest"],**version(a)}
+        api(a,OWNER,"manuscript/draft",writer_request,403)
+        api(a,OWNER,"manuscript/local-writer-decide",{"id":writer_id,"proposalDigest":"0"*64,"decision":"Accepted","confirmedArrangementOnly":True,"rationale":"Synthetic exact claim arrangement."},403)
+        local.get_by_label("I reviewed the exact claim arrangement only",exact=False).check();local.get_by_label("Arrangement disposition rationale").fill("Synthetic exact arranged claim order accepted; new draft still requires review.");local.get_by_role("button",name="Accept arrangement only").click();expect(local.get_by_text("· Accepted",exact=False)).to_be_visible(timeout=30000)
+        assert api(a,OWNER,"publication/sections",{})["sections"]==before
+        api(a,OWNER,"manuscript/draft",{**writer_request,"draftKey":"uat-writer-wrong-selection","claimIds":list(reversed(asa["claimIds"]))},403)
+        api(a,OWNER,"manuscript/draft",{**writer_request,"draftKey":"uat-writer-forged-proof","writerProposalDigest":"0"*64},403)
+        api(a,OWNER,"manuscript/draft",{**writer_request,"draftKey":"uat-writer-wrong-parent","parentDraftId":None},409)
+        api(b,OWNER,"manuscript/draft",writer_request,403);api(b,OWNER,"manuscript/local-writer-inspect",{"id":writer_id},403)
+        api(a,OWNER,"manuscript/local-writer-generate",{"sectionId":"optional-literature-review-v1","claimIds":[claim,numclaim],"requestKey":"uat-writer-wrong-section","confirmedLocalProcessing":True,**version(a)},403)
+        local.get_by_role("button",name="Load accepted order for separate draft").click();expect(writer_panel.get_by_text("Selected accepted AI arrangement:",exact=False)).to_be_visible()
+        expect(writer_panel.get_by_role("button",name="Assemble exact draft")).to_be_disabled()
+        writer_panel.get_by_label("I selected exact approved claims",exact=False).check();writer_panel.get_by_role("button",name="Assemble exact draft").click();expect(writer_panel.get_by_text("AI arrangement use recorded",exact=False)).to_be_visible(timeout=30000)
+        new_id=writer_panel.get_by_label("Recover draft ID").input_value();ld=api(a,OWNER,"manuscript/inspect",{"draftId":new_id});proof=ld["draft"]["localWriterProvenance"]
+        assert ld["review"] is None and ld["current"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"] and ld["draft"]["claimIds"]==asa["claimIds"] and ld["draft"]["text"]==asa["text"] and proof["proposalId"]==writer_id and proof["proposalDigest"]==proposal["proposalDigest"] and proof["draftId"]==new_id and proof["gateway"]["promptVersion"]=="local-exact-claim-arrangement-v1" and proof["gateway"]["usage"]["totalTokens"]>0 and proof["scientificApproval"] is False
+        api(a,OWNER,"manuscript/export-draft",{"draftId":new_id,"draftDigest":ld["draftDigest"]},403)
+        consumed=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});assert consumed["state"]=="Consumed" and consumed["current"] and consumed["usedDraftId"]==new_id and consumed["assembly"] is None
+        writer_use_ledger=api(a,OWNER,"ai-ledger/inspect",{});assert any(x["agentId"]=="section-writer" and x["humanDecision"]["domain"]=="literature-arrangement" and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] and x["humanDecision"]["usedDraftId"]==new_id and x["humanDecision"]["usedDraftDigest"]==ld["draftDigest"] for x in writer_use_ledger["rows"])
+        writer_panel.get_by_label("I independently reviewed the exact draft",exact=False).check();writer_panel.get_by_label("Review rationale").fill("Synthetic AI order and literal evidence independently reviewed.");writer_panel.get_by_role("button",name="Record independent review").click();expect(writer_panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
+        ld=api(a,OWNER,"manuscript/inspect",{"draftId":new_id});assert ld["review"]["manuscriptApproved"] is False and ld["draft"]["localWriterProvenance"]==proof
+        reviewed_export=api(a,OWNER,"manuscript/export-draft",{"draftId":new_id,"draftDigest":ld["draftDigest"]});assert reviewed_export["export"]["draft"]["localWriterProvenance"]==proof
+        api(a,OWNER,"manuscript/draft",{**writer_request,"draftKey":"uat-writer-reuse","parentDraftId":new_id},409)
+        check("actual accepted local model arrangement one-use canonical revision, exact AI provenance, separate review/ledger and unaccepted/forged/changed selection/role/reuse denies",True)
         historical_ld=api(a,OWNER,"manuscript/inspect",{"draftId":oldld["draft"]["id"]})
         api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
         check("actual concurrent stale manuscript parent denied, immutable old reviewed draft historical",historical_ld["current"] is False and historical_ld["draftDigest"]==oldld["draftDigest"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"])
@@ -985,6 +991,8 @@ with sync_playwright() as pw:
             download=item.value;download.save_as(str(OUT/("synthetic-review."+ext)))
         manifest=json.loads((OUT/"synthetic-review.json").read_text())
         check("actual browser downloaded review Markdown and manifest, verified hashes and selected sections",manifest["publicationReady"] is False and [x["kind"] for x in manifest["selectedSections"]]==["Abstract","Literature","Methods","Results","Discussion","Conclusion"] and hashlib.sha256((OUT/"synthetic-review.md").read_bytes()).hexdigest()==manifest["manuscriptSha256"])
+        assert next(x for x in manifest["selectedSections"] if x["kind"]=="Literature")["localWriterProvenance"]==proof
+        check("actual downloaded review manifest carries exact AI writer use proof, prompt and token usage",True)
         check("package avoids raw fixture dataset and passage and binds author-reviewed empirical gap", "score,group" not in json.dumps(manifest) and "exactPassage" not in json.dumps(manifest) and gapid in json.dumps(manifest) and "not established from the selected bounded source evidence" in (OUT/"synthetic-review.md").read_text())
         pub.screenshot(path=str(OUT/"publication-review.png"))
         # Authenticated server-only private file path: real Firebase browser token and Admin GCS emulator.
@@ -1150,7 +1158,8 @@ with sync_playwright() as pw:
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
         assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
         assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger_read["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Rejected" and x["humanDecision"]["current"] for x in ledger_read["rows"])
-        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_be_visible()
+        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(2)
+        expect(lg.get_by_text("Used once in draft "+new_id,exact=False)).to_be_visible()
         expect(lg.get_by_text("Human: Rejected · Current exact domain decision",exact=False)).to_be_visible()
         assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
         api(b,OWNER,"ai-ledger/inspect",{},403);api(a,OWNER,"ai-ledger/inspect",{"forged":True},400)
@@ -1435,6 +1444,12 @@ with sync_playwright() as pw:
         api(a,OWNER,"analysis/revoke",{"id":comparison_runs[-1]["run"],"rationale":"Withdraw synthetic exact numeric field evidence after verified export."})
         api(a,OWNER,"publication/export",previous,403)
         check("actual newer Results package revocation blocks named field export; prior superseded package already blocked",True)
+        api(a,OWNER,"agents/literature-retrieval/revoke",{"proposalOperationId":op,"reason":"Synthetic source access withdrawn after review export."})
+        consumed_stale=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});assert consumed_stale["state"]=="Consumed" and not consumed_stale["current"] and consumed_stale["assembly"] is None and consumed_stale["usedDraftId"]==new_id
+        assert api(a,OWNER,"manuscript/inspect",{"draftId":new_id})["current"] is False
+        api(a,OWNER,"manuscript/export-draft",{"draftId":new_id,"draftDigest":ld["draftDigest"]},403)
+        check("actual revoked source invalidates AI-linked current draft and future export while retaining historical use receipt",True)
+
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.

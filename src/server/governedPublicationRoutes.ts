@@ -12,7 +12,7 @@ import {OUTLET_REQUIREMENT_FIELDS,OUTLET_REQUIREMENT_LABELS,validateOutletRequir
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {assertTrustedBootstrap,validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import {publicationRoot,readPublicationDraftHead} from "./publicationDraftHeads";
-import {resolvePublicationLiteratureDraft} from "./literatureRetrievalRoutes";
+import {resolvePublicationLiteratureDraft,type LocalWriterUseProvenance} from "./literatureRetrievalRoutes";
 import {resolvePublicationResultDraft} from "./governedAnalysisRoutes";
 type Context={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"UNAUTHORIZED_SCOPE"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"OPERATION_IDENTITY_CONFLICT"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
@@ -156,7 +156,7 @@ type Selection={sectionId:string;kind:"Literature"|"Results"|"Methods"|"Discussi
 /** A distinct Literature Review is an optional supplement; it must never substitute for the Introduction in a complete canonical package. Existing non-optional section aliases are preserved. */
 export function hasCanonicalSixReviewSections(sections:readonly {kind:string;title:string}[]){return sections.length===6&&["Abstract","Literature","Methods","Results","Discussion","Conclusion"].every(k=>sections.filter(s=>s.kind===k).length===1)&&!sections.some(s=>s.kind==="Literature"&&isDistinctLiteratureReview(s.title));}
 type Blocker={key:string;status:"Hold"|"Needs review";detail:string;action:string};
-type SafeSection={sectionId:string;title:string;order:number;kind:Selection["kind"];draftId:string;draftDigest:string;reviewDigest:string;textSha256:string;wordCount:number;citations:unknown[];evidenceLinks:unknown[];limitations:string[];numericEvidence:ReturnType<typeof deriveNumericEvidence>};
+type SafeSection={sectionId:string;title:string;order:number;kind:Selection["kind"];draftId:string;draftDigest:string;reviewDigest:string;textSha256:string;wordCount:number;citations:unknown[];evidenceLinks:unknown[];limitations:string[];numericEvidence:ReturnType<typeof deriveNumericEvidence>;localWriterProvenance?:LocalWriterUseProvenance};
 function md(s:string){
  // Escaping preserves rendered wording but prevents raw HTML, Markdown links or embedded instructions.
  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/[\\`*_\[\]{}#|!]/g,"\\$&").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,"�");
@@ -242,7 +242,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    if(d.sectionId!==s.id)return fail("Selected literature draft belongs to a different section.");
    const citations=d.citations.map(c=>({...c,...(systematic?{sourceScope:s.id}:{})})),evidenceLinks=d.spans.map(span=>({sentenceId:span.sentenceId,start:span.start,end:span.end,claimId:span.claimId,claimDigest:span.claimDigest,claimProposalId:span.claimProposalId,citationLabels:span.citationLabels,directEvidence:span.directEvidence.map(safeEvidence),contextEvidence:span.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}));
    exactReviewText?.set(s.id,d.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations,...(d.localWriterProvenance?{localWriterProvenance:d.localWriterProvenance}:{}),numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped literature citations\n\n`+d.citations.map(c=>`- ${md("["+c.label+"]")} ${md(c.authors.join(", "))} (${c.year??"year unavailable"}). ${md(c.title)}. ${md(c.venue)}. DOI: ${md(c.doi)}`).join("\n")+"\n\n");
   }else if((selection.kind==="Methods"||selection.kind==="Results")&&selection.draftId.startsWith("sysdraft-")){
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("systematic",selection.draftId,selection.draftDigest,()=>resolvePublicationSystematicDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp));
