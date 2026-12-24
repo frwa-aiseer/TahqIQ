@@ -1,3 +1,4 @@
+import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, type RegistryCheck } from "./governedSourceRegistry";
@@ -337,12 +338,23 @@ export async function inspectGovernedLiteratureDocument(ctx:Context,body:unknown
     return {status:"indexed",document:documentSummary(doc)};
   });
 }
+type SystematicProof=Awaited<ReturnType<typeof requireCurrentIncludedSystematicReport>>;
+async function systematicProof(ctx:Context,tx:WorkflowTransaction,doc:CorpusDocument,timestamp:string):Promise<SystematicProof|null>{
+ const p=await currentProject(ctx,tx);
+ if(p.projectType!=="Systematic review")return null;
+ const proof=await requireCurrentIncludedSystematicReport(ctx,tx,{proposalOperationId:doc.proposalOperationId,sourceId:doc.sourceId,returnedSourceId:doc.returnedSourceId,sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,documentId:doc.documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkCount:doc.chunks.length});
+ await verifyGovernedSourceApproval(ctx,tx,doc.proposalOperationId,doc.sourceId,timestamp);
+ return proof;
+}
+const passageKey=(documentId:string,chunkId:string,proof:SystematicProof|null)=>digest({documentId,chunkId,...(proof?{systematicProof:proof}:{})});
 export async function queryGovernedLiteratureEvidence(ctx:Context,body:unknown){
   if(!exact(body,["proposalOperationId","documentIds","query","limit"]) || !Array.isArray(body.documentIds) || body.documentIds.length<1 || body.documentIds.length>8 || !body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id)) || new Set(body.documentIds).size!==body.documentIds.length || !text(body.query) || !Number.isSafeInteger(body.limit) || Number(body.limit)<1 || Number(body.limit)>10)return error("Provide up to eight indexed document IDs, query, and 1–10 result limit.","INVALID_OPERATION_REQUEST");
   const op=operation(body.proposalOperationId);
   return requireStore(ctx).transaction(async tx=>{
+    await currentProject(ctx,tx);
     const documents:CorpusDocument[]=[];
     for(const id of body.documentIds as string[])documents.push(await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id))));
+    for(const doc of documents)await systematicProof(ctx,tx,doc,new Date().toISOString());
     const chunks=documents.flatMap(doc=>doc.chunks);
     const results=retrieveEvidence(body.query as string,chunks,[],{projectId:ctx.projectId},Number(body.limit)).map(hit=>{
       const doc=documents.find(d=>d.chunks.some(c=>c.chunkId===hit.chunkId))!,chunk=doc.chunks.find(c=>c.chunkId===hit.chunkId)!;
@@ -356,10 +368,11 @@ export async function reviewGovernedLiteraturePassage(ctx:Context,body:unknown,n
   const op=operation(body.proposalOperationId),documentId=body.documentId as string;
   return requireStore(ctx).transaction(async tx=>{
     const doc=await validatedDocument(ctx,tx,op,documentId,await tx.get(documentPath(ctx,documentId)));
+    const proof=await systematicProof(ctx,tx,doc,now());
     const chunk=doc.chunks.find(c=>c.chunkId===body.chunkId);if(!chunk)return error("Passage is not in the exact indexed document.");
-    const path=`${root(ctx.projectId)}/literaturePassageReviews/${digest({documentId,chunkId:chunk.chunkId})}`;
+    const path=`${root(ctx.projectId)}/literaturePassageReviews/${passageKey(documentId,chunk.chunkId,proof)}`;
     const prior=await tx.get(path);
-    const record={projectId:ctx.projectId,proposalOperationId:op,documentId,sourceId:doc.sourceId,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,exactPassage:chunk.text,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),...(chunk.page!==undefined?{page:chunk.page}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,receiptDigest:doc.receiptDigest,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,decision:body.decision,rationale:String(body.rationale).trim(),reviewedAt:now(),verification:"Needs Review",immutable:true};
+    const record={projectId:ctx.projectId,proposalOperationId:op,documentId,sourceId:doc.sourceId,...(proof?{systematicProof:proof}:{}),chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,exactPassage:chunk.text,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),...(chunk.page!==undefined?{page:chunk.page}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,receiptDigest:doc.receiptDigest,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,decision:body.decision,rationale:String(body.rationale).trim(),reviewedAt:now(),verification:"Needs Review",immutable:true};
     if(prior!==null){
       // R03d text reviews predate chunk hashes; compare a derived legacy hash
       // without rewriting the immutable prior record or promoting verification.
@@ -459,16 +472,16 @@ export async function approveGovernedPassageEvidence(ctx:Context,body:unknown,no
   return requireStore(ctx).transaction(async tx=>{
     const doc=await validatedDocument(ctx,tx,op,documentId,await tx.get(documentPath(ctx,documentId))),chunk=doc.chunks.find(c=>c.chunkId===body.chunkId);
     if(!chunk||body.expectedDocumentHash!==doc.documentHash||body.expectedChunkHash!==hashBytes(Buffer.from(chunk.text,"utf8")))return error("Exact indexed passage/document hash mismatch.");
-    const source=await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp),project=source.project;
-    const review=await tx.get(`${root(ctx.projectId)}/literaturePassageReviews/${digest({documentId,chunkId:chunk.chunkId})}`);
-    if(!obj(review)||review.projectId!==ctx.projectId||review.proposalOperationId!==op||review.documentId!==documentId||review.sourceId!==doc.sourceId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.decision!=="Relevant"||review.documentHash!==doc.documentHash||review.documentVersion!==doc.documentVersion||review.chunkId!==chunk.chunkId||review.exactPassage!==chunk.text||review.sourceLocation!==chunk.surroundingContext.sourceLocation||review.characterStart!==chunk.surroundingContext.characterStart||review.characterEnd!==chunk.surroundingContext.characterEnd||review.receiptDigest!==doc.receiptDigest||review.immutable!==true || (review.chunkHash!==undefined&&review.chunkHash!==body.expectedChunkHash))return error("Exact immutable positive relevance review required.");
-    const evidenceId=`evidence-${digest({projectId:ctx.projectId,documentId,chunkId:chunk.chunkId}).slice(0,48)}`,path=`${root(ctx.projectId)}/passageEvidenceApprovals/${evidenceId}`,prior=await tx.get(path),transitionId=`passage-verified-${digest(evidenceId).slice(0,48)}`;
-    if(prior!==null){const existing=(project.evidenceRecords||[]).find(e=>e.evidenceId===evidenceId);if(!obj(prior)||prior.projectId!==ctx.projectId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||!existing||prior.evidenceDigest!==digest({...existing,linkedClaimIds:[]})||existing.verification!=="Researcher Verified")return error("Conflicting evidence approval receipt.","OPERATION_IDENTITY_CONFLICT");const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${transitionId}`);if(!obj(audit)||audit.projectId!==ctx.projectId||audit.entityId!==evidenceId||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit invalid.");return {status:"verified",evidence:existing,replayed:true,projectVersion:project.version||1};}
+    const source=await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp),project=source.project,proof=await systematicProof(ctx,tx,doc,timestamp);
+    const review=await tx.get(`${root(ctx.projectId)}/literaturePassageReviews/${passageKey(documentId,chunk.chunkId,proof)}`);
+    if(!obj(review)||review.projectId!==ctx.projectId||review.proposalOperationId!==op||review.documentId!==documentId||review.sourceId!==doc.sourceId||review.actorUid!==ctx.actor.uid||review.actorEmail!==ctx.actor.email||review.decision!=="Relevant"||review.documentHash!==doc.documentHash||review.documentVersion!==doc.documentVersion||review.chunkId!==chunk.chunkId||review.exactPassage!==chunk.text||review.sourceLocation!==chunk.surroundingContext.sourceLocation||review.characterStart!==chunk.surroundingContext.characterStart||review.characterEnd!==chunk.surroundingContext.characterEnd||review.receiptDigest!==doc.receiptDigest||digest(review.systematicProof??null)!==digest(proof)||review.immutable!==true || (review.chunkHash!==undefined&&review.chunkHash!==body.expectedChunkHash))return error("Exact immutable positive relevance review required.");
+    const evidenceId=`evidence-${digest({projectId:ctx.projectId,documentId,chunkId:chunk.chunkId,...(proof?{systematicProof:proof}:{})}).slice(0,48)}`,path=`${root(ctx.projectId)}/passageEvidenceApprovals/${evidenceId}`,prior=await tx.get(path),transitionId=`passage-verified-${digest(evidenceId).slice(0,48)}`;
+    if(prior!==null){const existing=(project.evidenceRecords||[]).find(e=>e.evidenceId===evidenceId);if(!obj(prior)||prior.projectId!==ctx.projectId||prior.actorUid!==ctx.actor.uid||prior.rationale!==String(body.rationale).trim()||digest(prior.systematicProof??null)!==digest(proof)||!existing||prior.evidenceDigest!==digest({...existing,linkedClaimIds:[]})||existing.verification!=="Researcher Verified")return error("Conflicting evidence approval receipt.","OPERATION_IDENTITY_CONFLICT");const audit=await tx.get(`projects/${ctx.projectId}/stateTransitions/${transitionId}`);if(!obj(audit)||audit.projectId!==ctx.projectId||audit.entityId!==evidenceId||audit.actorUid!==ctx.actor.uid||audit.transitionType!=="GOVERNED_PASSAGE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Evidence approval audit invalid.");return {status:"verified",evidence:existing,replayed:true,projectVersion:project.version||1};}
     requireVersion(project,body);
     if((project.evidenceRecords||[]).some(e=>e.evidenceId===evidenceId))return error("Existing evidence ID lacks immutable approval receipt.");
     const evidence:EvidenceRecord=JSON.parse(JSON.stringify({evidenceId,sourceId:doc.sourceId,documentVersion:doc.documentVersion,documentHash:doc.documentHash,exactPassage:chunk.text,page:chunk.page!==undefined?String(chunk.page):undefined,section:chunk.section,paragraphOrChunkRef:chunk.chunkId,extractionMethod:"Researcher Selected",extractedBy:ctx.actor.uid,confidence:1,verification:"Researcher Verified",researcherReview:{status:"Verified",reviewedBy:ctx.actor.uid,reviewedAt:timestamp,notes:String(body.rationale).trim()},linkedClaimIds:[],createdAt:timestamp,updatedAt:timestamp,governedProvenance:{documentId,chunkHash:body.expectedChunkHash,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,sourceCheckId:source.checkId,receiptDigest:doc.receiptDigest,transitionId}}));
     const sealed=upgradeSeal(project,{...project,evidenceRecords:[...(project.evidenceRecords||[]),evidence]},transitionId,timestamp);
-    persistGovernedTransition(ctx,tx,project,sealed,transitionId,evidenceId,"GOVERNED_PASSAGE_VERIFIED",String(body.rationale).trim());tx.create(path,{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalOperationId:op,documentId,evidenceId,sourceId:doc.sourceId,transitionId,evidenceDigest:digest(evidence),rationale:String(body.rationale).trim(),approvedAt:timestamp});
+    persistGovernedTransition(ctx,tx,project,sealed,transitionId,evidenceId,"GOVERNED_PASSAGE_VERIFIED",String(body.rationale).trim());tx.create(path,{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalOperationId:op,documentId,evidenceId,sourceId:doc.sourceId,...(proof?{systematicProof:proof}:{}),transitionId,evidenceDigest:digest(evidence),rationale:String(body.rationale).trim(),approvedAt:timestamp});
     return {status:"verified",evidence,replayed:false,projectVersion:sealed.version};
   });
 }
@@ -481,7 +494,7 @@ const claimProposalPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/claimPr
 const claimDispositionPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/claimDispositions/${id}`;
 const claimConflictPath=(ctx:Context,claimText:string)=>`${root(ctx.projectId)}/claimConflictIndex/${digest(claimText.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US"))}`;
 type ProposedLink={evidenceId:string;relationship:ClaimEvidenceRelationship;rationale:string};
-type EvidenceBinding={evidenceId:string;sourceId:string;sourceTitle:string;sourceDoi?:string;documentId:string;documentHash:string;documentVersion:string;chunkId:string;chunkHash:string;sourceLocation:string;page?:string;section?:string;exactPassage:string;evidenceDigest:string;sourceCheckId:string;receiptDigest:string};
+type EvidenceBinding={evidenceId:string;sourceId:string;sourceTitle:string;sourceDoi?:string;documentId:string;documentHash:string;documentVersion:string;chunkId:string;chunkHash:string;sourceLocation:string;page?:string;section?:string;exactPassage:string;evidenceDigest:string;sourceCheckId:string;receiptDigest:string;systematicProof?:SystematicProof};
 async function claimEvidenceBinding(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,timestamp:string):Promise<EvidenceBinding>{
   if(project.trustedTransitionIntegrity?.schemaVersion!==2||!validateTrustedTransitionIntegrity(project).valid)return error("A valid v2 evidence integrity seal is required.");
   const evidence=(project.evidenceRecords||[]).filter(e=>e.evidenceId===id);
@@ -495,8 +508,9 @@ async function claimEvidenceBinding(ctx:Context,tx:WorkflowTransaction,project:P
   const doc=await validatedDocument(ctx,tx,op,v.documentId,await tx.get(documentPath(ctx,v.documentId)));
   const chunk=doc.chunks.find(c=>c.chunkId===e.paragraphOrChunkRef);
   if(!chunk||doc.sourceId!==e.sourceId||doc.documentHash!==e.documentHash||doc.documentVersion!==e.documentVersion||chunk.text!==e.exactPassage||hashBytes(Buffer.from(chunk.text,"utf8"))!==v.chunkHash||chunk.surroundingContext.sourceLocation!==v.sourceLocation||chunk.surroundingContext.characterStart!==v.characterStart||chunk.surroundingContext.characterEnd!==v.characterEnd||doc.receiptDigest!==v.receiptDigest||(chunk.page!==undefined?String(chunk.page):undefined)!==e.page||chunk.section!==e.section)return error("Exact original document, passage hash or location mismatch.");
-  const source=await verifyGovernedSourceApproval(ctx,tx,op,e.sourceId,timestamp);
-  return JSON.parse(JSON.stringify({evidenceId:id,sourceId:e.sourceId,sourceTitle:source.record.title,sourceDoi:source.record.doi,documentId:doc.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:chunk.chunkId,chunkHash:v.chunkHash,sourceLocation:v.sourceLocation,page:e.page,section:e.section,exactPassage:e.exactPassage,evidenceDigest:receipt.evidenceDigest,sourceCheckId:source.checkId,receiptDigest:v.receiptDigest}));
+  const source=await verifyGovernedSourceApproval(ctx,tx,op,e.sourceId,timestamp),proof=await systematicProof(ctx,tx,doc,timestamp);
+  if(digest(receipt.systematicProof??null)!==digest(proof))return error("Systematic evidence approval is not bound to the current included report decision; review and approve again.");
+  return JSON.parse(JSON.stringify({evidenceId:id,sourceId:e.sourceId,sourceTitle:source.record.title,sourceDoi:source.record.doi,documentId:doc.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:chunk.chunkId,chunkHash:v.chunkHash,sourceLocation:v.sourceLocation,page:e.page,section:e.section,exactPassage:e.exactPassage,evidenceDigest:receipt.evidenceDigest,sourceCheckId:source.checkId,receiptDigest:v.receiptDigest,...(proof?{systematicProof:proof}:{})}));
 }
 function assessProposedLinks(links:ProposedLink[]){
   const supports=links.filter(l=>l.relationship==="Supports").length,contradicts=links.filter(l=>l.relationship==="Contradicts").length,partial=links.filter(l=>l.relationship==="Partially Supports").length,contextual=links.filter(l=>l.relationship==="Contextual").length;
@@ -519,7 +533,7 @@ export async function proposeGovernedClaim(ctx:Context,body:unknown,now=()=>new 
   return requireStore(ctx).transaction(async tx=>{
     const project=await currentProject(ctx,tx) as unknown as ProjectState;
     const path=claimProposalPath(ctx,proposalId),prior=await tx.get(path);
-    if(prior!==null){const p=readClaimProposal(ctx,prior,proposalId);if(p.requestDigest!==requestDigest)return error("Proposal operation conflicts with existing claim proposal.","OPERATION_IDENTITY_CONFLICT");return {status:"proposed",proposal:p,replayed:true};}
+    if(prior!==null){const p=readClaimProposal(ctx,prior,proposalId);if(p.requestDigest!==requestDigest)return error("Proposal operation conflicts with existing claim proposal.","OPERATION_IDENTITY_CONFLICT");if(project.projectType==="Systematic review")await revalidateClaimProposal(ctx,tx,project,p,timestamp);return {status:"proposed",proposal:p,replayed:true};}
     requireVersion(project,body);
     const bound:ClaimProposal["links"]=[];for(const link of links)bound.push({...link,binding:await claimEvidenceBinding(ctx,tx,project,link.evidenceId,timestamp)});
     const reference=claimConflictPath(ctx,String(body.claimText)),existingConflict=await tx.get(reference);
@@ -649,6 +663,21 @@ async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:Pro
  // Disallow researcher text that attempts to embed citations/links in the generated citation field.
  if(/https?:\/\/|\b10\.\d{4,9}\//i.test(claim.claimText)||/\[\s*(?:S?\d+\s*(?:[,;–-]\s*S?\d+\s*)*)\]/i.test(claim.claimText))return error("Claim already contains an embedded URL, DOI or numbered citation; revise as plain exact claim wording.");
  return {claim,p,direct,context:p.links.filter(l=>l.relationship!=="Supports").map(l=>({relationship:l.relationship,binding:l.binding}))};
+}
+// Bounded descriptive coverage only. Uncovered included reports are workflow gaps, not research-literature gaps.
+export async function inspectSystematicEvidenceCoverage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,[]))return error("No client evidence or claim input accepted.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{
+ const p=await currentProject(ctx,tx) as unknown as ProjectState,review=await resolveCurrentIncludedSystematicReports(ctx,tx),timestamp=now();
+ const candidates=review.included.map(x=>({candidateId:x.proof.candidateId,documentId:x.document.documentId,documentHash:x.document.documentHash,sourceId:x.document.sourceId,registryCurrent:false,verifiedEvidenceIds:[] as string[],approvedClaimIds:[] as string[]}));
+ if(candidates.length>12||(p.evidenceRecords||[]).length>50||(p.claims||[]).length>30)return error("Coverage inspection bounded to 12 included reports, 50 evidence records and 30 claims; narrow the reviewed cohort.");
+ for(let i=0;i<candidates.length;i++){const x=candidates[i],doc=review.included[i].document;try{await verifyGovernedSourceApproval(ctx,tx,doc.proposalOperationId,doc.sourceId,timestamp);x.registryCurrent=true;}catch{/* held */}}
+ const currentEvidence=new Map<string,string>();
+ for(const e of p.evidenceRecords||[]){try{const b=await claimEvidenceBinding(ctx,tx,p,e.evidenceId,timestamp),x=candidates.find(v=>v.candidateId===b.systematicProof?.candidateId);if(x){x.verifiedEvidenceIds.push(e.evidenceId);currentEvidence.set(e.evidenceId,x.candidateId);}}catch{/* held, not counted */}}
+ const heldClaims:string[]=[];
+ for(const claim of p.claims||[]){try{const c=await approvedDraftClaim(ctx,tx,p,claim.id,claim.manuscriptSection,timestamp);for(const e of c.direct){const x=candidates.find(v=>v.candidateId===currentEvidence.get(e.evidenceId));if(x&&!x.approvedClaimIds.includes(claim.id))x.approvedClaimIds.push(claim.id);}}catch{heldClaims.push(claim.id);}}
+ return {status:"ok",reviewId:review.reviewId,stageDigest:review.stageDigest,resolutionDigest:review.resolutionDigest,reports:candidates,heldClaimIds:heldClaims,uncoveredReportCount:candidates.filter(x=>!x.verifiedEvidenceIds.length).length,unlinkedReportCount:candidates.filter(x=>!x.approvedClaimIds.length).length,method:"Deterministic workflow coverage of current included reports and exact approved claims; not scientific gap discovery or independent contradiction inference.",publicationReady:false};
+ });
 }
 async function assembleDraft(ctx:Context,tx:WorkflowTransaction,project:ProjectState,sectionId:string,claimIds:string[],timestamp:string){
  const section=draftingSection(project,sectionId),citations:DraftCitation[]=[],spans:DraftSpan[]=[],blocks:string[]=[];

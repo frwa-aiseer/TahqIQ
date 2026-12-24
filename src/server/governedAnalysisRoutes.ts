@@ -24,6 +24,7 @@ async function project(ctx:Context,tx:WorkflowTransaction){
  const p=await tx.get("projects/"+ctx.projectId);
  if(!obj(p)||p.id!==ctx.projectId||ctx.actor.role!=="Owner"||p.ownerUid!==ctx.actor.uid||!obj(p.members)||p.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email) return fail("Project owner required.","UNAUTHORIZED_SCOPE");
  if(!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid)return fail("Project integrity check failed.");
+ if(p.projectType==="Systematic review")return fail("Systematic review uses included reports and evidence; no participant-level empirical dataset required.");
  if(p.projectType==="Original qualitative research")return fail("Qualitative-only project cannot use the numerical analysis workflow; use governed qualitative coding.");
  return p;
 }

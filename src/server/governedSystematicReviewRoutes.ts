@@ -192,7 +192,7 @@ async function readFullText(c:Context,t:WorkflowTransaction,r:Receipt,final:Deci
  if(raw){if(!obj(raw)||!a||!v||!comparison||raw.stageDigest!==f.stageDigest||raw.actorUid!==r.ownerUid||raw.ownerDigest!==a.decisionDigest||raw.reviewerDigest!==v.decisionDigest)return fail("Full-text resolution invalid.");
  const resolutions=normalizeDecisions(r,raw.resolutions,comparison.disagreements,true);
  if(raw.resolutionDigest!==digest({stageDigest:f.stageDigest,ownerDigest:a.decisionDigest,reviewerDigest:v.decisionDigest,resolutions}))return fail("Full-text resolution digest invalid.");result=[...comparison.agreements,...resolutions];}
- return {receipt:f,ownDecision:mine,ownerSubmitted:!!a,reviewerSubmitted:!!v,comparison:a&&v?{...comparison!,ownerDecision:a,reviewerDecision:v}:null,final:result};
+ return {receipt:f,ownDecision:mine,ownerSubmitted:!!a,reviewerSubmitted:!!v,comparison:a&&v?{...comparison!,ownerDecision:a,reviewerDecision:v}:null,final:result,resolutionDigest:result&&obj(raw)?String(raw.resolutionDigest):null};
 }
 async function fullStage(c:Context,t:WorkflowTransaction,r:Receipt){
  const title=await titleResult(c,t,r,await readDecision(c,t,r,r.ownerUid),await readDecision(c,t,r,r.reviewerUid));
@@ -215,4 +215,22 @@ export async function resolveSystematicFullText(c:Context,b:unknown){
  if(old){if(!obj(old)||old.resolutionDigest!==resolutionDigest)return fail("Immutable full-text resolution already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"resolved",replayed:true};}
  t.create(p,{...input,projectId:c.projectId,actorUid:c.actor.uid,resolutionDigest,createdAt:new Date().toISOString()});return {status:"resolved",replayed:false};
  });
+}
+
+// Internal owner-only gate consumed by passage and claim routes. No reviewer bytes shared.
+export async function resolveCurrentIncludedSystematicReports(c:Context,t:WorkflowTransaction){
+ const h=await t.get(head(c));
+ if(!obj(h)||typeof h.id!=="string")return fail("Systematic evidence requires current independently finalized full-text inclusion.");
+ const r=await load(c,t,id(h.id),true);
+ const title=await titleResult(c,t,r,await readDecision(c,t,r,r.ownerUid),await readDecision(c,t,r,r.reviewerUid));
+ if(!title.final||!title.resolutionDigest)return fail("Systematic title screening is not finalized.");
+ const f=await readFullText(c,t,r,title.final,title.resolutionDigest);
+ if(!f?.final||!f.resolutionDigest)return fail("Systematic full-text screening is not independently finalized.");
+ const included=f.receipt.bindings.filter(b=>b.document&&f.final!.find(x=>x.candidateId===b.candidateId)?.decision==="Advance").map(b=>({document:b.document!,proof:{reviewId:r.id,candidateId:b.candidateId,stageDigest:f.receipt.stageDigest,resolutionDigest:f.resolutionDigest!,documentHash:b.document!.documentHash}}));
+ return {reviewId:r.id,stageDigest:f.receipt.stageDigest,resolutionDigest:f.resolutionDigest,included};
+}
+export async function requireCurrentIncludedSystematicReport(c:Context,t:WorkflowTransaction,document:Doc){
+ const {included}=await resolveCurrentIncludedSystematicReports(c,t),matches=included.filter(b=>digest(b.document)===digest(document));
+ if(matches.length!==1)return fail("Exact document is not a currently included full-text report; excluded, unavailable, title-only or different versions cannot be used.");
+ return matches[0].proof;
 }

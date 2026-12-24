@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {describe,it,expect} from "vitest";
 import {createEmptyProject} from "../data/demoProject";
 import {runSearchStrategyAgent} from "../lib/searchStrategyAgent";
-import {recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
+import {inspectSystematicEvidenceCoverage,queryGovernedLiteratureEvidence,reviewGovernedLiteraturePassage,checkGovernedSourceRegistry,approveGovernedSourceRegistry,approveGovernedPassageEvidence,proposeGovernedClaim,decideGovernedClaim,inspectGovernedClaim,recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
 import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
 import {digestWorkflowPayload as digest,deriveWorkflowOperationId,type AtomicWorkflowStore,type WorkflowTransaction} from "../server/durableWorkflowOrchestrator";
 class Store implements AtomicWorkflowStore{
@@ -58,6 +58,8 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  await recordLiteratureDisposition(f.ctx,{proposalOperationId:f.op,selectedSourceIds:[source],rationale:"Exact synthetic report selected"});
  await importReviewedLiterature(f.ctx,{proposalOperationId:f.op,confirmedImport:true,expectedVersion:1,expectedRevision:0});
  const bytes=Buffer.from("Synthetic report exact full text. This fixture contains no real research data."),d=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v1",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
+ const query={proposalOperationId:f.op,documentIds:[d.document.documentId],query:"synthetic report exact",limit:5};
+ await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toThrow(/full-text screening|full-text inclusion/);
  const valid={id:r.id,titleDigest:state.titleResolutionDigest,confirmedLawfulAccess:true,bindings:[{candidateId:ids[0],proposalOperationId:f.op,sourceId:source,documentId:d.document.documentId},{candidateId:ids[1],unavailableReason:"Lawful copy not located"}]};
  await expect(prepareSystematicFullText(f.reviewer,valid)).rejects.toThrow(/owner/);
  await expect(prepareSystematicFullText(f.ctx,{...valid,bindings:[{...valid.bindings[0],candidateId:ids[1]}, {...valid.bindings[1],candidateId:ids[0]}]})).rejects.toThrow(/exact returned record/);
@@ -71,5 +73,29 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  const resolve={id:r.id,stageDigest:full.receipt.stageDigest,ownerDigest:comp.ownerDecision.decisionDigest,reviewerDigest:comp.reviewerDecision.decisionDigest,resolutions:[row],confirmedResolution:true};
  await expect(resolveSystematicFullText(f.reviewer,resolve)).rejects.toThrow(/owner/);
  await resolveSystematicFullText(f.ctx,resolve);state=await inspectSystematicReview(f.ctx,{id:r.id});expect(state.flow).toMatchObject({reportsSought:2,reportsRetrieved:1,reportsNotRetrieved:1,fullTextAssessed:1,fullTextExcluded:0,includedReports:1,includedStudies:null});
+ await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toThrow(/registry approval/);
+ expect(await inspectSystematicEvidenceCoverage(f.ctx,{})).toMatchObject({uncoveredReportCount:1,unlinkedReportCount:1,reports:[{registryCurrent:false}]});
+ const record=r.candidates[0].records[0],mock=async()=>new Response(JSON.stringify({message:{DOI:record.identifiers.doi,title:[record.title],author:[{family:"Fixture A"}],published:{"date-parts":[[record.year]]},"container-title":[record.journal],relation:{},"update-to":[]}}),{status:200});
+ const checked=await checkGovernedSourceRegistry(f.ctx,{proposalOperationId:f.op,sourceId:source,checkKey:"systematic-registry-fixture",confirmedPublicRegistryLookup:true},mock as typeof fetch);
+ expect(checked.result.status).toBe("Match");
+ const revision=()=>{const p=f.store.docs.get("projects/sys");return {expectedVersion:p.version||1,expectedRevision:p.trustedTransitionIntegrity?.revision||0}};
+ await approveGovernedSourceRegistry(f.ctx,{proposalOperationId:f.op,sourceId:source,checkId:checked.checkId,confirmedIdentity:true,rationale:"Exact synthetic registry identity",...revision()});
+ const q=await queryGovernedLiteratureEvidence(f.ctx,query),hit=q.results[0];expect(hit.text).toContain("Synthetic report exact full text");
+ await expect(queryGovernedLiteratureEvidence(f.reviewer,query)).rejects.toThrow(/owner/);
+ await reviewGovernedLiteraturePassage(f.ctx,{proposalOperationId:f.op,documentId:d.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Exact included report passage"});
+ const ev=await approveGovernedPassageEvidence(f.ctx,{proposalOperationId:f.op,documentId:d.document.documentId,chunkId:hit.chunkId,expectedDocumentHash:hit.documentHash,expectedChunkHash:hit.chunkHash,confirmedExactPassage:true,rationale:"Explicit included passage review",...revision()});
+ const claimInput={proposalKey:"systematic-claim-001",claimText:"The synthetic report describes a fixture.",claimType:"Background fact",manuscriptSection:"Introduction",rationale:"Exact synthetic bounded wording",evidenceLinks:[{evidenceId:ev.evidence.evidenceId,relationship:"Supports",rationale:"Exact direct support"}],...revision()};
+ const claim=await proposeGovernedClaim(f.ctx,claimInput);expect(claim.proposal.links[0].binding.systematicProof?.reviewId).toBe(r.id);
+ await decideGovernedClaim(f.ctx,{proposalId:claim.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Exact claim reviewed independently from evidence",...revision()});
+ expect(await inspectSystematicEvidenceCoverage(f.ctx,{})).toMatchObject({uncoveredReportCount:0,unlinkedReportCount:0,reports:[{registryCurrent:true}]});
+ const contradiction=await proposeGovernedClaim(f.ctx,{...claimInput,proposalKey:"systematic-contradiction",claimText:"Synthetic assertion with reported conflict.",evidenceLinks:[{evidenceId:ev.evidence.evidenceId,relationship:"Contradicts",rationale:"Explicit reported synthetic discrepancy"}],...revision()});
+ expect(contradiction.proposal.assessment.status).toBe("Contradiction reported");
+ await expect(decideGovernedClaim(f.ctx,{proposalId:contradiction.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Cannot approve reported conflict",...revision()})).rejects.toThrow(/contradiction/i);
+ // New version of same approved source is not included by the existing review.
+ const d2=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v2",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
+ await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,documentIds:[d2.document.documentId]})).rejects.toThrow(/not a currently included/);
+ await revokeSystematicReview(f.ctx,{id:r.id,reason:"Revoke the systematic cohort"});
+ expect((await inspectGovernedClaim(f.ctx,{proposalId:claim.proposal.proposalId})).currentStatus).toMatch(/Hold/);
+ await expect(proposeGovernedClaim(f.ctx,claimInput)).rejects.toThrow(/revoked/);
  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw search"});await expect(inspectSystematicReview(f.reviewer,{id:r.id})).rejects.toThrow(/revoked/);
 });

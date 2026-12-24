@@ -26,7 +26,7 @@ async function fixture(qualitative=false) {
   const projectId = "p1";
   const actor = { uid: "owner", email: "owner@example.org", role: "Owner" as const };
   const ctx = { projectId, actor, store };
-  const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:qualitative?"Original qualitative research":"Systematic review", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public",...(qualitative?{approvedByUid:actor.uid}:{})}] };
+  const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:qualitative?"Original qualitative research":"Original quantitative research", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public",...(qualitative?{approvedByUid:actor.uid}:{})}] };
   store.docs.set("projects/p1", project);
   const proposal = await runSearchStrategyAgent(projectId, {projectId,researchQuestion:project.researchQuestions[0].question,field:project.discipline,studyType:project.projectType,existingKeywords:[],providers:["Crossref","OpenAlex"],filters:{maxResultsPerProvider:5}}, {
     attribution:{provider:"synthetic",model:"fixture",promptVersion:"test"},propose:async()=>({concepts:[{concept:"irrigation",synonyms:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:[],exclusionConcepts:[],ambiguities:[]})
@@ -299,7 +299,7 @@ it("rejects arbitrary source, unlicensed bytes, wrong SHA, forged selection, pri
   await expect(uploadGovernedLiteratureDocument({...f.ctx,projectId:"other"},f.payload)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
   const indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
   const query={...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:10};
-  await expect(queryGovernedLiteratureEvidence({...f.ctx,projectId:"other"},query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+  await expect(queryGovernedLiteratureEvidence({...f.ctx,projectId:"other"},query)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
   await expect(queryGovernedLiteratureEvidence({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},query)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
   const project=f.store.docs.get("projects/p1")!;f.store.docs.set("projects/p1",{...project,dataSensitivity:"Confidential"});
   await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
