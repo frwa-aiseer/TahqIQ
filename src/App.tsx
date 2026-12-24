@@ -1,3 +1,4 @@
+import {DocumentIngestionView} from "./components/views/DocumentIngestionView";
 import { GovernedAiLedgerView } from "./components/views/GovernedAiLedgerView";
 import { WorkspaceGuide } from "./components/WorkspaceGuide";
 import {GovernedSystematicReportingView} from "./components/views/GovernedSystematicReportingView";
@@ -414,6 +415,7 @@ function MainAppContent() {
 
             {activeStep === 5 && (
               <div className="space-y-6">
+                {!project.isDemoProject&&<div key={project.id+":"+(user?.uid||"anonymous")}><DocumentIngestionView projectId={project.id} owner={project.ownerUid===user?.uid}/></div>}
                 <EthicsWorkspaceView ethicsInfo={project.ethicsInfo} />
                 <ReportingChecklistView guideline={project.reportingGuideline} />
                 <ProtocolBuilderView

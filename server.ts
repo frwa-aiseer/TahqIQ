@@ -1,3 +1,4 @@
+import {INGESTION_BODY_LIMIT,IngestionError,createIngestionPreview} from "./src/server/governedDocumentIngestion";
 import {boundAgentRuntime,listAgentRuntime} from "./src/server/agentRuntimeRegistry";
 import {generateGenericProposal,inspectGenericProposal,decideGenericProposal,assertGenericConsent} from "./src/server/governedGenericAiRoutes";
 import {rejectPersistedLiteraturePlan} from "./src/server/literatureRetrievalRoutes";
@@ -101,6 +102,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Qualitative request too large.":"Invalid qualitative request."});}
       next();
     });
+    if(/^\/api\/projects\/[^/]+\/document-ingestion$/.test(req.path))return express.json({limit:INGESTION_BODY_LIMIT})(req,res,(e?:unknown)=>{if(e)return res.status((e as {type?:string}).type==="entity.too.large"?413:400).json({status:"failed",error:"Invalid or oversized ingestion request."});next();});
     if(!/^\/api\/projects\/[^/]+\/private-files(?:\/|$)/.test(req.path))return express.json({limit:"25mb"})(req,res,next);
     return express.json({limit:PRIVATE_FILE_BODY_LIMIT})(req,res,(error?:unknown)=>{
       if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Private file request too large.":"Invalid private file request."});}
@@ -108,7 +110,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -241,6 +243,9 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     return {db:getAdminFirestore(app),bucket:getAdminStorage(app).bucket("demo-tehqiq.appspot.com")};
   }
   const privateFileFailure=(res:express.Response,e:unknown)=>res.status(e instanceof PrivateFileError?e.status:503).json({status:"failed",error:e instanceof PrivateFileError?e.message:"Private storage operation failed safely."});
+  app.post("/api/projects/:projectId/document-ingestion",protectedProjectRoute(["Owner"],INGESTION_BODY_LIMIT,true),async(request,res)=>{
+    try{const auth=(request as AuthenticatedProjectRequest).projectAuth!,{adminDb}=getTrustedFirebaseAdmin();const result=await createIngestionPreview(auth,request.body,adminDb);res.set("Cache-Control","no-store").status(201).json(result);}catch(e){res.status(e instanceof IngestionError?e.status:503).json({status:"failed",error:e instanceof IngestionError?e.message:"Secure document preview unavailable; no success receipt returned."});}
+  });
   app.post("/api/projects/:projectId/private-files",protectedProjectRoute(["Owner"],PRIVATE_FILE_BODY_LIMIT,true),async(request,res)=>{
     try{const {db,bucket}=privateFileServices();const receipt=await uploadPrivateFile((request as AuthenticatedProjectRequest).projectAuth!,request.body,db,bucket);res.set("Cache-Control","no-store").status(201).json(receipt);}catch(e){privateFileFailure(res,e);}
   });

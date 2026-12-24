@@ -135,6 +135,7 @@ service cloud.firestore {
       
       match /trustedOperationAudits/{eventId} { allow read, write: if false; }
       match /membershipChanges/{eventId} { allow read, write: if false; }
+      match /documentIngestionReceipts/{receiptId} { allow read, write: if false; }
       match /privateFiles/{fileId} { allow read, write: if false; }
       match /privateFileAudits/{auditId} { allow read, write: if false; }
       match /legacyFileAudits/{auditId} { allow read, write: if false; }

@@ -116,6 +116,12 @@ try{
  console.log("Synthetic historical bearer lifecycle before/after metadata removal:",before.status,after.status,"; original bytes/generation preserved. Actual target Firebase bucket remains unverified.");
 
 
+ const ingestions=await db.collection("projects/uat-owner-project/documentIngestionReceipts").get();
+ if(ingestions.size!==17)throw Error("Expected exactly seventeen durable document intake previews, got "+ingestions.size);
+ const ingestionStatuses=new Set<string>(),ingestionCategories=new Set<string>();
+ for(const doc of ingestions.docs){const {receiptDigest,...v}=doc.data();if(v.jobId!==doc.id||v.projectId!=="uat-owner-project"||v.createdByUid!==owner.uid||v.sourceBytesPersisted!==false||v.approved!==false||v.immutable!==true||digestWorkflowPayload(v)!==receiptDigest||Object.keys(v).some(k=>/filename|content|rows|blockText|base64|url|token/i.test(k)))throw Error("Invalid document ingestion metadata receipt");ingestionStatuses.add(v.status);ingestionCategories.add(v.formatCategory);}
+ if(ingestionStatuses.size!==4||ingestionCategories.size!==13)throw Error("Missing document route categories/statuses");
+ console.log("Actual seventeen immutable document ingestion metadata receipts independently verified, 13 categories, four terminal statuses, no source bytes persisted.");
  const auditActions=new Map<string,Set<string>>();let auditCount=0;const genericDispositions=new Set<string>();
  for(const projectDoc of (await db.collection("projects").get()).docs){
   const events=await projectDoc.ref.collection("trustedOperationAudits").get(),actions=new Set<string>();auditActions.set(projectDoc.id,actions);

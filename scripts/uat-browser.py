@@ -353,6 +353,23 @@ def ui_results(page,project,approval):
     result=api(page,project,"analysis/result-inspect",{"draftId":did})
     check("actual Results UI rejects unknown approval, requires exact reviewed wording and synthetic label",result["current"] and result["draft"]["approvalIds"]==[approval] and "Synthetic input fixture only" in result["draft"]["text"] and result["review"]["manuscriptApproved"] is False)
     return result
+def test_document_ingestion(a,b):
+    import fitz
+    a.goto(BASE+"/#step-5",wait_until="domcontentloaded")
+    panel=a.get_by_role("region",name="Research document intake")
+    d=fitz.open();p=d.new_page();p.insert_text((72,72),"Synthetic local document intake fixture.");pdf=d.tobytes();d.close()
+    cases=[("paper.pdf","application/pdf",pdf,"PDF","Parsed"),("paper.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",b"PK synthetic classification only","DOCX","Unsupported"),("slides.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",b"PK synthetic classification only","PPTX","Unsupported"),("data.xls","application/vnd.ms-excel",b"synthetic classification only","Spreadsheet","Unsupported"),("data.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",b"PK synthetic classification only","Spreadsheet","Unsupported"),("data.csv","text/csv",b"score,group\n1,A\n2,B","Delimited Data","Parsed"),("data.tsv","text/tab-separated-values",b"score\tgroup\n1\tA\n2\tB","Delimited Data","Parsed"),("data.json","application/json",b'[{"score":1,"group":"A"}]',"JSON","Parsed"),("note.txt","text/plain",b"Synthetic paragraph","Plain Text","Parsed"),("note.md","text/markdown",b"# Synthetic heading","Markdown","Parsed"),("paper.tex","application/x-tex",b"\\section{Synthetic}","TeX","Parsed"),("image.png","image/png",b"synthetic image classification only","Image","Unsupported"),("audio.wav","audio/wav",b"synthetic audio classification only","Audio","Unsupported"),("video.mp4","video/mp4",b"synthetic video classification only","Video","Unsupported"),("unknown.bin","application/octet-stream",b"synthetic unknown","Unsupported","Unsupported"),("broken.pdf","application/pdf",b"not a pdf","PDF","Failed"),("empty.txt","text/plain",b"","Plain Text","Requires Review")]
+    for filename,mime,blob,category,status in cases:
+        panel.get_by_label("Research document file").set_input_files({"name":filename,"mimeType":mime,"buffer":blob})
+        button=panel.get_by_role("button",name="Route and preview file");expect(button).to_be_disabled()
+        panel.get_by_role("checkbox").check();button.click()
+        expect(panel.get_by_text(category+": "+status,exact=True)).to_be_visible(timeout=30000)
+        expect(panel.get_by_text("SHA-256: "+hashlib.sha256(blob).hexdigest())).to_be_visible()
+        expect(panel.get_by_text("source bytes not saved.",exact=False)).to_be_visible()
+        check("actual owner file routing "+filename+" → "+status,True)
+    body={"filename":"test.txt","mimeType":"text/plain","contentBase64":base64.b64encode(b"synthetic").decode(),"rightsConfirmed":True}
+    api(b,OWNER,"document-ingestion",body,403);api(a,OWNER,"document-ingestion",dict(body,rightsConfirmed=False),400);api(a,OWNER,"document-ingestion",dict(body,mimeType="image/png"),415)
+    a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
 def test_sensitive_integrity(a,b):
     probe="uat-integrity-probe";sealed="uat-concurrency-project"
     cases=[("SOURCE_VERIFIED","sources",[{"id":"probe-source","title":"Synthetic forged source","authors":["Fixture"],"year":2026,"journalOrVenue":"Fixture journal","documentType":"Article","peerReviewStatus":"Unknown","verificationState":"Verified","state":"Metadata Verified","tags":[]}]),("CLAIM_VERIFIED","claims",[{"id":"probe-claim","state":"Verified","verificationStatus":"Verified","isResearcherApproved":True}]),("DATASET_APPROVED","datasets",[{"id":"probe-dataset","state":"Approved for Analysis","fileHash":"a"*64}]),("ANALYSIS_APPROVED_FOR_MANUSCRIPT","analysisOutputs",[{"id":"probe-output","state":"Approved for Manuscript","isApproved":True}]),("MANUSCRIPT_LOCKED","sections",[{"id":"probe-section","state":"Locked","status":"Approved","title":"Synthetic"}]),("ETHICS_APPROVED","ethicsInfo",{"approvalState":"Approved","approvalRequired":True,"consentObtained":True}),("AUTHOR_SIGNED_OFF","authors",[{"id":"probe-author","finalApproval":True}]),("SUBMISSION_READY","submissionState","Submission Ready")]
@@ -464,6 +481,7 @@ with sync_playwright() as pw:
             raise SystemExit(0)
 
         test_sensitive_integrity(a,b)
+        test_document_ingestion(a,b)
         # Actual offline project list is unknown, not an empty workspace; reconnect and retry.
         ctx.set_offline(True)
         a.get_by_role("button",name="My Projects",exact=True).click()
