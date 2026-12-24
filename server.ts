@@ -12,7 +12,7 @@ import {exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,previ
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "./src/server/governedDeclarationsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "./src/server/governedSpecialistReviewRoutes";
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
-import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,suggestQualitativeTheme,disposeQualitativeTheme,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
+import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,suggestQualitativeTheme,disposeQualitativeTheme,approveQualitativeQuote,revokeQualitativeQuote,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
@@ -534,7 +534,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   }
 
-  for(const [name,action] of Object.entries({propose:proposeQualitative,approve:approveQualitative,code:codeQualitative,review:reviewQualitative,inspect:inspectQualitative,current:inspectCurrentQualitative,revoke:revokeQualitative,"suggestion-review":disposeQualitativeSuggestions,"theme-review":disposeQualitativeTheme,"comparison-resolve":resolveQualitativeComparison})){
+  for(const [name,action] of Object.entries({propose:proposeQualitative,approve:approveQualitative,code:codeQualitative,review:reviewQualitative,inspect:inspectQualitative,current:inspectCurrentQualitative,revoke:revokeQualitative,"suggestion-review":disposeQualitativeSuggestions,"theme-review":disposeQualitativeTheme,"quote-approve":approveQualitativeQuote,"quote-revoke":revokeQualitativeQuote,"comparison-resolve":resolveQualitativeComparison})){
     app.post("/api/projects/:projectId/qualitative/"+name,protectedProjectRoute(["Owner"],128*1024,true),literatureRoute(action));
   }
   for(const [name,action] of Object.entries({"comparison-inspect":inspectQualitativeComparison,"comparison-submit":compareQualitative})){

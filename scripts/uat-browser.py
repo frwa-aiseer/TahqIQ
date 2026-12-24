@@ -50,7 +50,8 @@ def verify_review_pdf(pdf_bytes,archive,mode,render=False):
     assert all(s["textSha256"] in joined for s in manifest["selectedSections"])
     assert idx["sourceManifestSha256"] in joined and idx["sourceManuscriptSha256"] in joined and idx["packageDigest"] in joined
     assert all(c["doi"].lower() in joined.lower() for s in manifest["selectedSections"] for c in s["citations"])
-    assert "NOTFORSUBMISSION" in joined and "publication" in pdf_text.lower() and "score,group" not in pdf_text and "Synthetic supportive tool statement." not in pdf_text and "uat-other@example.invalid" not in pdf_text
+    assert "NOTFORSUBMISSION" in joined and "publication" in pdf_text.lower() and "score,group" not in pdf_text and "Synthetic contradictory tool statement." not in pdf_text and "uat-other@example.invalid" not in pdf_text
+    assert ("Synthetic supportive tool statement.".replace(" ","") in compact(pdf_text))==(mode=="qualitative")
     # Independent layout and embedded-font inspection using PyMuPDF.
     d=fitz.open(stream=pdf_bytes,filetype="pdf")
     for page in d:
@@ -124,7 +125,8 @@ def verify_review_archive(path,mode,selected=False):
         with zipfile.ZipFile(io.BytesIO(archive.read("manuscript-REVIEW-ONLY.docx"))) as doc:
             assert doc.testzip() is None and "[Content_Types].xml" in doc.namelist()
             root=ET.fromstring(doc.read("word/document.xml"));text=" ".join(x.text or "" for x in root.iter() if x.tag.endswith("}t"))
-            assert "REVIEW ONLY" in text and expected_doi in text and "score,group" not in text and "Synthetic supportive tool statement." not in text
+            assert "REVIEW ONLY" in text and expected_doi in text and "score,group" not in text and "Synthetic contradictory tool statement." not in text
+            assert ("Synthetic supportive tool statement." in text)==(mode=="qualitative")
         tex=archive.read("manuscript-REVIEW-ONLY.tex").decode();bib=archive.read("references-REVIEW-ONLY.bib").decode()
         assert tex.startswith("\\documentclass") and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
         assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==(2 if mode=="systematic" else 1) and expected_doi in bib
@@ -195,8 +197,17 @@ def verify_review_archive(path,mode,selected=False):
         assert not jats.findall(".//email") and not jats.findall(".//journal-title")
         assert index["formatValidation"]["jats"]=={"structure":"Structural Check Passed","schema":"Validator Not Configured","publicationReady":False}
         assert b"NOT FOR SUBMISSION" in xmlbytes
-        for forbidden in [b"score,group",b"Synthetic supportive tool statement.",b"uat-other@example.invalid"]:
+        for forbidden in [b"score,group",b"Synthetic contradictory tool statement.",b"uat-other@example.invalid"]:
             assert forbidden not in xmlbytes
+        assert (b"Synthetic supportive tool statement." in xmlbytes)==(mode=="qualitative")
+        if mode=="qualitative":
+            qa=next(sec for sec in manifest["selectedSections"] if sec["kind"]=="Results")["evidenceLinks"][0]["syntheticQuote"]
+            literal="Synthetic supportive tool statement.";ref=next(sec for sec in manifest["selectedSections"] if sec["kind"]=="Results")
+            assert qa["quoteHash"]==hashlib.sha256(literal.encode()).hexdigest()==qa["locator"]["sha256"] and qa["locator"]["passageId"]=="p1" and qa["role"]=="Support" and qa["reviewOnly"] and not qa["scientificApproval"] and qa["approvalId"].startswith("qualquote-")
+            assert literal not in json.dumps(manifest) and literal in archive.read("manuscript-REVIEW-ONLY.md").decode() and literal in tex and literal in text
+            assert all(literal not in archive.read(n).decode("utf-8",errors="ignore") for n in names if n.endswith((".json",".bib",".ris")))
+            assert b"Synthetic Public fixture quotation" in xmlbytes
+            check("actual exact authorized synthetic quotation in manuscript formats and immutable source SHA/locator, no nonselected negative passage or raw metadata",True)
         check("actual "+mode+" RIS parsed, CSL literal records, JATS parsed exact six section SHA and bound xrefs; no schema claim",True)
         # Actual local BibTeX parser with a minimal test-only style, no external files.
         # Full XeLaTeX distribution is optional; cannot claim render when article/fontspec absent.
@@ -1210,6 +1221,17 @@ with sync_playwright() as pw:
         expect(qual.get_by_text("Qualitative disposition: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
         qr=api(b,OTHER,"qualitative/inspect",{"id":qid})
         check("actual qualitative result exact hash, supporting and negative text, no fabricated numeric results",qr["receipt"]["corpusHash"]==hashlib.sha256(corpus.encode()).hexdigest() and qr["result"]["result"]["themes"][0]["negativePassages"][0]["text"]=="Synthetic contradictory tool statement." and qr["review"]["manuscriptApproved"] is False and "pValue" not in qr["result"]["result"])
+        qquote=qual.get_by_role("region",name="Synthetic qualitative quote disclosure")
+        expect(qquote).to_be_visible(timeout=30000)
+        qquote.get_by_label("Select exact reviewed quote").select_option("Q1:Support:p1")
+        qb={"id":qid,"themeId":"Q1","role":"Support","passageId":"p1","expectedPassageHash":hashlib.sha256(corpus.splitlines()[0].encode()).hexdigest(),"expectedResultHash":qr["result"]["resultHash"],"confirmedExactQuote":True,"confirmedSyntheticPublicDisclosureRights":True,"rationale":"Synthetic Public fixture only, authorize this exact supporting line."}
+        api(a,OTHER,"qualitative/quote-approve",qb,403);api(b,OTHER,"qualitative/quote-approve",dict(qb,expectedPassageHash="a"*64),403);api(b,OTHER,"qualitative/quote-approve",dict(qb,passageId="p2"),403);api(b,OTHER,"qualitative/quote-approve",dict(qb,confirmedSyntheticPublicDisclosureRights=False),400)
+        qquote.get_by_label("I confirm the exact synthetic Public quotation",exact=False).check()
+        qquote.get_by_label("Quote disclosure rationale").fill(qb["rationale"])
+        qquote.get_by_role("button",name="Authorize exact synthetic quote").click()
+        expect(qquote.get_by_text("Approved synthetic quotation: Synthetic supportive tool statement.")).to_be_visible(timeout=30000)
+        quoteid=qquote.get_by_label("Approved quote ID").input_value();assert quoteid.startswith("qualquote-")
+        qreplay=api(b,OTHER,"qualitative/quote-approve",qb);check("actual explicit quote authorization exact synthetic passage/hash and separately scoped immutable approval replay",qreplay["replayed"] and qreplay["approval"]["id"]==quoteid and qreplay["approval"]["quoteHash"]==qb["expectedPassageHash"] and qreplay["approval"]["scientificApproval"] is False)
         api(a,OTHER,"qualitative/inspect",{"id":qid},403)
         qpath="workflowOrchestrationProjects/"+hashlib.sha256(json.dumps(OTHER).encode()).hexdigest()+"/governedQualitative/"+qid
         qp=b.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await u.getIdToken()}});return r.status;}""",qpath)
@@ -1254,10 +1276,16 @@ with sync_playwright() as pw:
             qdraft.get_by_label("Qualitative draft kind").select_option(k)
             qdraft.get_by_label("Qualitative manuscript section").select_option(sid)
             qdraft.get_by_label("Reviewed qualitative receipt ID").fill(qid)
+            if k=="Results":
+                qdraft.get_by_label("Optional approved synthetic quote ID").fill(quoteid)
+                api(b,OTHER,"manuscript/qualitative-preview",{"kind":"Results","sectionId":"sec-4","receiptId":qid,"quoteId":"qualquote-"+"a"*48},403)
             qdraft.get_by_role("button",name="Preview qualitative manuscript inputs").click()
             expect(qdraft.get_by_text("Synthetic corpus only; no real participants",exact=False).first).to_be_visible(timeout=30000)
             qdraft.get_by_label("I confirm exact reviewed coding",exact=False).check()
             qdraft.get_by_label("I confirm no identifying details",exact=False).check()
+            if k=="Results":
+                expect(qdraft.get_by_text("Synthetic Public fixture quotation (Support; not observed participant data)",exact=False).first).to_be_visible(timeout=30000)
+                qdraft.get_by_label("I confirm the exact separately approved synthetic quote",exact=False).check()
             qdraft.get_by_label("Qualitative draft confirmation rationale").fill("Exact synthetic coding and protocol reviewed; no quotation or new findings.")
             qdraft.get_by_role("button",name="Create qualitative section draft").click()
             expect(qdraft.get_by_label("I separately reviewed the exact qualitative section",exact=False)).to_be_visible(timeout=30000)
@@ -1314,7 +1342,7 @@ with sync_playwright() as pw:
             with b.expect_download(timeout=30000) as item:qpub.get_by_role("button",name=button).click()
             item.value.save_as(str(OUT/("synthetic-qualitative-review."+ext)))
         qm=json.loads((OUT/"synthetic-qualitative-review.json").read_text());qmd=(OUT/"synthetic-qualitative-review.md").read_text()
-        check("actual qualitative six-section package valid hashes, no raw corpus or numbers",qm["publicationReady"] is False and [x["kind"] for x in qm["selectedSections"]]==["Abstract","Literature","Methods","Results","Discussion","Conclusion"] and hashlib.sha256((OUT/"synthetic-qualitative-review.md").read_bytes()).hexdigest()==qm["manuscriptSha256"] and all(s not in qmd and s not in json.dumps(qm) for s in corpus.splitlines()) and "pValue" not in json.dumps(qm) and next(x for x in qm["selectedSections"] if x["kind"]=="Results")["evidenceLinks"][0]["themes"][0]["negative"][0]["sha256"])
+        check("actual qualitative six-section package valid hashes, one authorized synthetic quote, no other raw corpus or numbers",qm["publicationReady"] is False and [x["kind"] for x in qm["selectedSections"]]==["Abstract","Literature","Methods","Results","Discussion","Conclusion"] and hashlib.sha256((OUT/"synthetic-qualitative-review.md").read_bytes()).hexdigest()==qm["manuscriptSha256"] and corpus.splitlines()[0] in qmd and corpus.splitlines()[1] not in qmd and all(s not in json.dumps(qm) for s in corpus.splitlines()) and next(x for x in qm["selectedSections"] if x["kind"]=="Results")["evidenceLinks"][0]["syntheticQuote"]["approvalId"]==quoteid and "pValue" not in json.dumps(qm) and next(x for x in qm["selectedSections"] if x["kind"]=="Results")["evidenceLinks"][0]["themes"][0]["negative"][0]["sha256"])
         qp=api(b,OTHER,"publication/inspect",{"packageId":qpkgid})
         qpkgdigest=qp["packageDigest"]
         # Explicit assignment of exact review-only Public package to the existing separate Reviewer.
@@ -1389,6 +1417,15 @@ with sync_playwright() as pw:
         qual.get_by_label("Saved qualitative receipt ID").fill(qid)
         qual.get_by_role("button",name="Inspect qualitative receipt").click()
         expect(qual.get_by_text("Qualitative disposition: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
+        qquote=qual.get_by_role("region",name="Synthetic qualitative quote disclosure")
+        qquote.get_by_label("Approved quote ID").fill(quoteid)
+        qquote.get_by_label("Quote disclosure rationale").fill("Synthetic quote permission withdrawn; preserve historical receipt only.")
+        qquote.get_by_role("button",name="Revoke quote disclosure").click()
+        expect(qquote.get_by_text("Quote revoked; no new disclosure.")).to_be_visible(timeout=30000)
+        api(b,OTHER,"manuscript/qualitative-preview",{"kind":"Results","sectionId":"sec-4","receiptId":qid,"quoteId":quoteid},403)
+        api(b,OTHER,"publication/export",{"packageId":qpkgid,"packageDigest":qpkgdigest},403)
+        api(b,OTHER,"qualitative/quote-approve",qb,403)
+        check("actual separate quote revocation blocks prior current reviewed package before corpus revocation",True)
         qual.get_by_label("Revocation rationale").fill("Synthetic coding exercise completed; revoke for regression.")
         qual.get_by_role("button",name="Revoke qualitative approval").click()
         expect(qual.get_by_text("Historical only; new coding and review blocked.")).to_be_visible(timeout=30000)

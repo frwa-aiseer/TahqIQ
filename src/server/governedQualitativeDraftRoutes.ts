@@ -2,7 +2,7 @@ import {hasNumericWording,hasUnsupportedResultWording} from "../lib/governedScie
 import {requireAdoptedAiMethodology} from "./governedGenericAiRoutes";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
-import {resolveReviewedQualitative} from "./governedQualitativeRoutes";
+import {resolveReviewedQualitative,resolveApprovedQualitativeQuote} from "./governedQualitativeRoutes";
 import {assertTrustedBootstrap,validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import {METHODOLOGY_FIELD_KEYS,METHODOLOGY_FIELD_LABELS} from "../lib/methodologyWorkspace";
 import type {ProjectState} from "../types";
@@ -27,10 +27,11 @@ async function project(c:Context,t:WorkflowTransaction){
  try{assertTrustedBootstrap(p);}catch{return fail("Legacy privileged flags without trusted authority.");}return p;
 }
 function revision(p:ProjectState,b:Obj){if(b.expectedVersion!==(p.version||1)||b.expectedRevision!==(p.trustedTransitionIntegrity?.revision||0))return fail("Project revision changed. Reload.","OPERATION_IDENTITY_CONFLICT");}
-type Input={kind:Kind;sectionId:string;receiptId:string};
+type Input={kind:Kind;sectionId:string;receiptId:string;quoteId?:string};
 function input(b:Obj):Input{
  if(!["Methods","Results"].includes(String(b.kind))||!text(b.sectionId,200)||typeof b.receiptId!=="string"||!/^qual-[a-f0-9]{48}$/.test(b.receiptId))return fail("Exact Methods or Findings/Results section and reviewed qualitative receipt ID required.","INVALID_OPERATION_REQUEST");
- return {kind:b.kind as Kind,sectionId:b.sectionId,receiptId:b.receiptId};
+ if(b.quoteId!==undefined&&(b.kind!=="Results"||typeof b.quoteId!=="string"||!/^qualquote-[a-f0-9]{48}$/.test(b.quoteId)))return fail("Only an exact separately approved synthetic quote may be selected for Findings.","INVALID_OPERATION_REQUEST");
+ return {kind:b.kind as Kind,sectionId:b.sectionId,receiptId:b.receiptId,...(b.quoteId?{quoteId:b.quoteId as string}:{})};
 }
 // Deliberately conservative: no copied full line / long verbatim excerpt in approved free text.
 // This is not an anonymization or participant-identification detector.
@@ -52,7 +53,8 @@ async function assemble(c:Context,t:WorkflowTransaction,p:ProjectState,i:Input){
  await requireAdoptedAiMethodology(c,t,p);
  const fields=METHODOLOGY_FIELD_KEYS.map(key=>({key,label:METHODOLOGY_FIELD_LABELS[key],value:w.fields[key].trim()||null}));
  const origin=q.binding.dataKind==="Synthetic"?"Synthetic corpus only; no real participants or observations claimed.":"Researcher-deidentified supplied corpus; participant consent, sampling and collection not independently verified.";
- const limitations=["Only researcher-confirmed qualitative coding and interpretation; no independent scientific validity, participant representativeness, prevalence, saturation, causal or generalizable claim established.","No direct corpus quotation authorized; provenance uses hashed line locators only.","Protocol and ethics details are researcher-reported/planned, not independently verified as performed.","Review-only draft; no publication approval."];
+ const quote=i.quoteId?await resolveApprovedQualitativeQuote(c,t,i.receiptId,i.quoteId):null;
+ const limitations=["Only researcher-confirmed qualitative coding and interpretation; no independent scientific validity, participant representativeness, prevalence, saturation, causal or generalizable claim established.",quote?"One separately authorized exact synthetic Public quotation only; not observed participant data. Other corpus lines remain undisclosed.":"No direct corpus quotation authorized; provenance uses hashed line locators only.","Protocol and ethics details are researcher-reported/planned, not independently verified as performed.","Review-only draft; no publication approval."];
  let blocks:string[];
  if(i.kind==="Methods"){
   if([question[0].question,q.method,...fields.map(x=>x.value||""),...q.codebook.flatMap(x=>[x.label,x.definition]),q.reflexiveMemo,q.limitations].some(hasUnsupportedResultWording))return fail("Unsupported empirical result wording in qualitative planned protocol.");
@@ -62,9 +64,9 @@ async function assemble(c:Context,t:WorkflowTransaction,p:ProjectState,i:Input){
   noUnapprovedQuote(q.themes.flatMap(x=>[x.label,x.interpretation,x.negativeCaseRationale]).concat(q.limitations),q.corpusLines);
   if(q.themes.flatMap(x=>[x.label,x.interpretation,x.negativeCaseRationale]).concat(q.limitations).some(x=>hasNumericWording(x)||hasUnsupportedResultWording(x)))return fail("Unsupported quantitative claim wording in qualitative findings or limitations; no numerical inference is enabled.");
   if(q.themes.some(x=>/\b(?:statistically significant|(?:data )?saturation (?:was )?(?:achieved|reached)|caus(?:es|ed|ally demonstrates)|generaliz(?:able|es) (?:to|across)|p\s*[<=>]\s*\d)|\d+(?:\.\d+)?\s*%/i.test([x.label,x.interpretation,x.negativeCaseRationale].join(" "))))return fail("Unsupported quantitative, saturation, causal or generalization claim in interpretation. Revise reviewed coding.");
-  blocks=[origin,"Researcher-confirmed human interpretations from exact separately reviewed qualitative coding; not independent findings.",...q.themes.flatMap(x=>["["+x.themeId+"] Researcher theme: "+x.label,"Researcher interpretation: "+x.interpretation,"Negative-case review rationale: "+x.negativeCaseRationale,"Supporting and negative-case provenance: exact hashed line locators in the review manifest; no corpus quotation disclosed."]),"Researcher limitations: "+q.limitations];
+  blocks=[origin,"Researcher-confirmed human interpretations from exact separately reviewed qualitative coding; not independent findings.",...q.themes.flatMap(x=>["["+x.themeId+"] Researcher theme: "+x.label,"Researcher interpretation: "+x.interpretation,"Negative-case review rationale: "+x.negativeCaseRationale,quote&&quote.themeId===x.themeId?"Supporting and negative-case provenance: exact hashed line locators; one separately authorized synthetic quotation follows.":"Supporting and negative-case provenance: exact hashed line locators in the review manifest; no corpus quotation disclosed.",...(quote&&quote.themeId===x.themeId?["Synthetic Public fixture quotation ("+quote.role+"; not observed participant data): \""+quote.quote+"\""]:[])]),"Researcher limitations: "+q.limitations];
  }
- const links={...q.binding,methodologyDigest:digest(w),ethicsDigest:digest(p.ethicsInfo??null),sectionVersion:s.version,qualitativeBinding:digest({receiptId:q.binding.receiptId,questionDigest:q.binding.questionDigest,methodologyDigest:digest(w),resultHash:q.binding.resultHash})};
+ const links={...q.binding,...(quote?{syntheticQuote:{approvalId:quote.approvalId,approvalDigest:quote.approvalDigest,quoteHash:quote.quoteHash,receiptId:quote.receiptId,corpusHash:quote.corpusHash,resultHash:quote.resultHash,reviewDigest:quote.reviewDigest,themeId:quote.themeId,role:quote.role,locator:quote.locator,origin:quote.origin,reviewOnly:true,scientificApproval:false}}:{}),methodologyDigest:digest(w),ethicsDigest:digest(p.ethicsInfo??null),sectionVersion:s.version,qualitativeBinding:digest({receiptId:q.binding.receiptId,questionDigest:q.binding.questionDigest,methodologyDigest:digest(w),resultHash:q.binding.resultHash})};
  const a={sectionId:s.id,sectionTitle:s.title,kind:i.kind,text:[...blocks,"Limitations:",...limitations].join("\n\n"),links,origins:[origin],limitations};
  if(Buffer.byteLength(JSON.stringify(a),"utf8")>150000)return fail("Qualitative draft exceeds bounded size.");
  return a;
@@ -84,12 +86,12 @@ async function review(c:Context,t:WorkflowTransaction,d:Draft){
  if(!obj(r)||r.draftId!==d.id||r.draftDigest!==digest(d)||r.projectId!==c.projectId||r.actorUid!==c.actor.uid||r.actorEmail!==c.actor.email||r.immutable!==true||r.publicationReady!==false||!["Reviewed","Hold","Reject"].includes(String(r.decision)))return fail("Qualitative draft review invalid.");return r;
 }
 export async function previewQualitativeDraft(c:Context,b:unknown){
- if(!exact(b,["kind","sectionId","receiptId"]))return fail("Exact source IDs only.","INVALID_OPERATION_REQUEST");
+ if(!exact(b,["kind","sectionId","receiptId"])&&!exact(b,["kind","sectionId","receiptId","quoteId"]))return fail("Exact source IDs only.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{const p=await project(c,t),a=await assemble(c,t,p,input(b)),head=await readPublicationDraftHead(c,t,a.sectionId);return {status:"preview",assembly:a,inputDigest:digest(a),latestHead:head,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};});
 }
 export async function createQualitativeDraft(c:Context,b:unknown){
- if(!exact(b,["kind","sectionId","receiptId","inputDigest","confirmedExactInputs","confirmedNoQuotesOrNewFindings","rationale","draftKey","parentDraftId","expectedVersion","expectedRevision"])||typeof b.inputDigest!=="string"||!sha.test(b.inputDigest)||b.confirmedExactInputs!==true||b.confirmedNoQuotesOrNewFindings!==true||!rationale(b.rationale)||typeof b.draftKey!=="string"||! /^[A-Za-z0-9_-]{8,100}$/.test(b.draftKey)||!(b.parentDraftId===null||typeof b.parentDraftId==="string"&&pattern.test(b.parentDraftId)))return fail("Explicit exact author wording, no quote or new finding confirmation required.","INVALID_OPERATION_REQUEST");
- const i=input(b),id="qualdraft-"+digest({project:c.projectId,actor:c.actor.uid,key:b.draftKey}).slice(0,48);
+ if((!exact(b,["kind","sectionId","receiptId","inputDigest","confirmedExactInputs","confirmedNoQuotesOrNewFindings","rationale","draftKey","parentDraftId","expectedVersion","expectedRevision"])&&!exact(b,["kind","sectionId","receiptId","quoteId","confirmedExactQuoteDisclosure","inputDigest","confirmedExactInputs","confirmedNoQuotesOrNewFindings","rationale","draftKey","parentDraftId","expectedVersion","expectedRevision"]))||typeof b.inputDigest!=="string"||!sha.test(b.inputDigest)||b.confirmedExactInputs!==true||b.confirmedNoQuotesOrNewFindings!==true||!rationale(b.rationale)||typeof b.draftKey!=="string"||! /^[A-Za-z0-9_-]{8,100}$/.test(b.draftKey)||!(b.parentDraftId===null||typeof b.parentDraftId==="string"&&pattern.test(b.parentDraftId)))return fail("Explicit exact author wording, no quote or new finding confirmation required.","INVALID_OPERATION_REQUEST");
+ const i=input(b);if(i.quoteId&&b.confirmedExactQuoteDisclosure!==true)return fail("Explicit exact synthetic quote disclosure confirmation required.","INVALID_OPERATION_REQUEST");const id="qualdraft-"+digest({project:c.projectId,actor:c.actor.uid,key:b.draftKey}).slice(0,48);
  return store(c).transaction(async t=>{const p=await project(c,t),a=await assemble(c,t,p,i),old=await t.get(path(c,id)),head=await readPublicationDraftHead(c,t,i.sectionId);
  if(digest(a)!==b.inputDigest)return fail("Input digest changed.");
  if(old){const d=read(c,old,id);if(digest(i)!==digest(d.input)||b.inputDigest!==d.inputDigest||b.rationale!==d.rationale||b.parentDraftId!==d.parentDraftId)return fail("Conflicting idempotency key.","OPERATION_IDENTITY_CONFLICT");await current(c,t,p,d);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:true};}
