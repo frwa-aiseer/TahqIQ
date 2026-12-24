@@ -72,6 +72,9 @@ def verify_review_archive(path,mode,selected=False):
         checklist=json.loads(archive.read("review-checklist-REVIEW-ONLY.json"));ai=json.loads(archive.read("ai-disclosure-REVIEW-ONLY.json"));integrity=json.loads(archive.read("integrity-report-REVIEW-ONLY.json"))
         assert checklist["preflight"]["reportDigest"]==index["preflightReportDigest"]==integrity["reportDigest"] and checklist["preflight"]["gates"]==index["gateSnapshot"] and not checklist["publicationReady"] and not ai["publicationReady"] and not integrity["publicationReady"]
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
+        known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
+        if mode=="quantitative":assert known["currentAccepted"]==1 and known["currentRejected"]==1 and known["modelFailed"]==1
+        if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
             supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
             assert hashlib.sha256(json.dumps(supplement["links"],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==supplement["binding"]["evidenceDigest"]
@@ -325,6 +328,15 @@ with sync_playwright() as pw:
         assert malformed["status"]=="failed" and "proposal" not in malformed
         api(a,OWNER,base+"/propose",malformed_request,409)
         check("actual malformed model output withheld and failed operation cannot silently retry",True)
+        rejection_request={**malformed_request,"filters":{"maxResultsPerProvider":4},"idempotencyKey":"uat-search-rejected"}
+        rejected_proposal=api(a,OWNER,base+"/propose",rejection_request)
+        rejection_body={"proposalOperationId":rejected_proposal["orchestration"]["operationId"],"proposalId":rejected_proposal["proposal"]["proposalId"],"confirmedRejected":True,"rationale":"Exact synthetic search proposal rejected by owner."}
+        api(b,OWNER,base+"/reject",rejection_body,403)
+        api(a,OWNER,base+"/reject",{**rejection_body,"proposalId":"wrong-proposal"},403)
+        api(a,OWNER,base+"/reject",rejection_body)
+        api(a,OWNER,base+"/reject",rejection_body,403)
+        api(a,OWNER,base+"/approve",{"proposalOperationId":rejection_body["proposalOperationId"],"proposalId":rejection_body["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Attempt to override rejection."},409)
+        check("actual exact owner model proposal rejection durable, outsider, wrong ID, replay and override denied",True)
         op=proposal["orchestration"]["operationId"]
         api(a,OWNER,base+"/approve",{"proposalOperationId":op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic UAT approved exact search terms"})
         retrieve=api(a,OWNER,base,{"proposalOperationId":op})
@@ -581,6 +593,9 @@ with sync_playwright() as pw:
         expect(lg.get_by_text("search-planning · Succeeded",exact=True).first).to_be_visible(timeout=30000)
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
         assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
+        assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger_read["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Rejected" and x["humanDecision"]["current"] for x in ledger_read["rows"])
+        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_be_visible()
+        expect(lg.get_by_text("Human: Rejected · Current exact domain decision",exact=False)).to_be_visible()
         assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
         api(b,OWNER,"ai-ledger/inspect",{},403);api(a,OWNER,"ai-ledger/inspect",{"forged":True},400)
         api(a,OWNER,"agents/search-strategy",{},409)
@@ -761,10 +776,13 @@ with sync_playwright() as pw:
         qual.get_by_role("button",name="Request optional code suggestions").click()
         expect(qual.get_by_label("Suggestion decision 1")).to_be_visible(timeout=30000)
         qual.get_by_label("Suggestion decision 1").select_option("Accept")
+        qual.get_by_label("Suggestion decision 2").select_option("Reject")
         qual.get_by_label("Suggestion review rationale").fill("Synthetic candidate reviewed; no auto coding.")
         qual.get_by_role("button",name="Record suggestion dispositions").click()
         expect(qual.get_by_text("Suggestion dispositions recorded; no automatic coding.")).to_be_visible(timeout=30000)
         check("actual local-gateway fixture suggestion separately disposed, no auto assignment",not qual.get_by_label("p1 code Tool experience").is_checked())
+        qledger=api(b,OTHER,"ai-ledger/inspect",{});assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and x["humanDecision"]["current"] for x in qledger["rows"])
+        api(a,OTHER,"ai-ledger/inspect",{},403);check("actual mixed candidate review attributed without automatic coding",True)
 
         qual.get_by_label("p1 code Tool experience").check()
         qual.get_by_label("p2 code Tool experience").check()
@@ -991,6 +1009,7 @@ with sync_playwright() as pw:
         expect(qual.get_by_text("Historical only; new coding and review blocked.")).to_be_visible(timeout=30000)
         qr=api(b,OTHER,"qualitative/inspect",{"id":qid})
         check("actual qualitative approval revoked, immutable output retained",qr["current"] is False and qr["result"]["result"]["manuscriptApproved"] is False)
+        qledger=api(b,OTHER,"ai-ledger/inspect",{});check("actual revoked qualitative human disposition remains historical only",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in qledger["rows"]))
         api(b,OTHER,"publication/export",{"packageId":qpkgid,"packageDigest":qpkgdigest},403)
         api(b,OTHER,"publication/formats",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
         check_preflight(b,OTHER,{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},"actual revoked qualitative coding independently blocks final export",{"analysis-approval":"Blocked"})
@@ -1231,6 +1250,7 @@ with sync_playwright() as pw:
         a.screenshot(path=str(OUT/"novice-complete-sections-mobile.png"),full_page=True)
         a.set_viewport_size(desktop)
         api(a,REVIEW,base+"/revoke",{"proposalOperationId":review_op,"reason":"Synthetic review scope withdrawn"})
+        rledger=api(a,REVIEW,"ai-ledger/inspect",{});check("actual revoked search human disposition remains historical only",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and not x["humanDecision"]["current"] for x in rledger["rows"]))
         api(b,REVIEW,"systematic-review/inspect",{"id":review_id},403)
         stale=api(a,REVIEW,"manuscript/systematic-inspect",{"draftId":draftids[1]});check("systematic draft held after search revocation",stale["current"] is False and "assembly" not in stale["draft"])
         stale_syn=api(a,REVIEW,"manuscript/synthesis-inspect",{"draftId":synthids[2]});check("systematic Abstract held after search revocation",stale_syn["current"] is False and "assembly" not in stale_syn["draft"])

@@ -69,6 +69,7 @@ export interface AiGatewayOutputArtifact<T> {
 
 export interface AiGatewayResult<T> {
   outputArtifact: AiGatewayOutputArtifact<T>;
+  durableAttemptRecorded?: boolean;
   ledgerEvent: AiGatewayLedgerEvent;
   provider: string;
   model: string;
@@ -342,7 +343,7 @@ export class AiGateway {
         feature, section, disposition: "Proposed",
       };
       try{await this.recordEvent(ledgerEvent, outputArtifact);}catch{throw new AiGatewayError("Terminal ledger/output persistence uncertain; proposal withheld.","LEDGER_WRITE_FAILED");}
-      return { outputArtifact, ledgerEvent, provider: ledgerEvent.provider, model: ledgerEvent.model, promptVersion: request.promptVersion, traceId, usage, budget };
+      return { outputArtifact, ledgerEvent, durableAttemptRecorded:attemptRecorded, provider: ledgerEvent.provider, model: ledgerEvent.model, promptVersion: request.promptVersion, traceId, usage, budget };
     } catch (error) {
       if (route.provider === "openrouter" && durableSettlementAttempted && !budgetResult) throw new AiGatewayError("Durable OpenRouter settlement uncertain; reservation retained and proposal withheld.", "DURABLE_SETTLEMENT_UNCERTAIN");
       const budget = budgetResult || await settleBudget();

@@ -1,3 +1,4 @@
+import {gatewayBinding} from "./governedAiDisposition";
 import { createHash } from "node:crypto";
 import type { ProjectRole, ProjectState, ResearchQuestionItem } from "../types";
 import { runSearchStrategyAgent, validateSearchStrategyCandidate, type SearchStrategyAgentInput, type SearchStrategyProposal } from "../lib/searchStrategyAgent";
@@ -532,6 +533,7 @@ export async function executeSearchStrategyServerRoute(params: {
       params.now,
     );
 
+    const binding=gatewayBinding(gatewayResult);if(binding)proposal.gatewayBinding=binding;
     return { proposal, gatewayResult };
   };
 

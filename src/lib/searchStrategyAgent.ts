@@ -38,6 +38,7 @@ export interface SearchStrategyProposal extends Omit<SearchStrategyCandidate, 'c
   controlledVocabularySuggestions: (SearchStrategyCandidate['controlledVocabularySuggestions'][number] & { verification: 'Unverified suggestion' })[];
   generatedAt: string;
   generator: SearchStrategyTool['attribution'];
+  gatewayBinding?: {traceId:string;artifactId:string;eventId:string;artifactDigest:string};
   warnings: string[];
   executionPerformed: false;
   createdSourceIds: [];

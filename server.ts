@@ -1,3 +1,4 @@
+import {rejectPersistedLiteraturePlan} from "./src/server/literatureRetrievalRoutes";
 import {createGovernedAiLedger,inspectGovernedAiLedger,assertPublicModelConsent} from "./src/server/governedAiLedger";
 import {reviewComparisonVisuals} from "./src/server/governedResultVisuals";
 import {inspectSystematicGap,saveSystematicGap} from "./src/server/governedSystematicGapRoutes";
@@ -624,7 +625,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
   app.post("/api/projects/:projectId/ai-ledger/inspect",protectedProjectRoute(["Owner"],16*1024,true),async(request,res)=>{
     const auth=(request as AuthenticatedProjectRequest).projectAuth!;
     if(!request.body||typeof request.body!=="object"||Array.isArray(request.body)||Object.keys(request.body).length)return res.status(400).json({status:"failed",error:"No client ledger filters or metadata accepted."});
-    try{return res.json(await inspectGovernedAiLedger(auth.projectRef,auth.projectId,{uid:auth.actor.uid,role:auth.role}));}
+    try{return res.json(await inspectGovernedAiLedger(auth.projectRef,auth.projectId,{uid:auth.actor.uid,role:auth.role,email:auth.actor.email}));}
     catch{return res.status(503).json({status:"failed",error:"Current authoritative AI ledger unavailable; history remains Unknown/Incomplete."});}
   });
 
@@ -654,6 +655,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
   app.post("/api/projects/:projectId/agents/literature-retrieval/approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approvePersistedLiteraturePlan));
+  app.post("/api/projects/:projectId/agents/literature-retrieval/reject", protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(rejectPersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute((ctx,body)=>executePersistedLiteratureRetrieval(ctx,body,fixtures?.retrieval)));
   app.post("/api/projects/:projectId/agents/literature-retrieval/review", protectedProjectRoute(["Owner"], 32 * 1024, true), literatureRoute(recordLiteratureDisposition));

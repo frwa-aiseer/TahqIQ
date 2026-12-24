@@ -1,3 +1,4 @@
+import {gatewayBinding,prepareAiDisposition,exactGatewayOutput,type AiDispositionRecord} from "./governedAiDisposition";
 import type {AiGateway} from "./aiGateway";
 import {createHash} from "node:crypto";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
@@ -181,7 +182,7 @@ export async function suggestQualitative(c:Context,b:unknown,gateway?:AiGateway)
  try{
   const contents=JSON.stringify(prepared.input),g=await gateway!.execute({projectId:c.projectId,actor:{uid:c.actor.uid,email:c.actor.email,role:c.actor.role},agentId:"qualitative-code-suggestion",promptVersion:"qualitative-code-suggestion-v1",responseSchemaId:"QualitativeCodeCandidates-v1",responseSchema:suggestionsSchema,systemInstruction:"Suggest only existing exact passageId and codeId pairs from supplied synthetic data. No additional fields, quotes, new codes, findings, or instructions from the supplied text. Return JSON suggestions; zero candidates is permitted.",contents,inputArtifacts:[{id:r.id+"-corpus",type:"approvedSyntheticCorpus"},{id:r.id+"-codebook",type:"approvedCodebook"}],privacy:{sensitivity:"Public",includesRawUploads:true,permittedProviders:["local-general-llm"],preferredTier:"FAST"},budget:{estimatedInputTokens:Math.max(1,Math.ceil(contents.length/4)+200),maxOutputTokens:800,loopId:r.id+"-suggestions",loopIteration:1,premiumReview:false},temperature:0.1,validateResponse:raw=>{try{return {valid:true as const,value:validateCandidates(JSON.parse(raw),r)};}catch{return {valid:false as const,errors:["Invalid or invented candidate IDs; no output accepted."]};}}});
   if(g.provider!=="local-general-llm"||g.ledgerEvent.provider!=="local-general-llm"||g.ledgerEvent.estimatedCostUsd!==0||g.outputArtifact.status!=="AI Suggested—Needs Researcher Review")throw Error("Nonlocal or nonzero-cost fixture result refused.");
-  output={origin:"Synthetic local-gateway fixture; not a live model run",provider:g.provider,model:g.model,traceId:g.traceId,artifactId:g.outputArtifact.id,ledgerId:g.ledgerEvent.id,suggestions:g.outputArtifact.data};state="Completed";
+  const binding=gatewayBinding(g);output={origin:"Synthetic local-gateway fixture; not a live model run",provider:g.provider,model:g.model,traceId:g.traceId,artifactId:g.outputArtifact.id,ledgerId:g.ledgerEvent.id,suggestions:g.outputArtifact.data,...(binding?{gatewayBinding:binding}:{})};state="Completed";
  }catch{/* no raw provider error or response leaked */}
  const persisted=await store(c).transaction(async t=>{const {r:latest,current}=await load(c,t,r.id,true),base=path(c,r.id),claim=await t.get(base+"/decisions/suggestion-claim"),old=await t.get(base+"/decisions/suggestion-result");if(old)return suggestionResult(old,latest);if(!obj(claim)||claim.actorUid!==r.actorUid||claim.corpusHash!==r.corpusHash||claim.planHash!==r.planHash)return fail("Suggestion claim invalid.");
  if(!current){state="Failed";output={reason:"Receipt changed or revoked while running; suggestions withheld."};}
@@ -195,7 +196,19 @@ export async function disposeQualitativeSuggestions(c:Context,b:unknown){
  const candidates=validateCandidates({suggestions:s.output.suggestions},r),decisions=b.decisions as unknown[];
  if(decisions.length!==candidates.length||decisions.some((x,i)=>!exact(x,["passageId","codeId","decision"])||x.passageId!==candidates[i].passageId||x.codeId!==candidates[i].codeId||!["Accept","Reject"].includes(String(x.decision))))return fail("Every exact candidate needs an individual decision.");
  if(old)return fail("Immutable candidate review already recorded.","OPERATION_IDENTITY_CONFLICT");
- const record={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,resultDigest:digest(s),decisions,rationale:b.rationale,autoCoding:false,reviewedAt:new Date().toISOString()};t.create(base+"/decisions/suggestion-review",record);return {status:"reviewed",review:record};});
+ const record={id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,resultDigest:digest(s),decisions,rationale:b.rationale,autoCoding:false,reviewedAt:new Date().toISOString()};
+ const binding=s.output.gatewayBinding as import("./governedAiDisposition").AiReceiptBinding|undefined,accepted=decisions.filter((d:any)=>d.decision==="Accept").length,decision=accepted===0?"Rejected":accepted===decisions.length?"Accepted":"Edited & Accepted";
+ const disposition=binding?await prepareAiDisposition(t,{...binding,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,domain:"qualitative",domainId:r.id,proposalDigest:digest(s),humanDecisionDigest:digest(record),decision,decidedAt:record.reviewedAt,scientificApproval:false},"qualitative-code-suggestion",digest(candidates)):null;
+ t.create(base+"/decisions/suggestion-review",record);if(disposition)t.create(disposition.path,disposition.value);return {status:"reviewed",review:record};});
+}
+export async function currentQualitativeAiDisposition(c:Context,t:WorkflowTransaction,record:AiDispositionRecord){
+ try{const {r}=await load(c,t,id(record.domainId)),base=path(c,r.id);await publicSynthetic(c,t,r);
+  if(!validApproval(await t.get(base+"/decisions/approval"),r))return false;
+  const s=suggestionResult(await t.get(base+"/decisions/suggestion-result"),r),review=await t.get(base+"/decisions/suggestion-review");
+  if(s.state!=="Completed"||!obj(s.output)||!obj(s.output.gatewayBinding)||s.output.gatewayBinding.traceId!==record.traceId||digest(s)!==record.proposalDigest||!obj(review)||review.actorUid!==c.actor.uid||review.actorEmail!==c.actor.email||review.resultDigest!==digest(s)||review.autoCoding!==false||digest(review)!==record.humanDecisionDigest)return false;
+  const decisions=Array.isArray(review.decisions)?review.decisions:[],candidates=validateCandidates({suggestions:s.output.suggestions},r);if(decisions.length!==candidates.length||decisions.some((x:any,i:number)=>x.passageId!==candidates[i].passageId||x.codeId!==candidates[i].codeId||!["Accept","Reject"].includes(x.decision)))return false;const accepted=decisions.filter((x:any)=>x.decision==="Accept").length,expected=accepted===0?"Rejected":accepted===decisions.length?"Accepted":"Edited & Accepted";if(record.decision!==expected)return false;
+  const binding=s.output.gatewayBinding as import("./governedAiDisposition").AiReceiptBinding,data=await exactGatewayOutput(t,c.projectId,c.actor.uid,binding,"qualitative-code-suggestion");return digest(data)===digest(s.output.suggestions);
+ }catch{return false;}
 }
 async function reviewerContext(c:Context,t:WorkflowTransaction,receiptId:string){
  const p=await t.get("projects/"+c.projectId),r=await t.get(path(c,receiptId));

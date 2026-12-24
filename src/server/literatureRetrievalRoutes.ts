@@ -1,3 +1,4 @@
+import {prepareAiDisposition,exactGatewayOutput,type AiDispositionRecord} from "./governedAiDisposition";
 import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
@@ -25,6 +26,7 @@ const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "o
 const exact = (v: unknown, keys: string[]): v is Record<string, unknown> => obj(v) && Object.keys(v).sort().join("|") === [...keys].sort().join("|");
 const text = (v: unknown): v is string => typeof v === "string" && v.trim().length >= 5 && v.length <= 2000;
 function root(projectId: string) { return `workflowOrchestrationProjects/${digest(projectId)}`; }
+function rejectionPath(projectId:string,op:string){return `${root(projectId)}/literatureRejections/${digest(op)}`;}
 function approvalPath(projectId: string, op: string) { return `${root(projectId)}/literatureApprovals/${digest(op)}`; }
 function requireStore(ctx: Context): AtomicWorkflowStore { return ctx.store ?? error("Durable workflow store required.", "DURABLE_ORCHESTRATION_NOT_CONFIGURED"); }
 function operation(v: unknown): string { return isValidWorkflowOperationId(v) ? v as string : error("Valid proposal operation ID required.", "INVALID_OPERATION_REQUEST"); }
@@ -45,7 +47,9 @@ async function verifiedProposal(ctx: Context, tx: WorkflowTransaction, project: 
   if (run.projectId !== ctx.projectId || run.operationId !== op || run.agentId !== "search-planning" || run.state !== "Completed" || run.approvalState !== "Pending Researcher Review" || !run.prerequisiteArtifactId || !proposal || run.outputArtifactId !== proposal.proposalId || run.completionDigest !== digest({ outputArtifactId: run.outputArtifactId, outputPayload: proposal })) return error("Stored proposal provenance or digest is invalid.");
   const question = resolvePersistedApprovedResearchQuestion(project, run.prerequisiteArtifactId);
   if (!question.ok || question.question.question.trim() !== proposal.input?.researchQuestion || question.question.dataSensitivity !== "Public" || question.field !== proposal.input.field || question.studyType !== proposal.input.studyType) return error("Public approved research question no longer matches proposal.");
-  return { proposal, questionDigest: digest(question.question), proposalDigest: run.completionDigest };
+  const candidate={concepts:proposal.concepts,controlledVocabularySuggestions:proposal.controlledVocabularySuggestions.map(({scheme,term})=>({scheme,term})),inclusionConcepts:proposal.inclusionConcepts,exclusionConcepts:proposal.exclusionConcepts,ambiguities:proposal.ambiguities};
+  if(proposal.gatewayBinding){const data=await exactGatewayOutput(tx,ctx.projectId,ctx.actor.uid,proposal.gatewayBinding,"search-planning");if(digest(data)!==digest(candidate))return error("Exact AI candidate differs from stored proposal.");}
+  return { proposal, questionDigest: digest(question.question), proposalDigest: run.completionDigest,modelDataDigest:digest(candidate) };
 }
 async function verifyApproval(ctx: Context, tx: WorkflowTransaction, op: string) {
   const project = await currentProject(ctx, tx);
@@ -70,11 +74,28 @@ export async function approvePersistedLiteraturePlan(ctx: Context, body: unknown
     // A bounded provider limit is required for the durable Firestore output document.
     if (!plan.filters.maxResultsPerProvider || plan.filters.maxResultsPerProvider > 10) return error("Regenerate plan with explicit maxResultsPerProvider of 1–10.");
     const path = approvalPath(ctx.projectId, op);
-    if (await tx.get(path) !== null) return error("A decision already exists for this proposal; use a new reviewed proposal.", "OPERATION_IDENTITY_CONFLICT");
+    if (await tx.get(path) !== null||await tx.get(rejectionPath(ctx.projectId,op))!==null) return error("A decision already exists for this proposal; use a new reviewed proposal.", "OPERATION_IDENTITY_CONFLICT");
     const approval: Approval = { projectId: ctx.projectId, proposalOperationId: op, proposalDigest: v.proposalDigest!, questionDigest: v.questionDigest, plan, planDigest: digest(plan), revokedAt: null, revokedByUid: null, revokeReason: null, externalSearchConfirmed: true };
-    tx.create(path, approval as unknown as Record<string, unknown>);
+    const binding=v.proposal.gatewayBinding,disposition=binding?await prepareAiDisposition(tx,{...binding,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,domain:"search",domainId:op,proposalDigest:v.proposalDigest!,humanDecisionDigest:digest(approval),decision:"Accepted",decidedAt:plan.approval.approvedAt,scientificApproval:false},"search-planning",v.modelDataDigest):null;
+    tx.create(path, approval as unknown as Record<string, unknown>);if(disposition)tx.create(disposition.path,disposition.value);
     return { status: "approved", proposalOperationId: op, plan };
   });
+}
+export async function rejectPersistedLiteraturePlan(ctx:Context,b:unknown,now=()=>new Date().toISOString()){
+ if(!exact(b,["proposalOperationId","proposalId","confirmedRejected","rationale"])||b.confirmedRejected!==true||!text(b.rationale))return error("Explicit exact proposal rejection required.","INVALID_OPERATION_REQUEST");
+ const op=operation(b.proposalOperationId);return requireStore(ctx).transaction(async tx=>{
+  const p=await currentProject(ctx,tx),v=await verifiedProposal(ctx,tx,p,op),path=rejectionPath(ctx.projectId,op);
+  if(b.proposalId!==v.proposal.proposalId||await tx.get(path)!==null||await tx.get(approvalPath(ctx.projectId,op))!==null)return error("Exact undecided proposal required.");
+  const record={projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,proposalOperationId:op,proposalDigest:v.proposalDigest!,questionDigest:v.questionDigest,rationale:b.rationale,decidedAt:now(),decision:"Rejected"};
+  const binding=v.proposal.gatewayBinding,disposition=binding?await prepareAiDisposition(tx,{...binding,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,domain:"search",domainId:op,proposalDigest:v.proposalDigest!,humanDecisionDigest:digest(record),decision:"Rejected",decidedAt:record.decidedAt,scientificApproval:false},"search-planning",v.modelDataDigest):null;
+  tx.create(path,record);if(disposition)tx.create(disposition.path,disposition.value);return {status:"rejected",proposalOperationId:op};
+ });
+}
+export async function currentSearchAiDisposition(ctx:Context,t:WorkflowTransaction,r:AiDispositionRecord){
+ try{const p=await currentProject(ctx,t),v=await verifiedProposal(ctx,t,p,r.domainId);if(v.proposalDigest!==r.proposalDigest||v.proposal.gatewayBinding?.traceId!==r.traceId)return false;
+  if(r.decision==="Accepted"){const a=await verifyApproval(ctx,t,r.domainId);return digest(a.approval)===r.humanDecisionDigest;}
+  const rejection=await t.get(rejectionPath(ctx.projectId,r.domainId));if(await t.get(approvalPath(ctx.projectId,r.domainId))!==null)return false;return r.decision==="Rejected"&&obj(rejection)&&rejection.actorUid===ctx.actor.uid&&rejection.actorEmail===ctx.actor.email&&rejection.proposalDigest===v.proposalDigest&&rejection.questionDigest===v.questionDigest&&digest(rejection)===r.humanDecisionDigest;
+ }catch{return false;}
 }
 export async function revokePersistedLiteraturePlan(ctx: Context, body: unknown, now = () => new Date().toISOString()) {
   if (!exact(body, ["proposalOperationId", "reason"]) || !text(body.reason)) return error("Revocation requires an operation ID and reason.", "INVALID_OPERATION_REQUEST");
@@ -132,7 +153,8 @@ export async function inspectPersistedLiteratureWorkflow(ctx: Context, input: un
     const project = await currentProject(ctx, tx);
     const { proposal } = await verifiedProposal(ctx, tx, project, op);
     const rawApproval = await tx.get(approvalPath(ctx.projectId, op));
-    let approvalState: "Pending" | "Approved" | "Revoked" | "Invalid" = "Pending";
+    let approvalState: "Pending" | "Approved" | "Revoked" | "Invalid" | "Rejected" = "Pending";
+    const rejected=await tx.get(rejectionPath(ctx.projectId,op));if(rejected)approvalState="Rejected";
     let plan: ApprovedSearchPlan | null = null;
     if (obj(rawApproval)) {
       if (rawApproval.revokedAt !== null) approvalState = "Revoked";

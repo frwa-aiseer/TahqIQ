@@ -14,6 +14,7 @@ import {
 
 export interface WorkflowTransaction {
   get(path: string): Promise<unknown | null>;
+  list?(path:string,limit:number):Promise<Array<{id:string;data:unknown}>>;
   create(path: string, value: Record<string, unknown>): void;
   set(path: string, value: Record<string, unknown>): void;
 }
@@ -32,6 +33,7 @@ export class FirestoreAtomicWorkflowStore implements AtomicWorkflowStore {
           const snapshot = await transaction.get(this.firestore.doc(path));
           return snapshot.exists ? snapshot.data() : null;
         },
+        list: async(path,limit)=>{const snapshot=await transaction.get(this.firestore.collection(path).limit(limit));return snapshot.docs.map(d=>({id:d.id,data:d.data()}));},
         create: (path, value) => {
           transaction.create(this.firestore.doc(path), value);
         },
