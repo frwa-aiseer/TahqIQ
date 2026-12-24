@@ -61,9 +61,18 @@ def verify_review_archive(path,mode,selected=False):
     import zipfile, io, xml.etree.ElementTree as ET, subprocess, tempfile, shutil, re
     with zipfile.ZipFile(path) as archive:
         names=archive.namelist()
-        assert len(names)==len(set(names))==(15 if selected else 14) and archive.testzip() is None
+        assert len(names)==len(set(names))==(16 if selected else 15) and archive.testzip() is None
         index=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
         assert index["publicationReady"] is False
+        style_report=json.loads(archive.read("citation-style-report-REVIEW-ONLY.json"))
+        assert style_report["packageDigest"]==index["packageDigest"] and style_report["previewDigest"]==index["formatValidation"]["cslStyle"]["previewDigest"]
+        style_preview=style_report["preview"]
+        assert style_preview["publicationReady"] is False and style_preview["officialOutletVerified"] is False
+        if mode=="qualitative":
+            assert style_preview["status"]=="Rendered review-only CSL" and style_preview["selection"]["basis"]=="Researcher-reported outlet" and style_preview["style"]["format"]=="numeric"
+            assert style_preview["inText"] and style_preview["bibliography"] and style_preview["inText"][0]["text"]=="[1]"
+        else:assert style_preview["status"]=="Unavailable" and not style_preview["inText"] and not style_preview["bibliography"]
+        check("actual "+mode+" archive reports genuine target citation style or truthful unavailable",True)
         assert re.fullmatch(r"reviewexport-[a-f0-9]{32}",index["exportId"]) and len(index["gateSnapshot"])==5 and index["manuscriptVersion"]>=1 and index["timestamp"]
         assert len(index["selectedArtifactIds"])==(1 if selected else 0)
         assert ("results-provenance-REVIEW-ONLY.json" in names)==selected
@@ -781,6 +790,22 @@ with sync_playwright() as pw:
         job_client=a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await getFirebaseServices().auth.currentUser.getIdToken()}});return r.status;}""",job_path)
         check("actual export-job metadata is server-only even for owner SDK/REST",job_client==403)
 
+        preview_identity={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]}
+        pub.get_by_role("combobox",name="Citation style preview").select_option("chicago-author-date")
+        pub.get_by_role("button",name="Render citation style preview").click()
+        expect(pub.get_by_text("Rendered review-only CSL",exact=True)).to_be_visible(timeout=30000)
+        author_preview=api(a,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":"chicago-author-date"})["preview"]
+        assert author_preview["style"]["format"]=="author-date" and author_preview["inText"] and author_preview["bibliography"] and author_preview["officialOutletVerified"] is False
+        pub.get_by_role("combobox",name="Citation style preview").select_option("ieee")
+        pub.get_by_role("button",name="Render citation style preview").click()
+        expect(pub.get_by_text("Rendered review-only CSL",exact=True)).to_be_visible(timeout=30000)
+        numeric_preview=api(a,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":"http://www.zotero.org/styles/ieee"})["preview"]
+        assert numeric_preview["style"]["format"]=="numeric" and numeric_preview["inText"][0]["text"]=="[1]"
+        assert api(a,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":"unknown custom journal"})["preview"]["status"]=="Unavailable"
+        assert api(a,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":None})["preview"]["status"]=="Unavailable"
+        api(b,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":"ieee"},403)
+        api(a,OWNER,"publication/citation-style-preview",{**preview_identity,"styleId":"ieee","styleXml":"forged"},400)
+        check("actual mounted author-date and numeric CSL previews, unknown target/style, forged XML and outsider denied",True)
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         verify_all_direct_formats(a,pub,"quantitative")
@@ -1138,7 +1163,7 @@ with sync_playwright() as pw:
         expect(ownerReview.get_by_text("Owner response recorded. Issues remain open",exact=False)).to_be_visible(timeout=30000)
         check("actual owner responds to every unresolved specialist issue without auto-closure",True)
         # New package with changed researcher-reported outlet profile; actual revised compliance context, not official verification.
-        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":None,"abstractWordLimit":None,"referenceStyle":None,"aiPolicy":None,"ethics":None,"dataSharing":None,"apc":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification."})
+        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":None,"abstractWordLimit":None,"referenceStyle":"IEEE","aiPolicy":None,"ethics":None,"dataSharing":None,"apc":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification."})
         newer=api(b,OTHER,"publication/package",{"packageKey":"uat-qualitative-specialist-rereview","selections":qp["package"]["selections"],"profileId":profile["profile"]["id"],"confirmedDraftOnly":True,**version(b,OTHER)})
         api(b,OTHER,"publication/review",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"],"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic changed outlet profile; no publication readiness.",**version(b,OTHER)})
         ownerReview.get_by_label("Exact reviewed package ID").fill(newer["package"]["id"])
@@ -1182,6 +1207,7 @@ with sync_playwright() as pw:
         qledger=api(b,OTHER,"ai-ledger/inspect",{});check("actual revoked qualitative human disposition remains historical only",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in qledger["rows"]))
         api(b,OTHER,"publication/export",{"packageId":qpkgid,"packageDigest":qpkgdigest},403)
         api(b,OTHER,"publication/formats",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
+        api(b,OTHER,"publication/citation-style-preview",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"],"styleId":"ieee"},403)
         check_preflight(b,OTHER,{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},"actual revoked qualitative coding independently blocks final export",{"analysis-approval":"Blocked"})
 
         check("actual qualitative revoked input blocks previously reviewed package export",True)
