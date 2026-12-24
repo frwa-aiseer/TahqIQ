@@ -97,3 +97,20 @@ describe("R13b2 independently verified repeated-measures GG omnibus",()=>{
   expect(()=>repeatedMeasuresGG([[1,3,5.00000000001],[2,5,8],[3,7,11],[4,9,14],[5,11,17]],["A","B","C"])).toThrow(/Rank-deficient/);
  });
 });
+
+import {linearRegressionGoverned} from "../lib/governedStatistics";
+describe("R13c1 independently calculated SciPy simple OLS",()=>{
+ it("matches slope/intercept, inference, interval and in-sample R2",()=>{
+ const y=[2,5,4,8,9,10,15,14],x=[1,2,3,4,5,6,7,8],r=linearRegressionGoverned(y,x);
+ expect(r.slope).toBeCloseTo(1.8214285714285714,12);expect(r.intercept).toBeCloseTo(.17857142857142883,12);expect(r.df).toBe(6);
+ expect(r.rSquared).toBeCloseTo(.929703324198737,12);expect(r.pValue).toBeCloseTo(.00011154473548546526,12);
+ expect(r.coefficients.slope.standardError).toBeCloseTo(.20447100044425798,12);expect(r.coefficients.intercept.standardError).toBeCloseTo(1.032527939369309,12);
+ expect(r.coefficients.slope.ciLower).toBeCloseTo(1.3211060572260465,10);expect(r.coefficients.slope.ciUpper).toBeCloseTo(2.3217510856310963,10);
+ expect(linearRegressionGoverned(y,x)).toEqual(r);expect(linearRegressionGoverned(y,x.map(v=>-v)).slope).toBeCloseTo(-r.slope,12);
+ const shifted=linearRegressionGoverned(y,x.map(v=>v+1e6));expect(shifted.slope).toBeCloseTo(r.slope,12);
+ });
+ it("rejects constant, perfect fit, missing, insufficient, near singular or nonfinite model",()=>{
+ for(const [y,x] of [[[1,2,3],[1,2,3]],[[1,1,1,1],[1,2,3,4]],[[1,2,3,4],[1,1,1,1]],[[1,2,3,4],[1,2,3,4]],[[1,2,3,NaN],[1,2,3,4]],[[1,2,3,4],[1,2,3]],[[1,2,3,4],[1e12,1e12-.001,1e12-.002,1e12-.003]]])expect(()=>linearRegressionGoverned(y,x)).toThrow();
+ const nullSlope=linearRegressionGoverned([1,2,2,1],[-2,-1,1,2]);expect(nullSlope.slope).toBe(0);expect(nullSlope.pValue).toBe(1);
+ });
+});

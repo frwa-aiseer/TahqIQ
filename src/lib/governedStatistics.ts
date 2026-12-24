@@ -244,3 +244,26 @@ export function repeatedMeasuresGG(matrix:readonly number[][],columns:readonly s
  if(Object.values(result).some(v=>!Number.isFinite(v)))throw Error("Nonfinite repeated-measures result.");
  return {...result,conditions:columns.map((label,j)=>({label,mean:conditionMeans[j],n})),contrastCovariance:covariance};
 }
+
+export const LINEAR_METHOD="linear-regression";
+export const LINEAR_VERSION="linear-centered-ols-student-t-v1";
+/** Simple OLS with intercept, centered two-column orthogonal decomposition. */
+export function linearRegressionGoverned(y:number[],x:number[]){
+ const n=y.length;
+ if(n<4||n>1000||x.length!==n||[...x,...y].some(v=>!Number.isFinite(v)||Math.abs(v)>1e12))throw Error("OLS requires 4–1000 complete bounded numeric rows.");
+ const mean=(a:number[])=>a.reduce((s,v)=>s+v,0)/n;
+ const mx=mean(x),my=mean(y),xc=x.map(v=>v-mx),yc=y.map(v=>v-my);
+ const sx=xc.reduce((s,v)=>s+v*v,0),sy=yc.reduce((s,v)=>s+v*v,0);
+ if(sx<=0||sy<=0)throw Error("Constant predictor or outcome: model inference unavailable.");
+ if(Math.sqrt(sx/n)<=Number.EPSILON*128*Math.max(1,Math.abs(mx))||Math.sqrt(sy/n)<=Number.EPSILON*128*Math.max(1,Math.abs(my)))throw Error("Numerically unresolved predictor or outcome variation.");
+ const slope=xc.reduce((s,v,i)=>s+v*yc[i],0)/sx,intercept=my-slope*mx;
+ const sse=yc.reduce((s,v,i)=>s+(v-slope*xc[i])**2,0),df=n-2;
+ if(sse<=sy*1e-24)throw Error("Perfect or numerically degenerate fit: uncertainty unavailable.");
+ const residualVariance=sse/df,rmse=Math.sqrt(residualVariance),critical=studentTCritical95(df);
+ const coefficient=(estimate:number,standardError:number)=>{const t=estimate/standardError,pValue=studentTTwoSided(t,df);return {estimate,standardError,t,pValue,ciLower:estimate-critical*standardError,ciUpper:estimate+critical*standardError};};
+ const slopeResult=coefficient(slope,Math.sqrt(residualVariance/sx)),interceptResult=coefficient(intercept,Math.sqrt(residualVariance*(1/n+mx*mx/sx)));
+ const rSquared=Math.max(0,Math.min(1,1-sse/sy));
+ const result={n,df,slope,intercept,sse,sst:sy,rmse,residualVariance,rSquared,adjustedRSquared:1-(1-rSquared)*(n-1)/df,coefficients:{intercept:interceptResult,slope:slopeResult},pValue:slopeResult.pValue};
+ if(![...Object.values(result).filter(v=>typeof v==="number"),...Object.values(slopeResult),...Object.values(interceptResult)].every(v=>typeof v==="number"&&Number.isFinite(v)))throw Error("OLS model contains nonfinite output.");
+ return result;
+}

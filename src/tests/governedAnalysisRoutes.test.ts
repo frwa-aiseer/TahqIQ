@@ -235,7 +235,7 @@ describe("R13a exact paired and omnibus governed results",()=>{
   await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw synthetic input approval"});await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow();
  });
  it("blocks unsupported legacy registry methods, malformed matched input, degenerate execution and wrong project",async()=>{
-  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
+  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["logistic-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
   p.analysisPlans[0].statisticalMethod="paired-t";const proposal=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,2\n2,3"});
   await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed paired inputs"});expect((await executeAnalysis(f.ctx,{id:proposal.id})).status).toBe("failed");
   await expect(executeAnalysis({...f.ctx,projectId:"wrong"},{id:proposal.id})).rejects.toThrow(/owner/);
@@ -285,5 +285,19 @@ describe("R13b2 governed repeated-measures ANOVA GG",()=>{
   const f=configured(),p=await proposeAnalysis(f.ctx,{...f.body,csv:"c1,c2,c3\n1,3,5\n2,5,8\n3,7,11\n4,9,14"});
   await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic design reviewed"});
   const x=await executeAnalysis(f.ctx,{id:p.id});expect(x.status).toBe("failed");expect((x.result as any).reason).toMatch(/Rank-deficient/);expect((x.result as any).numericResults).toBeUndefined();await expect(reviewAnalysis(f.ctx,{id:p.id,resultHash:x.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Invalid review"})).rejects.toThrow();
+ });
+});
+
+describe("R13c1 bounded exact governed OLS",()=>{
+ it("requires exact numeric mapping, approved receipt, separate review and current source",async()=>{
+ const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod="linear-regression";
+ const csv="score,group\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8";
+ await expect(proposeAnalysis(f.ctx,{...f.body,csv:csv.replace("2,1","2,A")})).rejects.toThrow();
+ const p=await proposeAnalysis(f.ctx,{...f.body,csv});expect(p.version).toBe("linear-centered-ols-student-t-v1");await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+ await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic exact"});
+ const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("completed");expect((r.result as any).numericResults.slope).toBeCloseTo(1.8214285714285714,12);expect((r.result as any).predictorColumns).toEqual(["group"]);
+ expect((await executeAnalysis(f.ctx,{id:p.id})).replayed).toBe(true);
+ const review=await reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic only"});expect(review.review.manuscriptApproved).toBe(false);
+ await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw"});await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
  });
 });
