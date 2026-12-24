@@ -1,3 +1,4 @@
+import {inspectEmpiricalGap,saveEmpiricalGap} from "./src/server/governedEmpiricalGapRoutes";
 import {INGESTION_BODY_LIMIT,IngestionError,createIngestionPreview} from "./src/server/governedDocumentIngestion";
 import {boundAgentRuntime,listAgentRuntime} from "./src/server/agentRuntimeRegistry";
 import {generateGenericProposal,inspectGenericProposal,decideGenericProposal,assertGenericConsent} from "./src/server/governedGenericAiRoutes";
@@ -110,7 +111,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|empirical(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -540,6 +541,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   for(const [name,action] of Object.entries({"comparison-inspect":inspectQualitativeComparison,"comparison-submit":compareQualitative})){
     app.post("/api/projects/:projectId/qualitative/"+name,protectedProjectRoute(["Reviewer"],32*1024,true),literatureRoute(action));
   }
+  app.post("/api/projects/:projectId/empirical/gap-inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectEmpiricalGap));
+  app.post("/api/projects/:projectId/empirical/gap-save",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(saveEmpiricalGap));
   app.post("/api/projects/:projectId/qualitative/theme-suggest",protectedProjectRoute(["Owner"],32*1024,true),async(request,res)=>{
     const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!;
     try{const firestore=(auth.projectRef as any).firestore;const gateway=fixtures?.qualitativeGateway?await fixtures.qualitativeGateway(req):undefined;res.json(await suggestQualitativeTheme({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(firestore,auth,request)},request.body,gateway));}catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Optional local qualitative theme proposal failed safely."});}

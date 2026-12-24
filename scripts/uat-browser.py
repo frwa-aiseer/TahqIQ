@@ -120,7 +120,7 @@ def verify_review_archive(path,mode,selected=False):
                 assert forbidden not in json.dumps(manifest) and forbidden not in archive.read("manuscript-REVIEW-ONLY.md").decode()
 
         assert gov["publicationReady"] is False and "exactPassage" not in json.dumps(gov) and "uat-other@example.invalid" not in json.dumps(gov)
-        if mode=="quantitative":assert gov["declarations"]["allAuthorsAttested"] is False and any(a["status"]=="Withdrawn" for a in gov["declarations"]["authors"])
+        if mode=="quantitative":assert gov["declarations"]["allAuthorsAttested"] is False and any(a["status"]=="Withdrawn" for a in gov["declarations"]["authors"]) and gov["specialist"]["reviews"][0]["overall"]=="Hold"
         else:assert gov["specialist"]["reviews"][0]["overall"]=="Hold" and gov["specialist"]["reviews"][0]["unresolved"]
         with zipfile.ZipFile(io.BytesIO(archive.read("manuscript-REVIEW-ONLY.docx"))) as doc:
             assert doc.testzip() is None and "[Content_Types].xml" in doc.namelist()
@@ -633,6 +633,19 @@ with sync_playwright() as pw:
         api(a,OWNER,base+"/import",{"proposalOperationId":op,"confirmedImport":True,**version(a)})
         doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.\n\nThe synthetic fixture recorded 12 plot labels."
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        # Empirical literature screening workbench is a reported researcher decision;
+        # the separate authoritative retrieval/import and evidence receipts remain mandatory.
+        screen=a.get_by_role("region",name="Literature Screening Workbench")
+        screen.get_by_placeholder("Criterion description").fill("Relevant crop irrigation fixture title")
+        screen.get_by_placeholder("Terms, comma separated").fill("irrigation")
+        screen.get_by_role("button",name="Approve & add").click()
+        expect(screen.get_by_text("Criterion explicitly approved",exact=False)).to_be_visible(timeout=30000)
+        screen.get_by_role("button",name="Run suggestion").click()
+        expect(screen.get_by_text("No researcher decision was made",exact=False)).to_be_visible(timeout=30000)
+        screen.get_by_label("Decision rationale for UAT synthetic irrigation fixture").fill("Synthetic fixture title relevant, include for bounded review only.")
+        screen.get_by_role("button",name="Record Included").click()
+        screened=await_saved_project(a,OWNER,lambda p:any(x.get("sourceId")==source and x.get("researcherDecision",{}).get("decision")=="Included" for x in p.get("literatureScreening",[])))
+        check("actual empirical screening criterion and researcher inclusion saved (not an independent source approval)",bool(screened.get("screeningCriteria")))
         a.set_viewport_size({"width":390,"height":844})
         search_ui=a.get_by_role("region",name="Governed literature workflow")
         search_ui.get_by_label("Approved Public question").select_option("rq-uat")
@@ -733,6 +746,16 @@ with sync_playwright() as pw:
         gooddec=api(a,OWNER,base+"/claim-decide",{"proposalId":good["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Exact whole numeric source statement",**version(a)})
         numclaim=gooddec["disposition"]["claimId"]
         check("actual identical token wrong unit/context denied; exact literal synthetic statement approved",bool(numclaim))
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        gap=a.get_by_role("region",name="Empirical gap and question review");gap.get_by_role("button",name="Load current reviewed empirical evidence").click()
+        expect(gap.get_by_label("Empirical reviewed question")).to_be_visible(timeout=30000)
+        gap.get_by_label("Empirical reviewed question").select_option("rq-uat");gap.get_by_label("Select empirical evidence "+eid).check()
+        gap.get_by_label("I reviewed the selected evidence",exact=False).check();gap.get_by_label("I reaffirm the exact current approved question",exact=False).check();gap.get_by_label("Gap assessment rationale").fill("Synthetic bounded source evidence does not establish a novel gap; exact question reaffirmed.")
+        es=api(a,OWNER,"empirical/gap-inspect",{});esbody={"questionId":"rq-uat","evidenceIds":[eid],"decision":"Not established","parentId":None,"rationale":"Synthetic bounded source evidence does not establish a novel gap; exact question reaffirmed.","confirmedEvidenceScope":True,"confirmedQuestionReaffirmation":True,"expectedVersion":es["projectVersion"],"expectedRevision":es["projectRevision"]}
+        api(b,OWNER,"empirical/gap-save",esbody,403);api(a,OWNER,"empirical/gap-save",dict(esbody,evidenceIds=["evidence-"+"a"*48]),403);api(a,OWNER,"empirical/gap-save",dict(esbody,confirmedQuestionReaffirmation=False),400)
+        gap.get_by_role("button",name="Record empirical gap and question review").click();expect(gap.get_by_text("Current reviewed decision: Not established.",exact=False)).to_be_visible(timeout=30000)
+        gap_state=api(a,OWNER,"empirical/gap-inspect",{});gapid=gap_state["current"]["receipt"]["id"]
+        check("actual empirical evidence-scoped no-established-gap decision and reaffirmed current question, exact source no raw passage",gapid.startswith("empgap-") and gap_state["current"]["receipt"]["assembly"]["evidence"][0]["evidenceId"]==eid and "exactPassage" not in json.dumps(gap_state))
         ld=ui_literature(a,OWNER,"UAT Owner Synthetic Research",[claim,numclaim])
         oldld=ld
         ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
@@ -740,11 +763,15 @@ with sync_playwright() as pw:
         historical_ld=api(a,OWNER,"manuscript/inspect",{"draftId":oldld["draft"]["id"]})
         api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
         check("actual concurrent stale manuscript parent denied, immutable old reviewed draft historical",historical_ld["current"] is False and historical_ld["draftDigest"]==oldld["draftDigest"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"])
-        an=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture.csv","csv":"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic arbitrary score units for fixture analysis"})
-        api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic exact inputs and assumptions reviewed"})
-        ar=api(a,OWNER,"analysis/execute",{"id":an["id"]})
-        check("real local Welch fixture numerical result",abs(ar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9)
-        api(a,OWNER,"analysis/review",{"id":an["id"],"resultHash":ar["resultHash"],"confirmedReviewed":True,"decision":"Reviewed","rationale":"Synthetic result explicitly reviewed"})
+        # Exact primary empirical fixture is uploaded through the mounted picker, not a synthetic fallback.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
+        stats=a.get_by_role("region",name="Governed statistics");csv="score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B";stats.get_by_label("Persisted analysis plan").select_option("plan-uat")
+        api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"absent.csv","csv":"","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"No input rows; do not invent data."},400)
+        stats.get_by_label("CSV file").set_input_files({"name":"uat-fixture.csv","mimeType":"text/csv","buffer":csv.encode()});stats.get_by_label("Data origin").select_option("Synthetic");stats.get_by_label("I confirm lawful use",exact=False).check();stats.get_by_label("Dataset origin, measurement units and assumptions").fill("Synthetic arbitrary score units for fixture analysis");stats.get_by_role("button",name="Save exact inputs").click();expect(stats.get_by_text("Immutable input receipt")).to_be_visible(timeout=30000)
+        aid=stats.get_by_label("Recover saved analysis ID").input_value();an=api(a,OWNER,"analysis/inspect",{"id":aid})["proposal"];assert an["datasetHash"]==hashlib.sha256(csv.encode()).hexdigest() and an["rowCount"]==6 and an["dataKind"]=="Synthetic"
+        stats.get_by_label("I reviewed exact saved dataset",exact=False).check();stats.get_by_label("I assessed",exact=False).check();stats.get_by_label("Approval rationale").fill("Synthetic exact inputs and assumptions reviewed");stats.get_by_role("button",name="Approve exact inputs").click();expect(stats.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000);stats.get_by_role("button",name="Execute local test").click();expect(stats.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
+        ar=api(a,OWNER,"analysis/execute",{"id":aid});check("real local Welch fixture numerical result exact actual upload hash, no fallback rows",ar["replayed"] and abs(ar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9 and ar["result"]["rawObservationCount"]==6 and ar["result"]["datasetHash"]==an["datasetHash"] and ar["result"]["dataKind"]=="Synthetic" and ar["result"]["assumptionChecks"][-1]["met"] is True)
+        stats.get_by_label("I reviewed exact numeric results",exact=False).check();stats.get_by_label("Independent review rationale").fill("Synthetic result explicitly reviewed");stats.get_by_role("button",name="Record review").click();expect(stats.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
         replacement=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture-replacement.csv","csv":"score,group\n1,A\n2,A\n3,A\n5,B\n6,B\n7,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Separate synthetic replacement input, original retained."})
         original_read=api(a,OWNER,"analysis/inspect",{"id":an["id"]})
         replacement_read=api(a,OWNER,"analysis/inspect",{"id":replacement["id"]})
@@ -827,7 +854,7 @@ with sync_playwright() as pw:
             download=item.value;download.save_as(str(OUT/("synthetic-review."+ext)))
         manifest=json.loads((OUT/"synthetic-review.json").read_text())
         check("actual browser downloaded review Markdown and manifest, verified hashes and selected sections",manifest["publicationReady"] is False and [x["kind"] for x in manifest["selectedSections"]]==["Abstract","Literature","Methods","Results","Discussion","Conclusion"] and hashlib.sha256((OUT/"synthetic-review.md").read_bytes()).hexdigest()==manifest["manuscriptSha256"])
-        check("package avoids raw fixture dataset and passage", "score,group" not in json.dumps(manifest) and "exactPassage" not in json.dumps(manifest))
+        check("package avoids raw fixture dataset and passage and binds author-reviewed empirical gap", "score,group" not in json.dumps(manifest) and "exactPassage" not in json.dumps(manifest) and gapid in json.dumps(manifest) and "not established from the selected bounded source evidence" in (OUT/"synthetic-review.md").read_text())
         pub.screenshot(path=str(OUT/"publication-review.png"))
         # Authenticated server-only private file path: real Firebase browser token and Admin GCS emulator.
         content="Synthetic fixture confidential storage content"
@@ -936,6 +963,19 @@ with sync_playwright() as pw:
         expect(co.get_by_text("My attestation: Withdrawn")).to_be_visible(timeout=30000)
         expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
         check("actual author withdraws own immutable attestation",True)
+        # A distinct third emulator-only identity preserves the author roles and
+        # provides an actual independent scoped empirical specialist review.
+        reviewer_role={"email":"uat-specialist@example.invalid","role":"Reviewer","expectedVersion":version(a)["expectedVersion"],"rationale":"Synthetic verified separate reviewer for exact scoped quantitative package."}
+        api(a,OWNER,"membership/role",reviewer_role)
+        current_package=api(a,OWNER,"publication/inspect",{"packageId":package_id})
+        assignment=api(a,OWNER,"publication/specialist-assign",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Synthetic exact Public quantitative package only."})
+        revctx=browser.new_context(viewport={"width":1400,"height":1000});revctx.route("**/*",route_guard);revpage=revctx.new_page();signin(revpage,"uat-specialist@example.invalid","UAT Owner Synthetic Research");revpage.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        revpanel=revpage.get_by_role("region",name="Independent manuscript reviewer");revpanel.get_by_role("button",name="Load assigned manuscript").click();expect(revpanel.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
+        for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
+            revpanel.get_by_label(category+" section reference").select_option(sid);revpanel.get_by_label(category+" disposition").select_option(decision);revpanel.get_by_label(category+" critique").fill("Synthetic bounded empirical reviewer assessment; no independent scientific certification.")
+        revpanel.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();revpanel.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check();revpanel.get_by_role("button",name="Record specialist critique").click();expect(revpanel.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000)
+        reviewer=api(a,OWNER,"publication/specialist-owner-inspect",{"assignmentId":assignment["assignment"]["id"]});check("actual third synthetic Reviewer independently reviewed exact empirical package, unresolved originality/compliance Hold",reviewer["current"] and reviewer["review"]["review"]["overall"]=="Hold" and not reviewer["readiness"]["publicationReady"])
+        revctx.close();a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         lg=a.get_by_role("region",name="Server AI assistance ledger")
         lg.get_by_text("Agent availability and limitations",exact=True).click()
         lg.get_by_role("button",name="Check registered agent availability").click()

@@ -1,3 +1,4 @@
+import {resolveCurrentEmpiricalGap} from "./governedEmpiricalGapRoutes";
 import {resolvePublicationSystematicDraft} from "./governedSystematicDraftRoutes";
 import {resolveCurrentSystematicGap} from "./governedSystematicGapRoutes";
 import {resolvePublicationQualitativeDraft} from "./governedQualitativeDraftRoutes";
@@ -138,6 +139,9 @@ async function assemble(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind:K
   limitations.push(...g.assembly.limitations);
   basis.push({sectionId:"gap-"+g.id,kind:"Gap",draftId:g.id,draftDigest:receiptDigest,reviewDigest:receiptDigest,citations:g.assembly.citations,links:[{systematicBinding:g.assembly.systematicBinding,reviewId:g.assembly.reviewId,stageDigest:g.assembly.stageDigest,resolutionDigest:g.assembly.resolutionDigest,decision:g.assembly.decision,claims:g.assembly.claims}]});
   basis.sort((a,b)=>a.sectionId.localeCompare(b.sectionId));
+ }
+ if(p.projectType==="Original quantitative research"&&kind==="Discussion"){
+  const g=await resolveCurrentEmpiricalGap(ctx,tx,p,timestamp);if(g){extra.push(g.receipt.assembly.wording);limitations.push(...g.receipt.assembly.limitations);basis.push({sectionId:"gap-"+g.receipt.id,kind:"Gap",draftId:g.receipt.id,draftDigest:g.receiptDigest,reviewDigest:g.receiptDigest,citations:[],links:[g.receipt.assembly]});basis.sort((a,b)=>a.sectionId.localeCompare(b.sectionId));}
  }
  const body=[wording[kind],...origins,...blocks.flatMap(b=>["Exact reviewed wording from "+b.title+" (source-section scoped citations/results, not new assertions):",b.exactText]),...extra,"Limitations:",...limitations].join("\n\n");
  const result={sectionId:section.id,sectionTitle:section.title,sectionVersion:section.version,kind,text:body,blocks,origins,limitations,basis};

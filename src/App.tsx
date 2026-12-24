@@ -1,3 +1,4 @@
+import {GovernedEmpiricalGapView} from "./components/views/GovernedEmpiricalGapView";
 import {DocumentIngestionView} from "./components/views/DocumentIngestionView";
 import { GovernedAiLedgerView } from "./components/views/GovernedAiLedgerView";
 import { WorkspaceGuide } from "./components/WorkspaceGuide";
@@ -383,7 +384,7 @@ function MainAppContent() {
                   trustedTransitionRevision={project.trustedTransitionIntegrity?.revision || 0}
                   onTrustedProjectUpdate={setProject}
                 />
-                <GapMapView gaps={project.gaps || []} contradictionGroups={project.contradictionGroups || []} />
+                {!project.isDemoProject&&project.projectType==="Original quantitative research"&&<div key={project.id+":"+(user?.uid||"anonymous")}><GovernedEmpiricalGapView projectId={project.id} owner={project.ownerUid===user?.uid} saved={autosaveState==="Saved"}/></div>}<GapMapView gaps={project.gaps || []} contradictionGroups={project.contradictionGroups || []} />
               </div>
             )}
 

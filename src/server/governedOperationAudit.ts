@@ -34,6 +34,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "systematic-review/prepare-fulltext":["SYSTEMATIC_FULLTEXT_PREPARED","SystematicReview"],
  "systematic-review/screen-fulltext":["SYSTEMATIC_FULLTEXT_SCREENED","SystematicReview"],
  "systematic-review/resolve-fulltext":["SYSTEMATIC_FULLTEXT_RESOLVED","SystematicReview"],
+ "empirical/gap-save":["EMPIRICAL_GAP_QUESTION_REVIEWED","EmpiricalGap"],
  "systematic-review/gap-save":["SYSTEMATIC_GAP_REVIEWED","SystematicGap"],
  "manuscript/review":["ARTIFACT_REVIEWED","LiteratureDraft"],
  "manuscript/methods-review":["ARTIFACT_REVIEWED","MethodsDraft"],

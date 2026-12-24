@@ -950,3 +950,8 @@ export async function resolveSystematicFindingClaim(ctx:Context,tx:WorkflowTrans
  const citations=direct.map(e=>{const s=project.sources.find(x=>x.id===e.sourceId);if(!s||!s.governedVerification||!s.doi||normalizeDoi(s.doi)!==normalizeDoi(e.sourceDoi||""))return error("Current exact source citation required.");return {sourceId:s.id,title:s.title,authors:s.authors,year:s.year??null,venue:s.journalOrVenue,doi:normalizeDoi(s.doi),sourceCheckId:e.sourceCheckId,sourceDigest:s.governedVerification.sourceDigest};});
  return {claimId:claim.id,claimDigest:digest(claim),claimProposalId:p.proposalId,text:claim.claimText,directEvidence:direct.map(safe),contextEvidence:context.map(x=>({relationship:x.relationship,binding:safe(x.binding)})),citations};
 }
+
+/** Exact current evidence scope for empirical gap judgement; never returns raw passages. */
+export async function resolveEmpiricalGapEvidence(ctx:Context,tx:WorkflowTransaction,project:ProjectState,evidenceId:string,timestamp:string){
+ if(project.projectType!=="Original quantitative research"||project.dataSensitivity!=="Public"||!evidencePattern.test(evidenceId))return error("Exact Public empirical reviewed evidence required.");const b=await claimEvidenceBinding(ctx,tx,project,evidenceId,timestamp),{exactPassage,...safe}=b;return safe;
+}
