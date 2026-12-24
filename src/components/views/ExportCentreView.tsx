@@ -1,17 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { ProjectState, CSLStyleOption, TargetOutlet, ExportJobRecord } from "../../types";
-import {
-  generateGenuineDocxBlob,
-  downloadPdfPackage,
-  generateJatsXml,
-  validateJatsXml,
-  generateBibTeX,
-  generateRIS,
-  generateCslJson,
-  triggerSafeDownload,
-  createExportJobRecord,
-  DocxExportConfig,
-} from "../../lib/exportUtils";
+import { ProjectState, CSLStyleOption, TargetOutlet } from "../../types";
 import { calculateComplianceRules, evaluateExportGateChecks } from "../../lib/complianceEngine";
 import { CSL_STYLES } from "../../lib/cslStyles";
 import { JournalSelectorDropdown } from "../JournalSelectorDropdown";
@@ -57,9 +45,7 @@ export const ExportCentreView: React.FC<ExportCentreViewProps> = ({
   onSelectOutlet,
   onUpdateProject,
 }) => {
-  const [isExporting, setIsExporting] = useState(false);
-  const [exportNotice, setExportNotice] = useState<{ type: "success" | "error" | "warning"; message: string } | null>(null);
-  const [exportMode, setExportMode] = useState<"Submission-Ready" | "Draft Review">("Submission-Ready");
+  const exportMode = "Draft Review" as const;
 
   const outlet = project.selectedTargetOutlet;
 
@@ -88,205 +74,9 @@ export const ExportCentreView: React.FC<ExportCentreViewProps> = ({
 
   // Calculated Compliance Rules & Gate Checks
   const calculatedRules = calculateComplianceRules(project, outlet);
-  const gateChecks = evaluateExportGateChecks(project, exportMode);
+  const gateChecks = evaluateExportGateChecks(project, "Submission-Ready");
   const hasBlockers = gateChecks.some((g) => g.status === "Blocker");
   const blockerCount = gateChecks.filter((g) => g.status === "Blocker").length;
-
-  const totalWordCount = (project.sections || []).reduce((acc, s) => acc + (s.currentWordCount || 0), 0);
-
-  // Helper to record job and update project
-  const recordJob = (
-    format: ExportJobRecord["exportFormat"],
-    components: ExportJobRecord["includedComponents"]
-  ) => {
-    const job = createExportJobRecord(
-      project,
-      format,
-      exportMode,
-      gateChecks,
-      components,
-      project.authors?.[0]?.email || "researcher@institution.edu"
-    );
-    const updatedHistory = [job, ...(project.exportHistory || [])];
-    if (onUpdateProject) {
-      onUpdateProject({ exportHistory: updatedHistory });
-    }
-  };
-
-  const handleExportDocx = async () => {
-    if (exportMode === "Submission-Ready" && hasBlockers) {
-      setExportNotice({
-        type: "error",
-        message: `Submission-Ready export blocked! ${blockerCount} critical quality gate check(s) must be resolved first. Switch to 'Draft Review' or fix blockers.`,
-      });
-      return;
-    }
-
-    setIsExporting(true);
-    setExportNotice(null);
-    try {
-      const config: DocxExportConfig = {
-        lineSpacing,
-        fontFamily,
-        fontSizePt,
-        includeTitlePage,
-        includeTablesAndFigures,
-        includeReferences,
-        includeEthicsAndAiDisclosure: includeEthicsAndAi,
-        cslStyle: selectedStyle,
-        exportMode,
-      };
-      const blob = await generateGenuineDocxBlob(project, config);
-      const safeTitle = (project.title || "Manuscript").substring(0, 20).replace(/[^a-zA-Z0-9]/g, "_");
-      triggerSafeDownload(blob, `${safeTitle}_${exportMode === "Draft Review" ? "DRAFT" : "SUBMISSION"}.docx`);
-
-      recordJob("DOCX", {
-        titlePage: includeTitlePage,
-        abstract: true,
-        sections: true,
-        figuresAndTables: includeTablesAndFigures,
-        bibliography: includeReferences,
-        ethicsAndAiDisclosure: includeEthicsAndAi,
-        supplementarySelections: false,
-      });
-
-      setExportNotice({
-        type: "success",
-        message: `Genuine DOCX document generated and downloaded (~${totalWordCount} words, ${lineSpacing}x spacing, ${fontFamily}).`,
-      });
-    } catch (e: any) {
-      setExportNotice({ type: "error", message: "Failed to export Word file: " + e.message });
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  const handleExportPdf = () => {
-    if (exportMode === "Submission-Ready" && hasBlockers) {
-      setExportNotice({
-        type: "error",
-        message: `Submission-Ready export blocked! ${blockerCount} critical quality gate check(s) must be resolved first. Switch to 'Draft Review' or fix blockers.`,
-      });
-      return;
-    }
-
-    setIsExporting(true);
-    setExportNotice(null);
-    try {
-      const config: DocxExportConfig = {
-        lineSpacing,
-        fontFamily,
-        fontSizePt,
-        includeTitlePage,
-        includeTablesAndFigures,
-        includeReferences,
-        includeEthicsAndAiDisclosure: includeEthicsAndAi,
-        cslStyle: selectedStyle,
-        exportMode,
-      };
-      downloadPdfPackage(project, config, exportMode);
-
-      recordJob("PDF", {
-        titlePage: includeTitlePage,
-        abstract: true,
-        sections: true,
-        figuresAndTables: includeTablesAndFigures,
-        bibliography: includeReferences,
-        ethicsAndAiDisclosure: includeEthicsAndAi,
-        supplementarySelections: false,
-      });
-
-      setExportNotice({
-        type: "success",
-        message: `Complete PDF proof package generated and downloaded. ${exportMode === "Draft Review" ? "(Draft Review Watermark Applied)" : ""}`,
-      });
-    } catch (e: any) {
-      setExportNotice({ type: "error", message: "Failed to export PDF: " + e.message });
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  const handleExportBibTeX = () => {
-    const bibStr = generateBibTeX(project);
-    const blob = new Blob([bibStr], { type: "text/plain;charset=utf-8" });
-    const safeTitle = (project.title || "References").substring(0, 20).replace(/[^a-zA-Z0-9]/g, "_");
-    triggerSafeDownload(blob, `${safeTitle}.bib`);
-
-    recordJob("BibTeX", {
-      titlePage: false,
-      abstract: false,
-      sections: false,
-      figuresAndTables: false,
-      bibliography: true,
-      ethicsAndAiDisclosure: false,
-      supplementarySelections: false,
-    });
-    setExportNotice({ type: "success", message: `BibTeX file exported with ${project.sources?.length || 0} supplied references.` });
-  };
-
-  const handleExportRis = () => {
-    const risStr = generateRIS(project);
-    const blob = new Blob([risStr], { type: "text/plain;charset=utf-8" });
-    const safeTitle = (project.title || "References").substring(0, 20).replace(/[^a-zA-Z0-9]/g, "_");
-    triggerSafeDownload(blob, `${safeTitle}.ris`);
-
-    recordJob("RIS", {
-      titlePage: false,
-      abstract: false,
-      sections: false,
-      figuresAndTables: false,
-      bibliography: true,
-      ethicsAndAiDisclosure: false,
-      supplementarySelections: false,
-    });
-    setExportNotice({ type: "success", message: `RIS file exported with ${project.sources?.length || 0} supplied references.` });
-  };
-
-  const handleExportCslJson = () => {
-    const cslStr = generateCslJson(project);
-    const blob = new Blob([cslStr], { type: "application/json;charset=utf-8" });
-    const safeTitle = (project.title || "References").substring(0, 20).replace(/[^a-zA-Z0-9]/g, "_");
-    triggerSafeDownload(blob, `${safeTitle}.csl.json`);
-
-    recordJob("CSL JSON", {
-      titlePage: false,
-      abstract: false,
-      sections: false,
-      figuresAndTables: false,
-      bibliography: true,
-      ethicsAndAiDisclosure: false,
-      supplementarySelections: false,
-    });
-    setExportNotice({ type: "success", message: `CSL JSON schema file exported with ${project.sources?.length || 0} supplied references.` });
-  };
-
-  const handleExportJats = () => {
-    const xmlStr = generateJatsXml(project);
-    const validation = validateJatsXml(xmlStr);
-
-    const blob = new Blob([xmlStr], { type: "application/xml;charset=utf-8" });
-    const safeTitle = (project.title || "Manuscript").substring(0, 20).replace(/[^a-zA-Z0-9]/g, "_");
-    triggerSafeDownload(blob, `${safeTitle}.jats.xml`);
-
-    recordJob("JATS XML", {
-      titlePage: true,
-      abstract: true,
-      sections: true,
-      figuresAndTables: true,
-      bibliography: true,
-      ethicsAndAiDisclosure: true,
-      supplementarySelections: false,
-    });
-
-    setExportNotice({
-      type: validation.isValid ? "success" : "warning",
-      message: `${validation.label} exported. No external NLM DTD/schema validation was performed.`,
-    });
-  };
-
-  const jatsSampleXml = generateJatsXml(project);
-  const jatsValidation = validateJatsXml(jatsSampleXml);
 
   return (
     <div className="space-y-6">
@@ -297,45 +87,28 @@ export const ExportCentreView: React.FC<ExportCentreViewProps> = ({
             <ShieldCheck className="w-5 h-5 text-[#053B2E]" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-stone-900">Preview & Manuscript Export</h2>
+            <h2 className="text-sm font-semibold text-stone-900">Preview & Manuscript Review</h2>
             <p className="text-xs text-stone-500">
-              Quality gates, CSL style formatting, and multi-format publication export for {outlet?.title || "Target Journal"}.
+              Illustrative quality gates and manuscript formatting preview for {outlet?.title || "Target Journal"}.
             </p>
           </div>
         </div>
 
-        {/* Export Mode Toggle */}
-        <div className="flex items-center bg-stone-200/60 p-1 rounded-lg self-start md:self-auto text-xs">
-          <button
-            onClick={() => setExportMode("Submission-Ready")}
-            className={`px-3 py-1 rounded-md font-medium transition flex items-center space-x-1.5 ${
-              exportMode === "Submission-Ready" ? "bg-[#053B2E] text-white shadow-2xs" : "text-stone-600 hover:text-stone-900"
-            }`}
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Submission-Ready</span>
-          </button>
-          <button
-            onClick={() => setExportMode("Draft Review")}
-            className={`px-3 py-1 rounded-md font-medium transition flex items-center space-x-1.5 ${
-              exportMode === "Draft Review" ? "bg-amber-600 text-white shadow-2xs" : "text-stone-600 hover:text-stone-900"
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>Draft Review</span>
-          </button>
-        </div>
+        <span className="rounded-lg bg-amber-100 text-amber-900 px-3 py-2 text-xs font-bold">DEMO PREVIEW ONLY</span>
+      </div>
+      <div role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        Legacy demo downloads are unavailable: this preview is not backed by current authenticated reviewed evidence. All supported DOCX, PDF, BibTeX, RIS, CSL JSON, JATS, LaTeX and ZIP downloads are available in a saved research project's reviewed package; final submission is not authorized.
       </div>
 
       {/* Critical Export Blockers Banner */}
-      {exportMode === "Submission-Ready" && hasBlockers && (
+      {hasBlockers && (
         <div className="bg-rose-50 border-2 border-rose-300 p-5 rounded-xl space-y-3 shadow-sm">
           <div className="flex items-center space-x-2 text-rose-900 font-bold font-serif text-lg">
             <AlertOctagon className="w-6 h-6 text-rose-600 shrink-0" />
             <h3>Export Gate Blocked: {blockerCount} Unresolved Quality & Integrity Violation(s)</h3>
           </div>
           <p className="text-xs text-rose-800">
-            Per TehqIQ submission assurance rules, manuscript export is strictly blocked for "Submission-Ready" mode until all unverified, unlinked, or unauthorized records are resolved.
+            Illustrative checks only. No submission-ready file is provided by this unverified demo.
           </p>
 
           <div className="space-y-2 pt-1">
@@ -545,7 +318,7 @@ export const ExportCentreView: React.FC<ExportCentreViewProps> = ({
       {/* Section 3: Formatting & Export Configuration Controls */}
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
         <h3 className="font-serif font-bold text-lg text-[#102A43] border-b pb-3">
-          Document Output & Export Formatting Controls
+          Illustrative Preview Formatting Controls
         </h3>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -657,204 +430,16 @@ export const ExportCentreView: React.FC<ExportCentreViewProps> = ({
         includeReferences={includeReferences}
         includeEthicsAndAi={includeEthicsAndAi}
         exportMode={exportMode}
-        onExportDocx={handleExportDocx}
-        onExportPdf={handleExportPdf}
-        isExporting={isExporting}
-        hasBlockers={hasBlockers}
       />
-
-      {exportNotice && (
-        <div
-          className={`p-4 rounded-lg flex items-center space-x-2 text-xs font-semibold ${
-            exportNotice.type === "success"
-              ? "bg-emerald-50 border border-emerald-200 text-emerald-800"
-              : exportNotice.type === "warning"
-              ? "bg-amber-50 border border-amber-200 text-amber-800"
-              : "bg-rose-50 border border-rose-200 text-rose-800"
-          }`}
-        >
-          {exportNotice.type === "success" ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-5 h-5 shrink-0" />
-          )}
-          <span>{exportNotice.message}</span>
-        </div>
-      )}
-
-      {/* Section 4: Export Format Action Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {/* Genuine DOCX */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <FileText className="w-7 h-7 text-[#0B5D4B]" />
-              <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
-                Genuine Word (.docx)
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">Formatted Word Document (.docx)</h3>
-            <p className="text-xs text-slate-600">
-              Export manuscript formatted with genuine docx library, custom line spacing ({lineSpacing}x), {fontFamily} typography, and XML table structures.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportDocx}
-            disabled={isExporting}
-            className={`w-full font-bold text-xs py-3 rounded-lg transition shadow-sm flex items-center justify-center space-x-2 ${
-              exportMode === "Submission-Ready" && hasBlockers
-                ? "bg-slate-300 text-slate-600 cursor-not-allowed"
-                : "bg-[#0B5D4B] hover:bg-[#0B5D4B]/90 text-white"
-            }`}
-          >
-            <Download className="w-4 h-4" />
-            <span>{isExporting ? "Generating DOCX..." : "Export Genuine DOCX"}</span>
-          </button>
-        </div>
-
-        {/* Complete PDF Package */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Download className="w-7 h-7 text-[#C8902F]" />
-              <span
-                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                  exportMode === "Draft Review" ? "bg-amber-100 text-amber-800" : "bg-indigo-100 text-indigo-800"
-                }`}
-              >
-                {exportMode} PDF
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">Complete PDF Proof Package</h3>
-            <p className="text-xs text-slate-600">
-              Camera-ready complete multi-page PDF layout with title page, abstract, sections, figures, tables, and {selectedStyle.toUpperCase()} references.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportPdf}
-            disabled={isExporting}
-            className={`w-full font-bold text-xs py-3 rounded-lg transition shadow-sm flex items-center justify-center space-x-2 ${
-              exportMode === "Submission-Ready" && hasBlockers
-                ? "bg-slate-300 text-slate-600 cursor-not-allowed"
-                : "bg-[#102A43] hover:bg-[#102A43]/90 text-white"
-            }`}
-          >
-            <Download className="w-4 h-4" />
-            <span>Export PDF Proof Package</span>
-          </button>
-        </div>
-
-        {/* JATS XML with Validation Label */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Code className="w-7 h-7 text-indigo-600" />
-              <span
-                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                  jatsValidation.isValid ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-                }`}
-              >
-                {jatsValidation.label}
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">JATS XML Archival Package</h3>
-            <p className="text-xs text-slate-600">
-              Journal Article Tag Suite XML format. Validation status is dynamically evaluated and clearly labeled per submission rules.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportJats}
-            className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs py-3 rounded-lg transition border flex items-center justify-center space-x-2"
-          >
-            <Code className="w-4 h-4 text-indigo-600" />
-            <span>Export JATS XML</span>
-          </button>
-        </div>
-
-        {/* BibTeX */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <FileText className="w-7 h-7 text-[#C8902F]" />
-              <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[10px] font-bold font-mono">
-                .BIB
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">BibTeX Bibliography (.bib)</h3>
-            <p className="text-xs text-slate-600">
-              Valid BibTeX entries with escaped characters, DOIs, URLs, and stable citekeys for LaTeX integration.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportBibTeX}
-            className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs py-3 rounded-lg transition border flex items-center justify-center space-x-2"
-          >
-            <Download className="w-4 h-4 text-amber-600" />
-            <span>Export BibTeX (.bib)</span>
-          </button>
-        </div>
-
-        {/* RIS Export */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Database className="w-7 h-7 text-teal-600" />
-              <span className="bg-teal-100 text-teal-800 px-2 py-0.5 rounded text-[10px] font-bold font-mono">
-                .RIS
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">RIS Reference Format (.ris)</h3>
-            <p className="text-xs text-slate-600">
-              Research Information Systems RIS file for Zotero, EndNote, Mendeley, and RefWorks.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportRis}
-            className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs py-3 rounded-lg transition border flex items-center justify-center space-x-2"
-          >
-            <Download className="w-4 h-4 text-teal-600" />
-            <span>Export RIS (.ris)</span>
-          </button>
-        </div>
-
-        {/* CSL JSON */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <FileJson className="w-7 h-7 text-indigo-600" />
-              <span className="bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded text-[10px] font-bold font-mono">
-                CSL-JSON
-              </span>
-            </div>
-            <h3 className="font-serif font-bold text-base text-[#102A43]">CSL JSON Schema (.json)</h3>
-            <p className="text-xs text-slate-600">
-              Citation Style Language standard JSON schema representation for automated metadata pipelines.
-            </p>
-          </div>
-
-          <button
-            onClick={handleExportCslJson}
-            className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs py-3 rounded-lg transition border flex items-center justify-center space-x-2"
-          >
-            <Download className="w-4 h-4 text-indigo-600" />
-            <span>Export CSL JSON</span>
-          </button>
-        </div>
-      </div>
 
       {/* Section 5: Persisted Export Job History Log */}
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
         <div className="flex items-center space-x-2 border-b pb-3">
           <History className="w-5 h-5 text-[#102A43]" />
           <div>
-            <h3 className="font-serif font-bold text-lg text-[#102A43]">Export Job Event History</h3>
+            <h3 className="font-serif font-bold text-lg text-[#102A43]">Historical legacy export records (not verified)</h3>
             <p className="text-xs text-slate-500">
-              Audit log of recorded manuscript export events with quality gate status snapshots.
+              Historical client records only; these do not establish actual downloads or publication readiness.
             </p>
           </div>
         </div>

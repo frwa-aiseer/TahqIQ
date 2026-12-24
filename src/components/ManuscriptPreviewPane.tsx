@@ -40,10 +40,6 @@ interface ManuscriptPreviewPaneProps {
   includeReferences: boolean;
   includeEthicsAndAi: boolean;
   exportMode: "Submission-Ready" | "Draft Review";
-  onExportDocx: () => void;
-  onExportPdf: () => void;
-  isExporting: boolean;
-  hasBlockers?: boolean;
 }
 
 export function buildTruthfulEthicsDisclosure(ethicsInfo: ProjectState["ethicsInfo"] | undefined): {
@@ -79,10 +75,6 @@ export const ManuscriptPreviewPane: React.FC<ManuscriptPreviewPaneProps> = ({
   includeReferences,
   includeEthicsAndAi,
   exportMode,
-  onExportDocx,
-  onExportPdf,
-  isExporting,
-  hasBlockers = false,
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [viewLayout, setViewLayout] = useState<"paged" | "continuous">("paged");
@@ -347,35 +339,6 @@ export const ManuscriptPreviewPane: React.FC<ManuscriptPreviewPaneProps> = ({
                 <span className="text-[11px]">Copy Text</span>
               </>
             )}
-          </button>
-
-          {/* Finalize Download Shortcut Buttons */}
-          <button
-            onClick={onExportDocx}
-            disabled={isExporting || (exportMode === "Submission-Ready" && hasBlockers)}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs transition ${
-              exportMode === "Submission-Ready" && hasBlockers
-                ? "bg-stone-200 text-stone-400 cursor-not-allowed"
-                : "bg-[#053B2E] hover:bg-[#053B2E]/90 text-white"
-            }`}
-            title="Export manuscript formatted Word (.docx)"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>Download DOCX</span>
-          </button>
-
-          <button
-            onClick={onExportPdf}
-            disabled={isExporting || (exportMode === "Submission-Ready" && hasBlockers)}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs transition ${
-              exportMode === "Submission-Ready" && hasBlockers
-                ? "bg-stone-200 text-stone-400 cursor-not-allowed"
-                : "bg-stone-800 hover:bg-stone-900 text-white"
-            }`}
-            title="Export manuscript camera-ready PDF proof package"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Download PDF</span>
           </button>
 
           {/* Fullscreen Expand */}

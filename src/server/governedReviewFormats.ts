@@ -4,7 +4,7 @@ import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWo
 import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
 import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
 import {generateGovernedReviewPdf,ReviewPdfUnavailableError} from "./governedReviewPdf";
-import {generateReviewRIS,generateReviewCSL,generateReviewJats} from "./governedStructuredFormats";
+import {generateReviewRIS,generateReviewCSL,generateReviewJats,bindReviewTexts,assertReviewCitations,assertReviewText} from "./governedStructuredFormats";
 import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 type Citation={label:string;sourceScope?:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
@@ -15,10 +15,9 @@ const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 const clean=(s:string)=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,"�");
 const sort=(v:any):any=>Array.isArray(v)?v.map(sort):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v;
 const json=(v:unknown)=>Buffer.from(JSON.stringify(sort(v),null,2),"utf8");
-const plain=(s:string)=>clean(s.replace(/\\([\\`*_\[\]{}#|!])/g,"$1").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&"));
 const latexMap:Record<string,string>={"\\":"\\textbackslash{}","{":"\\{","}":"\\}","$":"\\$","&":"\\&","#":"\\#","%":"\\%","_":"\\_","^":"\\textasciicircum{}","~":"\\textasciitilde{}","<":"\\textless{}",">":"\\textgreater{}"};
 export const escapeReviewLatex=(s:string)=>clean(s).replace(/[\\{}$&#%_^~<>]/g,c=>latexMap[c]);
-const csvFree=(s:string)=>s.replace(/[\r\n\t]+/g," ");
+const csvFree=(s:string)=>s.replace(/[\r\n\t\u0085\u2028\u2029]+/g," ");
 const file=(filename:string,mime:string,bytes:Buffer|string):File=>({filename,mime,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes,"utf8")});
 const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex",ris:"application/x-research-info-systems;charset=utf-8",jats:"application/xml;charset=utf-8",pdf:"application/pdf"};
 function references(s:Snapshot){
@@ -29,29 +28,38 @@ function references(s:Snapshot){
   const doi=c.doi.toLowerCase(),prior=unique.get(doi);
   if(prior&&digest({title:prior.title,authors:prior.authors,year:prior.year??null,venue:prior.venue,sourceId:prior.sourceId,sourceDigest:prior.sourceDigest})!==digest({title:c.title,authors:c.authors,year:c.year??null,venue:c.venue,sourceId:c.sourceId,sourceDigest:c.sourceDigest}))return fail("Conflicting current metadata for same DOI; reconcile source before bibliography.");
   unique.set(doi,c);const key="ref"+sha(Buffer.from(doi)).slice(0,24);
-  if(c.sourceScope){const prior=mapping.find(x=>x.sectionId===section.sectionId&&x.sourceScope===c.sourceScope&&x.label===c.label);if(prior){if(prior.key!==key||prior.sourceId!==c.sourceId||prior.sourceDigest!==c.sourceDigest)return fail("Conflicting source-scoped citation mapping.");continue;}}
+  {const prior=mapping.find(x=>x.sectionId===section.sectionId&&x.sourceScope===c.sourceScope&&x.label===c.label);if(prior){if(prior.key!==key||prior.sourceId!==c.sourceId||prior.sourceDigest!==c.sourceDigest)return fail("Conflicting source-scoped citation mapping.");continue;}}
   mapping.push({sectionId:section.sectionId,...(c.sourceScope?{sourceScope:c.sourceScope}:{}),label:c.label,key,sourceId:c.sourceId,sourceDigest:c.sourceDigest});
  }
  return {entries:[...unique].sort(([a],[b])=>a.localeCompare(b)).map(([doi,c])=>({...c,key:"ref"+sha(Buffer.from(doi)).slice(0,24)})),mapping};
 }
 function bib(citations:ReturnType<typeof references>["entries"]){
- const field=(v:string)=>escapeReviewLatex(csvFree(v));return "% REVIEW ONLY — exact bound metadata; no outlet formatting or publication approval.\n"+citations.map(c=>[
-  "@misc{"+c.key+",","  title = {"+field(c.title)+"},",...(c.authors.length?["  author = {"+c.authors.map(a=>"{"+field(a)+"}").join(" and ")+"},"]:[]),...(Number.isInteger(c.year)?["  year = {"+c.year+"},"]:[]),...(c.venue?["  howpublished = {"+field(c.venue)+"},"]:[]),"  doi = {"+field(c.doi)+"}","}"
+ assertReviewCitations(citations);const field=(v:string)=>escapeReviewLatex(csvFree(v));return "% REVIEW ONLY — exact bound metadata; no outlet formatting or publication approval.\n"+citations.map(c=>[
+  "@misc{"+c.key+",","  title = {"+field(c.title)+"},",...(c.authors.length?["  author = {"+c.authors.map(a=>"{"+field(a)+"}").join(" and ")+"},"]:[]),...(Number.isInteger(c.year)&&Number(c.year)>=1&&Number(c.year)<=9999?["  year = {"+c.year+"},"]:[]),...(c.venue?["  howpublished = {"+field(c.venue)+"},"]:[]),"  doi = {"+field(c.doi)+"}","}"
  ].join("\n")).join("\n\n")+"\n";
 }
 function reviewText(s:Snapshot){
  const lines=["Governance — REVIEW ONLY",s.declarations.status,"All listed authors personally reviewed: "+(s.declarations.allAuthorsAttested?"Yes":"No — Hold"),"Official ethics/consent verified: No — Hold",...s.declarations.authors.map(a=>a.publicationName+" — "+a.status+"; reported contribution: "+a.contribution),...s.declarations.declarations.map((d:any)=>d.category+": "+d.state+" — "+d.rationale),"Specialist: "+s.specialist.status,...s.specialist.reviews.map(r=>r.overall+"; unresolved: "+r.unresolved.join(", ")+"; owner response recorded: "+(r.ownerResponseRecorded?"Yes":"No")),"Final publication readiness: No. No submission authorized."];
  return lines;
 }
-function formattedLines(s:Snapshot){return s.package.markdown.split("\n").filter(Boolean).map(line=>({heading:line.startsWith("# ")?1:line.startsWith("## ")?2:line.startsWith("### ")?3:0,text:plain(line.replace(/^#{1,3} |^> /,""))}));}
+/** Exact reviewed text is never reconstructed from rendered Markdown. Newlines in Word/TeX
+ * are layout breaks; the section hashes bind the original text, including exact whitespace. */
+export function reviewFormatLines(s:{title:string;packageDigest:string;manifestSha256:string;manuscriptSha256:string;sections:Parameters<typeof bindReviewTexts>[1];exactReviewText:Record<string,string>},mapping:ReturnType<typeof references>["mapping"]){
+ const lines:{heading:0|1|2;text:string}[]=[{heading:1,text:s.title},{heading:0,text:"Review package SHA-256: "+s.packageDigest},{heading:0,text:"Source manifest SHA-256: "+s.manifestSha256},{heading:0,text:"Source manuscript SHA-256: "+s.manuscriptSha256}];
+ for(const section of bindReviewTexts(s.exactReviewText,s.sections)){
+  lines.push({heading:2,text:section.title},...section.text.split(/\r\n|\r|\n/).map(text=>({heading:0 as const,text})),{heading:0,text:"Exact reviewed section SHA-256: "+section.textSha256});
+  const links=mapping.filter(m=>m.sectionId===section.sectionId);
+  if(links.length)lines.push({heading:0,text:"Manifest-bound source labels (not a final inline citation style): "+links.map(m=>(m.sourceScope?"Source scope "+m.sourceScope+" ":"")+"["+m.label+"] -> "+m.key).join("; ")});
+ }
+ lines.forEach(l=>assertReviewText(l.text,"formatted manuscript",true));return lines;
+}
+function currentLines(s:Snapshot,r:ReturnType<typeof references>){return reviewFormatLines({title:s.package.manifest.title,packageDigest:s.package.packageDigest,manifestSha256:s.package.manifestSha256,manuscriptSha256:s.package.manuscriptSha256,sections:s.package.manifest.selectedSections,exactReviewText:s.exactReviewText},r.mapping);}
 async function docx(s:Snapshot,r:ReturnType<typeof references>){
- const paras=[new Paragraph({text:"REVIEW ONLY — NOT FOR SUBMISSION",heading:HeadingLevel.TITLE}),...formattedLines(s).map(l=>new Paragraph({...(l.heading?{heading:l.heading===1?HeadingLevel.HEADING_1:l.heading===2?HeadingLevel.HEADING_2:HeadingLevel.HEADING_3}:{}),children:[new TextRun({text:l.text,size:22})]})),...reviewText(s).map(l=>new Paragraph({text:clean(l)})),new Paragraph({text:"Bound literature references (not final outlet formatting)",heading:HeadingLevel.HEADING_2}),...r.entries.map(c=>new Paragraph({text:clean(c.key+" — "+c.authors.join("; ")+" · "+(c.year??"Year unknown")+" · "+c.title+" · "+c.venue+" · DOI: "+c.doi)}))];
+ const paras=[new Paragraph({text:"REVIEW ONLY — NOT FOR SUBMISSION",heading:HeadingLevel.TITLE}),...currentLines(s,r).map(l=>new Paragraph({...(l.heading?{heading:l.heading===1?HeadingLevel.HEADING_1:HeadingLevel.HEADING_2}:{}),children:[new TextRun({text:l.text,size:22})]})),...reviewText(s).map(l=>new Paragraph({text:l})),new Paragraph({text:"Bound literature references (not final outlet formatting)",heading:HeadingLevel.HEADING_2}),...r.entries.map(c=>new Paragraph({text:c.key+" — "+c.authors.join("; ")+" · "+(c.year??"Year unknown")+" · "+c.title+" · "+c.venue+" · DOI: "+c.doi}))];
  return Buffer.from(await Packer.toBuffer(new Document({title:"REVIEW ONLY manuscript",creator:"TehqIQ review export",description:"Incomplete draft; not authorized for publication",sections:[{children:paras}]})));
 }
 function tex(s:Snapshot,r:ReturnType<typeof references>){
- // Generic article, literal escaped text. XeLaTeX supports Unicode; no shell escape,
- // external URLs or arbitrary raw TeX commands can enter fixed document structure.
- const paras=formattedLines(s).map(l=>l.heading?"\\section*{"+escapeReviewLatex(l.text)+"}":escapeReviewLatex(l.text)+"\\par").join("\n");
+ const paras=currentLines(s,r).map(l=>l.heading?"\\section*{"+escapeReviewLatex(l.text)+"}":escapeReviewLatex(l.text)+"\\par").join("\n");
  return "\\documentclass[11pt]{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section*{REVIEW ONLY -- NOT FOR SUBMISSION}\n"+paras+"\n\\section*{Governance}\n"+reviewText(s).map(l=>escapeReviewLatex(l)+"\\par").join("\n")+"\n"+(r.entries.length?"\\nocite{"+r.entries.map(c=>c.key).join(",")+"}\n\\bibliographystyle{plain}\n\\bibliography{references-REVIEW-ONLY}\n":"No bound literature references available.\\par\n")+"\\end{document}\n";
 }
 // Narrow deterministic stored ZIP (no compression, ZIP64, symlinks or user entry names).
@@ -75,7 +83,7 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
  if(sha(md.bytes)!==s.package.manuscriptSha256||sha(manifest.bytes)!==s.package.manifestSha256)return fail("Exact trusted source bytes hash mismatch.");
  if(!r.entries.length)return fail("No bound literature references; review bibliography cannot be exported.");
  let structured:ReturnType<typeof generateReviewJats>;
- try{structured=generateReviewJats({title:s.package.manifest.title,packageDigest:s.package.packageDigest,exactReviewText:s.exactReviewText,sections:s.package.manifest.selectedSections,entries:r.entries,mapping:r.mapping});}catch(e){return fail("Structured review XML failed exact content/structural checks: "+(e instanceof Error?e.message:"Invalid structure."));}
+ try{assertReviewCitations(r.entries);reviewText(s).forEach(l=>assertReviewText(l,"governance",true));structured=generateReviewJats({title:s.package.manifest.title,packageDigest:s.package.packageDigest,exactReviewText:s.exactReviewText,sections:s.package.manifest.selectedSections,entries:r.entries,mapping:r.mapping});}catch(e){return fail("Structured review XML failed exact content/structural checks: "+(e instanceof Error?e.message:"Invalid structure."));}
  let reviewPdf:ReturnType<typeof generateGovernedReviewPdf>|undefined,pdfValidation:Record<string,unknown>;
  try{
   reviewPdf=generateGovernedReviewPdf({title:s.package.manifest.title,packageDigest:s.package.packageDigest,manifestSha256:s.package.manifestSha256,manuscriptSha256:s.package.manuscriptSha256,sections:s.package.manifest.selectedSections,exactReviewText:s.exactReviewText,references:r.entries,mapping:r.mapping,governanceLines:reviewText(s)});
@@ -84,7 +92,7 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
   if(!(e instanceof ReviewPdfUnavailableError))return fail("Review PDF failed exact content validation.");
   pdfValidation={status:"Unavailable",reason:e.message,publicationReady:false};
  }
- const formatValidation={pdf:pdfValidation,jats:structured.validation,ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
+ const formatValidation={pdf:pdfValidation,jats:structured.validation,docx:"Exact reviewed section text captured; paragraph breaks normalize newlines; original section SHA-256 retained; not outlet typeset.",latex:"Literal escaped reviewed section text and source labels; full TeX typesetting not verified in this environment.",bibtex:"Bound generic records with literal author names; missing date omitted.",ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
  const gov=file("governance-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageDigest:s.package.packageDigest,declarations:s.declarations,specialist:s.specialist,citationMapping:r.mapping,formatValidation,scope:"Review only; no raw inputs, reviewer comments, official compliance or final submission."}));
  const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r)),file("references-REVIEW-ONLY.ris",mime.ris,generateReviewRIS(r.entries)),file("references-CSL-REVIEW-ONLY.json",mime.json,json(generateReviewCSL(r.entries))),file("manuscript-REVIEW-ONLY.xml",mime.jats,structured.xml),...(reviewPdf?[file("manuscript-REVIEW-ONLY.pdf",mime.pdf,reviewPdf.bytes)]:[])];
  const info=(f:File)=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)});

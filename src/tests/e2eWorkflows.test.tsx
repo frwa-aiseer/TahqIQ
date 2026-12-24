@@ -107,6 +107,9 @@ describe('End-to-End Tests for Critical Workflows', () => {
       );
 
       expect(screen.getByText(/Calculated Manuscript Compliance Rules/i)).toBeInTheDocument();
+      expect(screen.getByText(/Legacy demo downloads are unavailable/i)).toBeInTheDocument();
+      expect(screen.queryByRole("button",{name:/Export (Genuine|PDF|JATS|BibTeX|RIS|CSL)/i})).not.toBeInTheDocument();
+      expect(screen.queryByRole("button",{name:/Download (DOCX|PDF)/i})).not.toBeInTheDocument();
 
     });
   });

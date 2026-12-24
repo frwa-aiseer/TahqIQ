@@ -93,6 +93,19 @@ def verify_review_archive(path,mode):
         if mode=="systematic":assert all(x in bib and x in text for x in expected_dois)
         pdf_pages=verify_review_pdf(archive.read("manuscript-REVIEW-ONLY.pdf"),archive,mode,render=True)
         check("actual "+mode+" archive review PDF independently parsed, all six reviewed sections and citations, readable bounds",pdf_pages>0)
+        # All exact reviewed section text is independently checked in Word XML, not just its ZIP signature.
+        exact_sections=ET.fromstring(archive.read("manuscript-REVIEW-ONLY.xml")).findall(".//p[@content-type='reviewed-section-text']")
+        norm=lambda v:" ".join(v.split())
+        assert len(exact_sections)==6 and all(norm(p.text or "") in norm(text) for p in exact_sections)
+        assert all(s["textSha256"] in text and s["textSha256"] in tex for s in manifest["selectedSections"])
+        assert all(m["key"] in text and m["key"] in tex for m in gov["citationMapping"])
+        def latex_escape(v):
+            mapping={"\\":r"\textbackslash{}","{":r"\{","}":r"\}","$":r"\$","&":r"\&","#":r"\#","%":r"\%","_":r"\_","^":r"\textasciicircum{}","~":r"\textasciitilde{}","<":r"\textless{}",">":r"\textgreater{}"}
+            return "".join(mapping.get(c,c) for c in v)
+        for section in exact_sections:
+            expected_lines=re.split(r"\r\n|\r|\n",section.text or "")
+            assert all(latex_escape(line)+r"\par" in tex for line in expected_lines)
+        check("actual "+mode+" DOCX and LaTeX exact reviewed section text and citation mapping",True)
         # Independent parsing, preserving exact DOI/source identities and text hashes.
         expected={x["doi"].lower():x for s in manifest["selectedSections"] for x in s["citations"]}
         ris=archive.read("references-REVIEW-ONLY.ris").decode()
@@ -143,6 +156,19 @@ def verify_review_archive(path,mode):
                 print("Actual local XeLaTeX compiled "+mode,flush=True)
             else:print("LaTeX structural validation only; local full TeX classes/packages unavailable",flush=True)
     check("actual "+mode+" review ZIP CRC, exact hashes, DOCX XML, BibTeX parse, LaTeX structure and governance Hold",True)
+def verify_all_direct_formats(page,region,mode):
+    import zipfile,io,xml.etree.ElementTree as ET
+    with zipfile.ZipFile(OUT/f"{mode}-review-package.zip") as archive:
+        cases=[("manuscript-REVIEW-ONLY.md","Download review manuscript (.md)"),("manifest-REVIEW-ONLY.json","Download review manifest (.json)"),("manuscript-REVIEW-ONLY.docx","Download review DOCX"),("references-REVIEW-ONLY.bib","Download review BibTeX"),("manuscript-REVIEW-ONLY.tex","Download review LaTeX"),("references-REVIEW-ONLY.ris","Download review RIS"),("references-CSL-REVIEW-ONLY.json","Download review CSL JSON"),("manuscript-REVIEW-ONLY.xml","Download review JATS XML")]
+        for name,button in cases:
+            with page.expect_download(timeout=60000) as item:region.get_by_role("button",name=button,exact=True).click()
+            path=OUT/(mode+"-direct-"+name);item.value.save_as(str(path));actual=path.read_bytes();expected=archive.read(name)
+            if name.endswith(".docx"):
+                with zipfile.ZipFile(io.BytesIO(actual)) as doc,zipfile.ZipFile(io.BytesIO(expected)) as earlier:
+                    assert doc.testzip() is None and ET.tostring(ET.fromstring(doc.read("word/document.xml")))==ET.tostring(ET.fromstring(earlier.read("word/document.xml")))
+            else:assert actual==expected,(mode,name)
+        check("actual "+mode+" all eight standalone non-PDF files match independently parsed archive content",True)
+
 def version(page,project=OWNER):
     p=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');const p=await getProjectById(id,true);return p?{version:p.version||1,revision:p.trustedTransitionIntegrity?.revision||0}:null;}""",project)
     assert p
@@ -187,6 +213,11 @@ with sync_playwright() as pw:
     try:
         signin(a,"uat-owner@example.invalid","UAT Owner Synthetic Research")
         signin(b,"uat-other@example.invalid","UAT Other Synthetic Research")
+        # The legacy synthetic demo preview is visible, but cannot advertise unsafe downloads.
+        a.get_by_role("button",name="Demo Project",exact=True).click();a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        expect(a.get_by_text("Legacy demo downloads are unavailable",exact=False)).to_be_visible(timeout=30000)
+        check("mounted demo export preview explicitly unavailable without trusted receipts",a.get_by_role("button",name=re.compile("Export (Genuine|PDF|JATS|BibTeX|RIS|CSL)|Download (DOCX|PDF)",re.I)).count()==0)
+        open_project(a,"UAT Owner Synthetic Research")
         # Exercise each mounted workspace at real mobile width before any data mutation.
         for step in range(1,11):
             a.goto(BASE+f"/#step-{step}",wait_until="domcontentloaded")
@@ -503,9 +534,7 @@ with sync_playwright() as pw:
         verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
-        with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review DOCX").click()
-        item.value.save_as(str(OUT/"quantitative-review.docx"))
-        check("actual individual DOCX download valid ZIP signature",(OUT/"quantitative-review.docx").read_bytes().startswith(b"PK"))
+        verify_all_direct_formats(a,pub,"quantitative")
         api(b,OWNER,"publication/formats",{"packageId":package_id,"packageDigest":"f"*64},403)
         # Two new real browser numerical methods, explicit saved plan, exact
         # synthetic inputs, individual approvals, execution/download/review.
@@ -808,6 +837,7 @@ with sync_playwright() as pw:
         verify_review_archive(OUT/"qualitative-review-package.zip","qualitative")
         with b.expect_download(timeout=60000) as item:qpub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"qualitative-review.pdf"));verify_standalone_pdf(OUT/"qualitative-review.pdf",OUT/"qualitative-review-package.zip","qualitative")
+        verify_all_direct_formats(b,qpub,"qualitative")
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")
         expect(qual).to_be_visible(timeout=20000)
@@ -1041,18 +1071,7 @@ with sync_playwright() as pw:
         item.value.save_as(str(OUT/"systematic-review-package.zip"));verify_review_archive(OUT/"systematic-review-package.zip","systematic")
         with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"systematic-review.pdf"));verify_standalone_pdf(OUT/"systematic-review.pdf",OUT/"systematic-review-package.zip","systematic")
-        for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)"),("docx","Download review DOCX"),("bib","Download review BibTeX"),("tex","Download review LaTeX")]:
-            with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button).click()
-            item.value.save_as(str(OUT/("systematic-review."+ext)))
-        import zipfile
-        with zipfile.ZipFile(OUT/"systematic-review-package.zip") as exported:
-            for name,button in [("references-REVIEW-ONLY.ris","Download review RIS"),("references-CSL-REVIEW-ONLY.json","Download review CSL JSON"),("manuscript-REVIEW-ONLY.xml","Download review JATS XML")]:
-                with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button,exact=True).click()
-                item.value.save_as(str(OUT/name))
-                assert (OUT/name).read_bytes()==exported.read(name)
-        check("actual standalone RIS/CSL/JATS downloads match independently parsed archive bytes",True)
-        sm=json.loads((OUT/"systematic-review.json").read_text())
-        check("actual systematic separate Markdown/JSON/DOCX/BibTeX/LaTeX downloads",hashlib.sha256((OUT/"systematic-review.md").read_bytes()).hexdigest()==sm["manuscriptSha256"] and (OUT/"systematic-review.docx").read_bytes()[:2]==b"PK" and "@misc" in (OUT/"systematic-review.bib").read_text() and r"\end{document}" in (OUT/"systematic-review.tex").read_text())
+        verify_all_direct_formats(a,spub,"systematic")
 
 
         full_progress=api(a,REVIEW,"publication/progress",{})
