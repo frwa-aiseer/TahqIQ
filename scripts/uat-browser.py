@@ -1469,8 +1469,8 @@ with sync_playwright() as pw:
         expect(independentReview).to_be_visible(timeout=20000)
         independentReview.get_by_role("button",name="Load assigned manuscript").click()
         expect(independentReview.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
-        def record_specialist():
-            for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Revise"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Revise"),("Compliance","sec-6","Hold")]:
+        def record_specialist(resolved_limitations=False):
+            for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Revise"),("Analysis","sec-4","Pass"),("Limitations","sec-6","Pass" if resolved_limitations else "Revise"),("Compliance","sec-6","Hold")]:
                 independentReview.get_by_label(category+" section reference").select_option(sid)
                 independentReview.get_by_label(category+" disposition").select_option(decision)
                 independentReview.get_by_label(category+" critique").fill("Synthetic section-specific "+category+" structural critique; no independent scientific certification.")
@@ -1482,6 +1482,29 @@ with sync_playwright() as pw:
             expect(independentReview.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000)
         record_specialist()
         check("actual distinct authenticated specialist reviewer critiques exact six-section package",True)
+        revision=b.get_by_role("region",name="Governed revision workspace")
+        def load_revision(scope):
+            revision.get_by_label("Exact revision package ID").fill(scope["packageId"])
+            revision.get_by_role("button",name="Inspect revision findings").click()
+            expect(revision.get_by_text("Exact current human findings recovered",exact=False)).to_be_visible(timeout=30000)
+            return api(b,OTHER,"publication/revision-inspect",scope)
+        def record_revision_ui(finding,state):
+            row=revision.locator('[data-finding-id="'+finding["id"]+'"]')
+            row.get_by_label("Revision decision "+finding["id"]).select_option(state)
+            row.get_by_label("Decision rationale "+finding["id"]).fill("Synthetic exact researcher decision, evidence and limitations reviewed; no publication approval.")
+            row.get_by_label("Review-only decision",exact=False).check()
+            row.get_by_role("button",name="Record revision decision").click()
+            expect(revision.get_by_text("Immutable owner decision recorded",exact=False)).to_be_visible(timeout=30000)
+            expect(row.get_by_text(state,exact=False).first).to_be_visible()
+        firstscope={"packageId":qpkgid,"packageDigest":qpkgdigest}
+        firstrev=load_revision(firstscope);assert len(firstrev["rows"])==4 and len(firstrev["groups"])==5
+        firstmethod=next(r for r in firstrev["rows"] if r["category"]=="Methods")
+        p0=next(r for r in firstrev["rows"] if r["severity"]=="P0")
+        baddecision={**firstscope,"findingId":p0["id"],"state":"Rejected Suggestion","rationale":"Synthetic attempted unsupported P0 closure.","confirmedReviewOnly":True}
+        api(a,OTHER,"publication/revision-decide",baddecision,403);api(b,OTHER,"publication/revision-decide",baddecision,403)
+        record_revision_ui(firstmethod,"Accepted Risk")
+        assert next(r for r in api(b,OTHER,"publication/revision-inspect",firstscope)["rows"] if r["id"]==firstmethod["id"])["recordedState"]=="Accepted Risk"
+        check("actual revision synthesis preserves P0 Hold and separately documented nonblocking accepted risk, reviewer/P0 closure denied",True)
         ownerReview.get_by_role("button",name="Inspect specialist assignment").click()
         expect(ownerReview.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000)
         for k in ["Originality","Methods","Limitations","Compliance"]:
@@ -1519,6 +1542,13 @@ with sync_playwright() as pw:
         expect(independentReview.get_by_text("Previous reviewer critique and owner response")).to_be_visible(timeout=30000)
         record_specialist()
         check("actual same reviewer explicitly re-reviews changed package; unresolved hold remains",True)
+        secondrev=load_revision(ncbody)
+        earlier_method=next(r for r in secondrev["rows"] if r["id"]==firstmethod["id"])
+        assert earlier_method["historicalDecisions"][0]["state"]=="Accepted Risk" and earlier_method["recordedState"]=="Open"
+        previous_lim=next(r for r in secondrev["rows"] if r["category"]=="Limitations" and r["scope"]=="Prior");assert previous_lim["revisionEvidence"] is None and not previous_lim["available"]
+        secondmethod=next(r for r in secondrev["rows"] if r["category"]=="Methods" and r["scope"]=="Current")
+        record_revision_ui(secondmethod,"Rejected Suggestion")
+        check("actual unchanged section cannot be revalidated merely by changing outlet; historical risk retained, documented rejection separate",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":aid},403)
 
         qpub=b.get_by_role("region",name="Governed publication package")
@@ -1535,6 +1565,49 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=60000) as item:qpub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"qualitative-review.pdf"));verify_standalone_pdf(OUT/"qualitative-review.pdf",OUT/"qualitative-review-package.zip","qualitative")
         verify_all_direct_formats(b,qpub,"qualitative")
+        # Real changed Conclusion source excerpt and rebuilt Abstract, followed by distinct
+        # exact same-reviewer re-check of the affected section. Other P0 issues stay Hold.
+        ownerReview.get_by_role("button",name="Inspect specialist assignment").click()
+        expect(ownerReview.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000)
+        for k in ["Originality","Methods","Limitations","Compliance"]:
+            ownerReview.get_by_label(k+" response action").select_option("Will revise" if k!="Methods" else "Clarify")
+            ownerReview.get_by_label(k+" response comment").fill("Synthetic documented reviewer response; no automatic closure.")
+        ownerReview.get_by_label("I confirm these responses do not close reviewer issues",exact=False).check()
+        ownerReview.get_by_role("button",name="Record owner responses").click();expect(ownerReview.get_by_text("Owner response recorded. Issues remain open",exact=False)).to_be_visible(timeout=30000)
+        changed_selections=list(newer["package"]["selections"])
+        old_versions={kind:api(b,OTHER,"manuscript/synthesis-inspect",{"draftId":next(x for x in changed_selections if x["kind"]==kind)["draftId"]})["draft"] for kind in ["Conclusion","Abstract"]}
+        for kind in ["Conclusion","Abstract"]:
+            org=next(x for x in changed_selections if x["kind"]==kind)
+            old=old_versions[kind]
+            ins=api(b,OTHER,"manuscript/synthesis-inputs",{"kind":kind})
+            sel=[]
+            for dep in ins["dependencies"]:
+                oldsel=next(x for x in old["selections"] if x["sectionId"]==dep["sectionId"])
+                alternatives=[e for e in dep["excerpts"] if e["digest"]!=oldsel["excerptDigest"]]
+                picked=alternatives[0] if kind=="Conclusion" and alternatives else next((e for e in dep["excerpts"] if e["digest"]==oldsel["excerptDigest"]),dep["excerpts"][0])
+                sel.append({"sectionId":dep["sectionId"],"excerptIndex":picked["index"],"excerptDigest":picked["digest"]})
+            pv=api(b,OTHER,"manuscript/synthesis-preview",{"kind":kind,"selections":sel})
+            d=api(b,OTHER,"manuscript/synthesis-draft",{"kind":kind,"selections":sel,"inputDigest":pv["inputDigest"],"authorChoice":pv["authorChoice"],"confirmedExactDraft":True,"confirmedNoNewFindings":True,"rationale":"Synthetic author consciously selected revised exact reviewed excerpts.","draftKey":"uat-revision-"+kind,"parentDraftId":org["draftId"],**version(b,OTHER)})
+            api(b,OTHER,"manuscript/synthesis-review",{"draftId":d["draft"]["id"],"draftDigest":d["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic independently reviewed exact revised wording.",**version(b,OTHER)})
+            changed_selections=[{"sectionId":d["draft"]["sectionId"],"kind":kind,"draftId":d["draft"]["id"],"draftDigest":d["draftDigest"]} if x["kind"]==kind else x for x in changed_selections]
+        changed=api(b,OTHER,"publication/package",{"packageKey":"uat-qualitative-actual-section-revision","selections":changed_selections,"profileId":profile["profile"]["id"],"confirmedDraftOnly":True,**version(b,OTHER)})
+        changedscope={"packageId":changed["package"]["id"],"packageDigest":changed["packageDigest"]}
+        api(b,OTHER,"publication/review",{**changedscope,"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic exact genuinely revised package; no publication readiness.",**version(b,OTHER)})
+        api(b,OTHER,"publication/specialist-assign",{**changedscope,"reviewerUid":"uat-owner-synthetic","previousAssignmentId":newaid,"confirmedScopedPublicDisclosure":True,"rationale":"Exact changed synthetic section and current package only."})
+        changed_rows=load_revision(changedscope);revised_limit=next(r for r in changed_rows["rows"] if r["category"]=="Limitations" and r["assignmentId"]==newaid)
+        assert revised_limit["revisionEvidence"]["sectionTextSha256"]!=revised_limit["sectionTextSha256"] and not revised_limit["revisionEvidence"]["reviewPass"]
+        record_revision_ui(revised_limit,"Addressed—Needs Recheck")
+        prem={**changedscope,"findingId":revised_limit["id"],"state":"Verified Resolved","rationale":"Premature synthetic resolution blocked.","confirmedReviewOnly":True}
+        api(b,OTHER,"publication/revision-decide",prem,403)
+        independentReview.get_by_label("Specialist assignment ID",exact=False).fill("")
+        independentReview.get_by_role("button",name="Load assigned manuscript").click();expect(independentReview.get_by_text("Previous reviewer critique and owner response")).to_be_visible(timeout=30000)
+        record_specialist(True)
+        resolved_rows=load_revision(changedscope);revised_limit=next(r for r in resolved_rows["rows"] if r["id"]==revised_limit["id"])
+        assert revised_limit["recordedState"]=="Addressed—Needs Recheck" and revised_limit["revisionEvidence"]["reviewPass"]
+        record_revision_ui(revised_limit,"Verified Resolved")
+        closure=api(b,OTHER,"publication/revision-inspect",changedscope);assert next(r for r in closure["rows"] if r["id"]==revised_limit["id"])["recordedState"]=="Verified Resolved" and not closure["publicationReady"] and any(r["severity"]=="P0" and r["recordedState"]=="Open" for r in closure["rows"])
+        api(b,OTHER,"publication/revision-inspect",ncbody,403)
+        check("actual owner changed Conclusion and dependent Abstract, recorded addressed, distinct reviewer rechecked exact section, owner verified resolved; stale/P0 remain blocked",True)
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")
         expect(qual).to_be_visible(timeout=20000)

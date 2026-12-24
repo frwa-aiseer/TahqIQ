@@ -146,3 +146,82 @@ export async function resolveSpecialistExportSummary(c:Context,t:WorkflowTransac
  }
  return {status:reviews.length?"Current scoped human reviewer status; not independent external peer-review certification":"Hold — no current scoped separate specialist review",reviews,publicationReady:false};
 }
+
+// R28c: exact current human findings and immutable owner decisions. No model,
+// synthetic comment, automated closure, or publication release is involved.
+const revisionDecisionStates=["Addressed—Needs Recheck","Verified Resolved","Accepted Risk","Rejected Suggestion"] as const;
+type DecisionState=typeof revisionDecisionStates[number];
+type Finding={id:string;reviewerUid:string;assignmentId:string;reviewDigest:string;category:Category;sectionId:string;sectionTextSha256:string;provenanceDigest:string;statement:string;severity:"P0"|"Major"|"Moderate"|"Minor"|"Unclassified";scope:"Current"|"Prior";decision:string;responseDigest:string|null;revisionEvidence:{assignmentId:string;sectionTextSha256:string;provenanceDigests:string[];reviewDigest:string|null;reviewPass:boolean}|null;historicalDecisions:{packageDigest:string;state:DecisionState;decisionDigest:string}[];recordedState:"Open"|DecisionState;decisionDigest:string|null;available:DecisionState[]};
+const revisionPath=(c:Context,f:string,p:string,stage:"addressed"|"final")=>root(c)+"/revisionDecisions/"+digest({findingId:f,packageDigest:p,stage});
+function severityOf(q:Check):Finding["severity"]{
+ if(q.category==="Originality"||q.category==="Compliance"||q.issue?.severity==="Critical")return "P0";
+ return q.issue?.severity==="Major"?"Major":q.issue?.severity==="Minor"?"Moderate":q.issue?.severity==="Recommendation"?"Minor":"Unclassified";
+}
+async function readRevision(c:Context,t:WorkflowTransaction,f:Finding,pkg:Pick<SafePackage,"packageDigest">,stage:"addressed"|"final"){
+ const val=await t.get(revisionPath(c,f.id,pkg.packageDigest,stage));if(val===null)return null;
+ if(!obj(val)||val.immutable!==true||!obj(val.record)||val.decisionDigest!==digest(val.record)||val.record.findingId!==f.id||val.record.packageDigest!==pkg.packageDigest||val.record.projectId!==c.projectId||val.record.ownerUid!==c.actor.uid||val.record.reviewDigest!==f.reviewDigest||!revisionDecisionStates.includes(val.record.state as DecisionState)||val.record.publicationReady!==false||!reason(val.record.rationale)||(stage==="addressed")!==(val.record.state==="Addressed—Needs Recheck"))return fail("Immutable exact revision decision invalid.");
+ return val;
+}
+async function revisionFindings(c:Context,t:WorkflowTransaction,pkg:SafePackage,p:ProjectState){
+ const reviewers=(p.memberList||[]).filter(m=>m.role==="Reviewer"&&p.members?.[m.uid]==="Reviewer");if(reviewers.length>20)return fail("Too many reviewer scopes for bounded revision synthesis.");
+ const rows:Finding[]=[];
+ for(const m of reviewers){
+  const h=await t.get(head(c,m.uid));if(!h)continue;if(!obj(h)||typeof h.assignmentId!=="string")return fail("Reviewer assignment head invalid.");
+  const {a,latest}=await load(c,t,h.assignmentId,"Owner",false);
+  if(!latest)continue;
+  const headMatches=a.packageId===pkg.id&&a.packageDigest===pkg.packageDigest;
+  if(headMatches)await resolve(c,t,a);const currentReview=await readReview(c,t,a),visited=new Set<string>();let item:Assignment|null=a,child:Assignment|null=null;
+  while(item){
+   if(visited.size>=8||visited.has(item.id))return fail("Reviewer revision history exceeds bounded supported depth or contains a cycle; no partial synthesis.");
+   visited.add(item.id);
+   const r=await readReview(c,t,item),response=await readResponse(c,t,item,r);
+   if(r&&obj(r.review)&&Array.isArray(r.review.checks)){
+    for(const q of r.review.checks as Check[]){
+     if(q.decision==="Pass")continue;
+     const current=headMatches&&item.id===a.id,immediate=headMatches&&item.id===a.previousAssignmentId,section=sectionRefs(pkg).find(s=>s.sectionId===q.sectionId);
+     const ownerRevised=!!response&&obj(response.response)&&Array.isArray(response.response.responses)&&response.response.responses.some(x=>obj(x)&&x.category===q.category&&x.action==="Will revise");
+     const actualChange=immediate&&ownerRevised&&section&&section.textSha256!==q.sectionTextSha256;
+     const recheck=actualChange&&currentReview&&obj(currentReview.review)&&Array.isArray(currentReview.review.checks)?currentReview.review.checks.find(x=>obj(x)&&x.category===q.category&&x.sectionId===q.sectionId&&x.sectionTextSha256===section.textSha256&&x.decision==="Pass"):null;
+     const f:Finding={id:digest({assignmentId:item.id,reviewDigest:r.reviewDigest,category:q.category}),reviewerUid:item.reviewerUid,assignmentId:item.id,reviewDigest:String(r.reviewDigest),category:q.category,sectionId:q.sectionId,sectionTextSha256:q.sectionTextSha256,provenanceDigest:q.provenanceDigest,statement:q.comment,severity:severityOf(q),scope:current?"Current":"Prior",decision:q.decision,responseDigest:response?String(response.responseDigest):null,revisionEvidence:actualChange?{assignmentId:a.id,sectionTextSha256:section.textSha256,provenanceDigests:section.provenanceDigests,reviewDigest:currentReview?String(currentReview.reviewDigest):null,reviewPass:!!recheck}:null,historicalDecisions:[],recordedState:"Open",decisionDigest:null,available:[]};
+     for(const oldDigest of new Set([item.packageDigest,child?.packageDigest].filter((x):x is string=>!!x&&x!==pkg.packageDigest))){
+      for(const phase of ["addressed","final"] as const){const old=await readRevision(c,t,f,{packageDigest:oldDigest},phase);if(old&&obj(old.record))f.historicalDecisions.push({packageDigest:oldDigest,state:old.record.state as DecisionState,decisionDigest:String(old.decisionDigest)});}
+     }
+     const addressed=await readRevision(c,t,f,pkg,"addressed"),final=await readRevision(c,t,f,pkg,"final");
+     if(final&&obj(final.record)){
+      f.recordedState=final.record.state as DecisionState;f.decisionDigest=String(final.decisionDigest);
+      if(f.recordedState==="Verified Resolved"&&(!addressed||!f.revisionEvidence?.reviewPass||final.record.addressedDigest!==addressed.decisionDigest||final.record.recheckReviewDigest!==f.revisionEvidence.reviewDigest))return fail("Prior resolution no longer has exact current independent revalidation.");
+     }else if(addressed){f.recordedState="Addressed—Needs Recheck";f.decisionDigest=String(addressed.decisionDigest);if(f.revisionEvidence?.reviewPass)f.available.push("Verified Resolved");}
+     else{
+      if(f.revisionEvidence)f.available.push("Addressed—Needs Recheck");
+      if(current&&q.decision==="Revise"&&f.severity!=="P0"&&f.severity!=="Unclassified")f.available.push("Accepted Risk","Rejected Suggestion");
+     }
+     rows.push(f);
+    }
+   }
+   if(!item.previousAssignmentId)break;
+   const prior=read(c,await t.get(path(c,item.previousAssignmentId)),item.previousAssignmentId);
+   if(prior.reviewerUid!==a.reviewerUid||prior.ownerUid!==a.ownerUid)return fail("Prior assignment scope invalid.");
+   child=item;item=prior;
+  }
+ }
+ return rows;
+}
+function revisionRequest(b:unknown){
+ if(!obj(b)||typeof b.packageId!=="string"||!packagePattern.test(b.packageId)||typeof b.packageDigest!=="string"||!sha.test(b.packageDigest))return fail("Exact current reviewed package required.","INVALID_OPERATION_REQUEST");
+ return {packageId:b.packageId,packageDigest:b.packageDigest};
+}
+export async function inspectRevisionWorkspace(c:Context,b:unknown){
+ if(!exact(b,["packageId","packageDigest"]))return fail("Exact revision inspection request required.","INVALID_OPERATION_REQUEST");
+ const input=revisionRequest(b);
+ return store(c).transaction(async t=>{const p=await project(c,t,"Owner"),pkg=await resolveCurrentSpecialistPackage(c,t,input.packageId,input.packageDigest),rows=await revisionFindings(c,t,pkg,p);
+ return {status:"ok",...input,rows,groups:["P0","Major","Moderate","Minor","Unclassified"].map(severity=>({severity,count:rows.filter(x=>x.severity===severity).length})),modelSynthesis:"Unavailable — human findings kept separate",publicationReady:false};});
+}
+export async function recordRevisionDecision(c:Context,b:unknown){
+ if(!exact(b,["packageId","packageDigest","findingId","state","rationale","confirmedReviewOnly"])||typeof b.findingId!=="string"||!sha.test(b.findingId)||!revisionDecisionStates.includes(b.state as DecisionState)||!reason(b.rationale)||b.confirmedReviewOnly!==true)return fail("Exact researcher revision decision and review-only confirmation required.","INVALID_OPERATION_REQUEST");
+ const input=revisionRequest(b);
+ return store(c).transaction(async t=>{const p=await project(c,t,"Owner"),pkg=await resolveCurrentSpecialistPackage(c,t,input.packageId,input.packageDigest),rows=await revisionFindings(c,t,pkg,p),f=rows.find(x=>x.id===b.findingId),state=b.state as DecisionState;
+ if(!f||!f.available.includes(state))return fail("Current exact finding and permitted revision stage required; no automatic closure.");
+ const stage=state==="Addressed—Needs Recheck"?"addressed":"final",addressed=stage==="final"&&state==="Verified Resolved"?await readRevision(c,t,f,pkg,"addressed"):null;
+ const record={projectId:c.projectId,ownerUid:c.actor.uid,ownerEmail:c.actor.email,packageId:pkg.id,packageDigest:pkg.packageDigest,findingId:f.id,reviewDigest:f.reviewDigest,assignmentId:f.assignmentId,category:f.category,sectionId:f.sectionId,priorSectionTextSha256:f.sectionTextSha256,priorProvenanceDigest:f.provenanceDigest,responseDigest:f.responseDigest,revisionEvidence:f.revisionEvidence,state,rationale:b.rationale,addressedDigest:addressed?.decisionDigest??null,recheckReviewDigest:state==="Verified Resolved"?f.revisionEvidence?.reviewDigest??null:null,publicationReady:false,decidedAt:new Date().toISOString()};
+ const decisionDigest=digest(record);t.create(revisionPath(c,f.id,pkg.packageDigest,stage),{record,decisionDigest,immutable:true});return {status:"recorded",record,decisionDigest,publicationReady:false};});
+}

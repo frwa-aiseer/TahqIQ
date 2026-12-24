@@ -45,6 +45,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/review":["PACKAGE_REVIEWED","ReviewPackage"],
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],
  "publication/specialist-reviewer-submit":["SPECIALIST_REVIEW_RECORDED","SpecialistReview"],
+ "publication/revision-decide":["REVISION_DECISION_RECORDED","RevisionDecision"],
  "publication/specialist-respond":["SPECIALIST_RESPONSE_RECORDED","SpecialistReview"],
  "publication/ethics-save":["ETHICS_SCOPE_RECORDED","EthicsScope"],
  "publication/ethics-withdraw":["ETHICS_SCOPE_WITHDRAWN","EthicsScope"],
