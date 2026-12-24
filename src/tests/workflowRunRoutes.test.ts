@@ -472,6 +472,9 @@ describe("R02b workflow run endpoints, flaw remediations, and security invariant
     expect(server).toContain('app.get("/api/projects/:projectId/workflow-runs/:operationId", protectedProjectRoute(ALL_PROJECT_ROLES, 16 * 1024)');
     expect(server).toContain('app.post("/api/projects/:projectId/workflow-runs/:operationId/cancel", protectedProjectRoute(PROJECT_WRITER_ROLES, 16 * 1024)');
     expect(server).toContain('app.post("/api/projects/:projectId/workflow-runs/:operationId/resume", protectedProjectRoute(PROJECT_WRITER_ROLES, 16 * 1024)');
-    expect(server).toContain("requireOrchestration: true");
+    expect(server).toContain("proposePublicLiteraturePlan(");
+    const governed=readFileSync(resolve(process.cwd(), "src/server/literatureRetrievalRoutes.ts"),"utf8");
+    expect(governed).toContain("requireOrchestration:true");
+    expect(server).toContain("Use governed literature proposal with exact saved Public question and explicit model-processing consent.");
   });
 });

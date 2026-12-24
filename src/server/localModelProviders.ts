@@ -74,7 +74,7 @@ export class ConfigurableEndpointProvider {
     try {
       const headers = new Headers(init.headers);
       Object.entries(this.headers()).forEach(([name, value]) => headers.set(name, value));
-      const response = await this.fetchImpl(`${this.endpoint}${path}`, { ...init, headers, signal: controller.signal });
+      const response = await this.fetchImpl(`${this.endpoint}${path}`, { ...init, headers, signal: controller.signal, redirect:"error" });
       if (!response.ok) throw new Error(`${this.providerId} returned HTTP ${response.status}.`);
       return await response.json();
     } finally { clearTimeout(timer); }
@@ -89,7 +89,7 @@ export class ConfigurableEndpointProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await this.fetchImpl(`${this.endpoint}/health`, { method: "GET", headers: this.headers(), signal: controller.signal });
+      const response = await this.fetchImpl(`${this.endpoint}/health`, { method: "GET", headers: this.headers(), signal: controller.signal, redirect:"error" });
       if (!response.ok) {
         this.status = Object.freeze({ ...this.status, state: "Unavailable", checkedAt: now(), message: `Health endpoint returned HTTP ${response.status}.` });
         return this.status;

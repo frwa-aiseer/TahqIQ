@@ -1,3 +1,4 @@
+import {createGovernedAiLedger,inspectGovernedAiLedger,assertPublicModelConsent} from "./src/server/governedAiLedger";
 import {reviewComparisonVisuals} from "./src/server/governedResultVisuals";
 import {inspectSystematicGap,saveSystematicGap} from "./src/server/governedSystematicGapRoutes";
 import {inspectSystematicReporting} from "./src/server/governedSystematicReportingRoutes";
@@ -101,7 +102,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$))/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -119,10 +120,12 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       providers.set(gemini.id, gemini);
     }
     const endpointRegistry = createEndpointProviderRegistryFromEnv(process.env);
-    await endpointRegistry.checkHealth("General LLM");
+    const localEndpoint=process.env.TEHQIQ_LOCAL_LLM_ENDPOINT?.trim();
+    const localAllowed=(()=>{try{const u=new URL(localEndpoint||"");return ["http:","https:"].includes(u.protocol)&&["127.0.0.1","[::1]"].includes(u.hostname)&&!u.username&&!u.password&&!u.search&&!u.hash;}catch{return false;}})();
+    if(localAllowed)await endpointRegistry.checkHealth("General LLM");
     const localLlm = endpointRegistry.route("General LLM");
     const localLocation = readLocalProviderLocation(process.env);
-    if (localLocation && localLlm instanceof LocalGeneralLlmEndpointAdapter) providers.set(localLlm.id, localLlm);
+    if (localAllowed && localLocation==="Local" && localLlm instanceof LocalGeneralLlmEndpointAdapter) providers.set(localLlm.id, localLlm);
     const models = readAiModelConfiguration(process.env);
     const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
     if (models.openRouter && openRouterKey) providers.set("openrouter", new OpenRouterAiProvider(openRouterKey));
@@ -145,23 +148,19 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>assertPublicModelConsent(p,a,req.body));
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
       privacyRouter,
       budgetGuard,
-      async (event, outputArtifact) => {
-        const batch = projectRef.firestore.batch();
-        batch.create(projectRef.collection("aiGatewayEvents").doc(event.id), event);
-        if (outputArtifact) batch.create(projectRef.collection("aiOutputArtifacts").doc(outputArtifact.id), outputArtifact);
-        await batch.commit();
-      },
-      undefined, undefined, brokerTrust,
+      ledger.record,
+      undefined, undefined, brokerTrust, ledger.begin,
     );
   }
 
   const taskPrivacy = (preferredTier: AiTaskPrivacyDeclaration["preferredTier"], sensitivity: AiTaskPrivacyDeclaration["sensitivity"] = "Confidential", includesRawUploads = false): AiTaskPrivacyDeclaration => ({
-    sensitivity, includesRawUploads, permittedProviders: ["gemini", "openrouter", "local-general-llm"], preferredTier,
+    sensitivity, includesRawUploads, permittedProviders: ["local-general-llm"], preferredTier,
   });
   const taskBudget = (contents: string, loopId: string, premiumReview = false) => ({
     estimatedInputTokens: Math.max(1, Math.ceil(contents.length / 4)),
@@ -413,7 +412,7 @@ Notice: TehqIQ assists researchers but does not replace subject expertise, ethic
         aiGateway: gatewayResult,
       });
     } catch (error: any) {
-      console.error("Gemini Agent Error:", error);
+      console.error("AI agent request failed:", error instanceof AiGatewayError?error.code:"GATEWAY_FAILURE");
       gatewayFailure(res, error, "AI agent request failed safely.");
     }
   });
@@ -475,7 +474,7 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
         aiGateway: gatewayResult,
       });
     } catch (error: any) {
-      console.error("Gemini Methodology Proposal Error:", error);
+      console.error("AI methodology request failed:", error instanceof AiGatewayError?error.code:"GATEWAY_FAILURE");
       gatewayFailure(res, error, "AI methodology proposal failed safely. No fallback content was generated.");
     }
   });
@@ -621,32 +620,12 @@ Intervention, exposure, and comparator are optional and must remain "Researcher 
     }
   });
 
-  app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), async (request, res) => {
-    const req = request as AuthenticatedProjectRequest;
-    try {
-      const result = await executeSearchStrategyServerRoute({
-        projectId: req.projectAuth!.projectId,
-        actor: gatewayActor(req),
-        project: req.projectAuth!.project,
-        body: req.body,
-        maxOutputTokens: Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096),
-        getGateway: (verifyOpenRouterInput) => getAiGateway(req, verifyOpenRouterInput),
-        orchestrationExecutor: getDurableWorkflowExecutor(req),
-        requireOrchestration: true,
-      });
-      res.json(result);
-    } catch (error: any) {
-      if (error instanceof SearchStrategyRouteValidationError) {
-        return res.status(error.statusCode).json({
-          status: "failed",
-          error: error.message,
-          ...(error.errors ? { errors: error.errors } : {}),
-        });
-      }
-      if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
-      console.error("Search Strategy Agent Error:", error);
-      gatewayFailure(res, error, "Search strategy proposal failed safely. No search was executed.");
-    }
+  app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024), (_request,res)=>res.status(409).json({status:"failed",error:"Use governed literature proposal with exact saved Public question and explicit model-processing consent."}));
+  app.post("/api/projects/:projectId/ai-ledger/inspect",protectedProjectRoute(["Owner"],16*1024,true),async(request,res)=>{
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    if(!request.body||typeof request.body!=="object"||Array.isArray(request.body)||Object.keys(request.body).length)return res.status(400).json({status:"failed",error:"No client ledger filters or metadata accepted."});
+    try{return res.json(await inspectGovernedAiLedger(auth.projectRef,auth.projectId,{uid:auth.actor.uid,role:auth.role}));}
+    catch{return res.status(503).json({status:"failed",error:"Current authoritative AI ledger unavailable; history remains Unknown/Incomplete."});}
   });
 
   const literatureRoute = (action: typeof approvePersistedLiteraturePlan | typeof executePersistedLiteratureRetrieval | typeof revokePersistedLiteraturePlan | typeof recordLiteratureDisposition | typeof importReviewedLiterature | typeof uploadGovernedLiteratureDocument | typeof inspectGovernedLiteratureDocument | typeof queryGovernedLiteratureEvidence | typeof queryGovernedSemanticEvidence | typeof reviewGovernedLiteraturePassage | typeof checkGovernedSourceRegistry | typeof approveGovernedSourceRegistry | typeof approveGovernedPassageEvidence | typeof proposeGovernedClaim | typeof inspectGovernedClaim | typeof decideGovernedClaim | typeof createGovernedDraft | typeof inspectGovernedDraft | typeof reviewGovernedDraft | typeof exportGovernedDraft | typeof critiqueGovernedDraft | typeof previewMethods | typeof createMethodsDraft | typeof inspectMethodsDraft | typeof reviewMethodsDraft | typeof listSynthesisInputs | typeof previewSynthesis | typeof createSynthesisDraft | typeof inspectSynthesisDraft | typeof reviewSynthesisDraft | typeof proposeQualitative | typeof approveQualitative | typeof codeQualitative | typeof reviewQualitative | typeof inspectQualitative | typeof inspectCurrentQualitative | typeof revokeQualitative | typeof disposeQualitativeSuggestions | typeof inspectQualitativeComparison | typeof compareQualitative | typeof resolveQualitativeComparison | typeof previewQualitativeDraft | typeof createQualitativeDraft | typeof inspectQualitativeDraft | typeof reviewQualitativeDraft | typeof assignSpecialistReview | typeof inspectSpecialistReviewer | typeof submitSpecialistReview | typeof inspectSpecialistOwner | typeof respondSpecialistReview | typeof saveDeclarations | typeof inspectDeclarations | typeof attestDeclarations | typeof withdrawDeclarations | typeof exportReviewFormats | typeof listReviewExportOptions | typeof inspectReviewExportJob | typeof createSystematicReview | typeof submitSystematicTitleScreen | typeof resolveSystematicTitleScreen | typeof inspectSystematicReview | typeof currentSystematicReview | typeof revokeSystematicReview | typeof prepareSystematicFullText | typeof submitSystematicFullText | typeof resolveSystematicFullText | typeof inspectSystematicEvidenceCoverage | typeof previewSystematicDraft | typeof createSystematicDraft | typeof inspectSystematicDraft | typeof reviewSystematicDraft | typeof inspectSystematicGap | typeof saveSystematicGap | typeof inspectSystematicReporting) => async (request: express.Request, res: express.Response) => {

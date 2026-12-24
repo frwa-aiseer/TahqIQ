@@ -318,6 +318,13 @@ with sync_playwright() as pw:
         check("mobile keyboard workspace selector navigates and restores desktop",True)
         base="agents/literature-retrieval"
         proposal=api(a,OWNER,base+"/propose",{"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-search-001","confirmedPublicModelProcessing":True})
+        replay=api(a,OWNER,base+"/propose",{"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-search-001","confirmedPublicModelProcessing":True})
+        check("actual durable proposal replay has no new model invocation",replay["orchestration"]["replayed"] is True and replay["proposal"]["proposalId"]==proposal["proposal"]["proposalId"])
+        malformed_request={"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":1},"idempotencyKey":"uat-search-malformed","confirmedPublicModelProcessing":True}
+        malformed=api(a,OWNER,base+"/propose",malformed_request,500)
+        assert malformed["status"]=="failed" and "proposal" not in malformed
+        api(a,OWNER,base+"/propose",malformed_request,409)
+        check("actual malformed model output withheld and failed operation cannot silently retry",True)
         op=proposal["orchestration"]["operationId"]
         api(a,OWNER,base+"/approve",{"proposalOperationId":op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic UAT approved exact search terms"})
         retrieve=api(a,OWNER,base,{"proposalOperationId":op})
@@ -569,6 +576,17 @@ with sync_playwright() as pw:
         expect(co.get_by_text("My attestation: Withdrawn")).to_be_visible(timeout=30000)
         expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
         check("actual author withdraws own immutable attestation",True)
+        lg=a.get_by_role("region",name="Server AI assistance ledger")
+        lg.get_by_role("button",name="Refresh server AI ledger").click()
+        expect(lg.get_by_text("search-planning · Succeeded",exact=True).first).to_be_visible(timeout=30000)
+        ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
+        assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
+        assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
+        api(b,OWNER,"ai-ledger/inspect",{},403);api(a,OWNER,"ai-ledger/inspect",{"forged":True},400)
+        api(a,OWNER,"agents/search-strategy",{},409)
+        path="projects/"+OWNER+"/aiGatewayAttempts/"+ledger_read["rows"][0]["traceId"]
+        client_denied=a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await getFirebaseServices().auth.currentUser.getIdToken()}});return r.status;}""",path)
+        check("actual server AI ledger bound trace/readback, proposal-only, legacy consent bypass closed and direct client denied",client_denied==403)
         pub=a.get_by_role("region",name="Governed publication package")
         pub.get_by_label("Recover review package ID").fill(package_id)
         pub.get_by_role("button",name="Inspect package").click()

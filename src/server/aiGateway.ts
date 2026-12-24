@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import type { ProjectRole } from "../types";
 import { agentRegistry, type AgentId } from "./agentRegistry";
@@ -115,6 +115,13 @@ export interface AiGatewayRequest<T> {
   validateResponse(text: string): { valid: true; value: T } | { valid: false; errors: string[] };
 }
 
+export interface AiGatewayAttempt {
+ traceId:string; timestamp:string; projectId:string; actorUid:string; actorRole:ProjectRole; agentId:AgentId;
+ provider:string; model:string; promptVersion:string; responseSchemaId:string; inputArtifactIds:string[];
+ requestDigest:string; sensitivity:string; includesRawUploads:boolean;
+}
+export type AiGatewayAttemptRecorder=(attempt:AiGatewayAttempt)=>Promise<void>;
+
 export type AiGatewayEventRecorder = (event: AiGatewayLedgerEvent, outputArtifact?: AiGatewayOutputArtifact<unknown>) => Promise<void>;
 
 export class AiGatewayError extends Error {
@@ -218,6 +225,7 @@ export class AiGateway {
     private readonly now: () => string = () => new Date().toISOString(),
     private readonly createTraceId: () => string = () => randomUUID(),
     private readonly brokerTrust?: OpenRouterTrustBinding,
+    private readonly recordAttempt?: AiGatewayAttemptRecorder,
   ) {}
 
   async execute<T>(request: AiGatewayRequest<T>): Promise<AiGatewayResult<T>> {
@@ -279,6 +287,7 @@ export class AiGateway {
     let providerCalls = 0;
     let budgetResult: (ReturnType<AiBudgetGuard["settle"]> & { settlementState?: string }) | undefined;
     let durableSettlementAttempted = false;
+    let attemptRecorded=false;
     const settleBudget = async () => {
       if (route.provider !== "openrouter") return this.budgetGuard.settle(reservation, { inputTokens: usage.promptTokens, outputTokens: usage.outputTokens }, providerCalls);
       // A failed/ambiguous transaction cannot permit a response or a retry of the provider.
@@ -288,6 +297,11 @@ export class AiGateway {
     };
     try {
       if (route.provider === "openrouter" && (!Number.isSafeInteger(reservation.expiresAt) || Date.now() >= reservation.expiresAt!)) throw new AiGatewayError("OpenRouter reservation expired before provider use; proposal withheld.", "BUDGET_RESERVATION_EXPIRED");
+      if(this.recordAttempt){
+        const requestDigest=createHash("sha256").update(JSON.stringify({agentId:request.agentId,projectId:request.projectId,actorUid:request.actor.uid,promptVersion:request.promptVersion,responseSchemaId:request.responseSchemaId,responseSchema:request.responseSchema,systemInstruction:request.systemInstruction,contents:request.contents,artifacts:request.inputArtifacts,privacy:request.privacy,budget:request.budget,route})).digest("hex");
+        try{await this.recordAttempt({traceId,timestamp,projectId:request.projectId,actorUid:request.actor.uid,actorRole:request.actor.role,agentId:request.agentId,provider:provider.id,model:route.model,promptVersion:request.promptVersion,responseSchemaId:request.responseSchemaId,inputArtifactIds:[...ids],requestDigest,sensitivity:route.sensitivity,includesRawUploads:route.includesRawUploads});attemptRecorded=true;}
+        catch{throw new AiGatewayError("Durable pre-call attempt unavailable or replayed; no provider call made.","LEDGER_ATTEMPT_UNAVAILABLE");}
+      }
       let response: AiProviderResponse | undefined;
       let lastProviderError: unknown;
       for (let attempt = 0; attempt < reservation.maxProviderCalls; attempt += 1) {
@@ -327,11 +341,12 @@ export class AiGateway {
         premiumReview: reservation.premiumReview, softBudgetReached: budget.softLimitReached,
         feature, section, disposition: "Proposed",
       };
-      await this.recordEvent(ledgerEvent, outputArtifact);
+      try{await this.recordEvent(ledgerEvent, outputArtifact);}catch{throw new AiGatewayError("Terminal ledger/output persistence uncertain; proposal withheld.","LEDGER_WRITE_FAILED");}
       return { outputArtifact, ledgerEvent, provider: ledgerEvent.provider, model: ledgerEvent.model, promptVersion: request.promptVersion, traceId, usage, budget };
     } catch (error) {
       if (route.provider === "openrouter" && durableSettlementAttempted && !budgetResult) throw new AiGatewayError("Durable OpenRouter settlement uncertain; reservation retained and proposal withheld.", "DURABLE_SETTLEMENT_UNCERTAIN");
       const budget = budgetResult || await settleBudget();
+      if(this.recordAttempt&&!attemptRecorded)throw new AiGatewayError("Durable pre-call attempt unavailable or replayed; no provider call made.","LEDGER_ATTEMPT_UNAVAILABLE");
       const gatewayError = error instanceof AiGatewayError ? error : new AiGatewayError("AI provider execution failed.", "PROVIDER_FAILURE");
       const ledgerEvent: AiGatewayLedgerEvent = {
         id: `ai-ledger-${traceId}`, traceId, timestamp, projectId: request.projectId, actorUid: request.actor.uid,

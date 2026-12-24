@@ -393,7 +393,8 @@ describe("R01c trusted server safe-input classification and stable operation ide
     const rules = readFileSync(resolve(process.cwd(), "firestore.rules"), "utf8");
 
     expect(server).toContain('app.post("/api/projects/:projectId/agents/search-strategy", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024)');
-    expect(server).toContain("getGateway: (verifyOpenRouterInput) => getAiGateway(req, verifyOpenRouterInput)");
+    expect(server).toContain("Use governed literature proposal with exact saved Public question and explicit model-processing consent.");
+    expect(server).toContain('permittedProviders: ["local-general-llm"], preferredTier');
     // Existing routes call getAiGateway(...) with only 1 argument (no verifyOpenRouterInput) and default Confidential privacy.
     expect(server).toContain("await (await getAiGateway(authenticatedRequest)).execute");
     expect(server).toContain("await (await getAiGateway(req)).execute");

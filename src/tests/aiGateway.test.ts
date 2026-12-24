@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { AiGateway, AiGatewayError, type AiGatewayLedgerEvent, type AiProvider } from "../server/aiGateway";
+import { AiGateway, AiGatewayError, type AiGatewayLedgerEvent, type AiProvider, type AiGatewayAttemptRecorder } from "../server/aiGateway";
 import { ConfigurableModelRouter } from "../server/modelRouter";
 import { PrivacyAwareTaskRouter } from "../server/privacyTaskRouter";
 import { AiBudgetGuard, InMemoryAiBudgetStore, type AiBudgetPolicy } from "../server/aiBudgetGuard";
@@ -23,12 +23,12 @@ const budgetGuard = (policy = budgetPolicy) => new AiBudgetGuard({ version: "tes
   { provider: "gemini", model: "model-advanced", inputUsdPerMillionTokens: 1, outputUsdPerMillionTokens: 2 },
   { provider: "gemini", model: "model-review", inputUsdPerMillionTokens: 1, outputUsdPerMillionTokens: 2 },
 ] }, policy, new InMemoryAiBudgetStore(), () => "reservation-1");
-const gateway = (aiProvider: AiProvider, events: AiGatewayLedgerEvent[], recorder?: (event: AiGatewayLedgerEvent, outputArtifact?: unknown) => Promise<void>) => new AiGateway(
+const gateway = (aiProvider: AiProvider, events: AiGatewayLedgerEvent[], recorder?: (event: AiGatewayLedgerEvent, outputArtifact?: unknown) => Promise<void>,begin?:AiGatewayAttemptRecorder) => new AiGateway(
   new ConfigurableModelRouter({ provider: "gemini", fast: "model-main", main: "model-advanced", review: "model-review" }), new Map([["gemini", aiProvider]]),
   new PrivacyAwareTaskRouter("Standard Cloud", [{ providerId: "gemini", location: "Cloud", available: true, models: { FAST: "model-main", MAIN: "model-advanced", REVIEW: "model-review" } }]),
   budgetGuard(),
   recorder || (async (event) => { events.push(event); }),
-  () => "2026-09-10T12:00:00.000Z", () => "trace-1",
+  () => "2026-09-10T12:00:00.000Z", () => "trace-1",undefined,begin,
 );
 
 describe("central AiGateway", () => {
@@ -156,4 +156,16 @@ describe("central AiGateway", () => {
     expect(result.budget).toMatchObject({ providerCalls: 2, pricingVersion: "test-v1" });
     expect(events[0]).toMatchObject({ providerCalls: 2, pricingVersion: "test-v1", usage: { promptTokens: 8, outputTokens: 4, totalTokens: 12 } });
   });
+});
+
+it("durable pre-call failure prevents provider invocation and replay cannot duplicate provider work",async()=>{
+ let calls=0;const starts=new Set<string>(),events:AiGatewayLedgerEvent[]=[];
+ const begin:AiGatewayAttemptRecorder=async a=>{expect(a.requestDigest).toMatch(/^[a-f0-9]{64}$/);expect(JSON.stringify(a)).not.toContain(request.contents);if(starts.has(a.traceId))throw Error("replay");starts.add(a.traceId);};
+ const g=gateway(provider(async()=>{calls++;return {text:validText};}),events,undefined,begin);
+ await g.execute(request);await expect(g.execute(request)).rejects.toMatchObject({code:"LEDGER_ATTEMPT_UNAVAILABLE"});expect(calls).toBe(1);expect(events).toHaveLength(1);
+ await expect(gateway(provider(async()=>{calls++;return {text:validText};}),[],undefined,async()=>{throw Error("database unavailable");}).execute(request)).rejects.toMatchObject({code:"LEDGER_ATTEMPT_UNAVAILABLE"});expect(calls).toBe(1);
+});
+it("withholds model output after terminal storage failure and retains pre-call attempt",async()=>{
+ let started=0,called=0;const g=gateway(provider(async()=>{called++;return {text:validText};}),[],async()=>{throw Error("terminal store unavailable");},async()=>{started++;});
+ await expect(g.execute(request)).rejects.toMatchObject({code:"LEDGER_WRITE_FAILED"});expect(started).toBe(1);expect(called).toBe(1);
 });

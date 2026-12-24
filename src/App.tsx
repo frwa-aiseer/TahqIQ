@@ -1,3 +1,4 @@
+import { GovernedAiLedgerView } from "./components/views/GovernedAiLedgerView";
 import { WorkspaceGuide } from "./components/WorkspaceGuide";
 import {GovernedSystematicReportingView} from "./components/views/GovernedSystematicReportingView";
 import {GovernedSystematicDraftView} from "./components/views/GovernedSystematicDraftView";
@@ -500,7 +501,7 @@ function MainAppContent() {
               <div className="space-y-6">
               <ComplianceCentreView project={project} />
               {project.isDemoProject&&<PeerReviewView comments={project.reviewerComments || []} project={project} onUpdateProject={setProject} />}
-              <AiLedgerView ledgerEvents={project.aiLedger || []} projectTitle={project.title} integrity={project.aiLedgerIntegrity} />
+              {project.isDemoProject?<AiLedgerView ledgerEvents={project.aiLedger || []} projectTitle={project.title} integrity={project.aiLedgerIntegrity} />:<div key={"ledger:"+project.id+":"+(user?.uid||"anonymous")}><GovernedAiLedgerView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid}/></div>}
               {project.isDemoProject ? <ExportCentreView
                 project={project}
                 activeCslStyle={activeCslStyle}
