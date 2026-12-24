@@ -1,3 +1,5 @@
+import {inspectJournalCompliance} from "../server/governedReviewFormats";
+import {OUTLET_REQUIREMENT_FIELDS} from "../lib/outletRequirements";
 import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "../server/governedEthicsRoutes";
 import {reviewComparisonVisuals} from "../server/governedResultVisuals";
 import { validateClaimEvidenceGraph } from "../lib/claimEvidenceGraph";
@@ -686,6 +688,9 @@ it("R06 builds reviewed literature+Results package, explicit blockers, safe mark
  await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/reviewed/);
  await expect(reviewPublicationPackage(f.ctx,{...packageDecision(pkg),confirmedNotReady:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
  const review=await reviewPublicationPackage(f.ctx,packageDecision(pkg));expect(review.review).toMatchObject({publicationReady:false,decision:"Reviewed"});expect(await reviewPublicationPackage(f.ctx,packageDecision(pkg))).toMatchObject({replayed:true});
+ const compliance=await inspectJournalCompliance(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});
+ expect(compliance.rows.find(x=>x.id==="manuscriptWordLimit")?.state).toBe("BLOCKER");expect(compliance.rows.find(x=>x.id==="canonical-sections")?.state).toBe("BLOCKER");expect(compliance.rows.find(x=>x.id==="outlet-source")?.state).toBe("NOT VERIFIED");
+ await expect(inspectJournalCompliance(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest,wordCount:0})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
  const exported=await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(exported.publicationReady).toBe(false);expect(exported.files.map(x=>x.filename)).toEqual(["manuscript-REVIEW-ONLY.md","manifest-REVIEW-ONLY.json"]);for(const file of exported.files)expect(createHash("sha256").update(file.content).digest("hex")).toBe(file.sha256);expect(JSON.parse(exported.files[1].content)).toEqual(m);expect(f.store.docs.get("projects/p1")).toEqual(before);
 });
 it("R06 refuses fake profile verification fields, placeholder source URL, wrong role/project, and unknown/null requirements remain held",async()=>{
@@ -843,7 +848,8 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const responses=result.review.unresolved.map(category=>({category,action:"Will revise",comment:"Synthetic reviewer issue acknowledged; no closure yet."}));
  const response=await respondSpecialistReview(f.ctx,{assignmentId:a.assignment.id,reviewDigest:result.reviewDigest,responses,confirmedNoAutoClosure:true});expect(response.response.issuesClosed).toBe(false);
  await expect(assignSpecialistReview(f.ctx,{...request,previousAssignmentId:a.assignment.id})).rejects.toThrow(/genuinely changed/);
- const profile=await savePublicationOutlet(f.ctx,{...outletInput,publisher:"Revised fixture publisher"}),newPkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,profileId:profile.profile.id,packageKey:"specialist-new-package"});await reviewPublicationPackage(f.ctx,packageDecision(newPkg));
+ const extended=Object.fromEntries(OUTLET_REQUIREMENT_FIELDS.map(field=>[field,({...outletInput.requirements,abstractWordLimit:100000,referenceLimit:0,figureLimit:0,tableLimit:0,referenceStyle:"IEEE",aiPolicy:"Synthetic policy disclosure required",dataSharing:"Synthetic data availability required"} as any)[field]??null]));
+ const profile=await savePublicationOutlet(f.ctx,{...outletInput,publisher:"Revised fixture publisher",requirements:extended}),newPkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,profileId:profile.profile.id,packageKey:"specialist-new-package"});await reviewPublicationPackage(f.ctx,packageDecision(newPkg));
  const next=await assignSpecialistReview(f.ctx,{...request,packageId:newPkg.package.id,packageDigest:newPkg.packageDigest,previousAssignmentId:a.assignment.id});
  await expect(inspectSpecialistReviewer(reviewer,{assignmentId:a.assignment.id})).rejects.toThrow(/superseded/);
  expect(await inspectSpecialistReviewer(reviewer,{assignmentId:null})).toMatchObject({assignment:{id:next.assignment.id},previous:{assignmentId:a.assignment.id,response:{issuesClosed:false}}});
@@ -868,6 +874,8 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const ev=await saveEthicsScope(f.ctx,eb);expect(ev.receipt).toMatchObject({officialEthicsVerified:false,approvalId:null,publicationReady:false});
  expect((await inspectSubmissionPreflight(f.ctx,exportInput)).gates.find(g=>g.category==="applicable-ethics")).toMatchObject({state:"Blocked"});
  await withdrawEthicsScope(f.ctx,{receiptDigest:ev.receiptDigest,rationale:"Reported required scope withdrawn.",confirmedWithdrawal:true});expect(await inspectEthicsScope(f.ctx,{})).toMatchObject({status:"withdrawn"});
+ const jc=await inspectJournalCompliance(f.ctx,exportInput),jr=(id:string)=>jc.rows.find(x=>x.id===id)!;
+ expect(jr("referenceLimit").state).toBe("BLOCKER");expect(jr("abstractWordLimit").state).toBe("WARNING");expect(jr("figureLimit").observed).toBe("0 explicitly selected reviewed figure files");expect(jr("outlet-source").state).toBe("NOT VERIFIED");expect(jc.officialOutletVerified).toBe(false);
  const pf=await inspectSubmissionPreflight(f.ctx,exportInput);expect(pf.packageCurrent).toBe(true);expect(pf.gates.find(g=>g.category==="citation-validity")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="author-reviewer-signoff")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="applicable-ethics")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(pf.publicationReady).toBe(false);
 
  const binary=await exportReviewFormats(f.ctx,exportInput);expect(binary.publicationReady).toBe(false);
@@ -878,7 +886,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const receipt=await inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId});expect(receipt).toMatchObject({historicalOnly:true,publicationReady:false,jobDigest:binary.exportJob.jobDigest,job:{archive:{sha256:zipFile.sha256,size:zipFile.size},deliveryConfirmed:false}});
  expect(receipt.jobDigest).toBe(digest(receipt.job));expect(JSON.stringify(receipt)).not.toContain("contentBase64");expect(receipt.job.archiveManifest.sha256).toBe(binary.files.find(x=>x.filename==="archive-manifest-REVIEW-ONLY.json")!.sha256);
  expect(zip.file("results-provenance-REVIEW-ONLY.json")).toBeNull();expect(zip.file("cover-letter-REVIEW-ONLY.md")).toBeNull();
- const checklist=JSON.parse(await zip.file("review-checklist-REVIEW-ONLY.json")!.async("string"));expect(checklist.preflight.reportDigest).toBe(index.preflightReportDigest);expect(checklist.publicationReady).toBe(false);
+ const checklist=JSON.parse(await zip.file("review-checklist-REVIEW-ONLY.json")!.async("string"));expect(checklist.preflight.reportDigest).toBe(index.preflightReportDigest);expect(checklist.journalCompliance.rows.find((r:any)=>r.id==="referenceLimit").state).toBe("BLOCKER");const {reportDigest,...reportBody}=checklist.journalCompliance;expect(reportDigest).toBe(digest(reportBody));expect(checklist.publicationReady).toBe(false);
  const ai=JSON.parse(await zip.file("ai-disclosure-REVIEW-ONLY.json")!.async("string"));expect(ai.authorReported.state).toBe("Unknown");expect(ai.ledgerCompleteness).toContain("Unknown");
  const integrity=JSON.parse(await zip.file("integrity-report-REVIEW-ONLY.json")!.async("string"));expect(integrity.reportDigest).toBe(index.preflightReportDigest);expect(integrity.publicationReady).toBe(false);
  const opts=await listReviewExportOptions(f.ctx,exportInput);expect(opts.options).toHaveLength(1);expect(opts.visual?.reviewed).toBe(false);const id=opts.options[0].id;
@@ -888,9 +896,10 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await expect(reviewComparisonVisuals(coauthor,vb)).rejects.toThrow();
  await expect(reviewComparisonVisuals(f.ctx,{...vb,artifactDigest:"f".repeat(64)})).rejects.toThrow();
  await reviewComparisonVisuals(f.ctx,vb);
+ const vc=await inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]});expect(vc.rows.find(x=>x.id==="figureLimit")?.state).toBe("BLOCKER");expect(vc.rows.find(x=>x.id==="tableLimit")?.state).toBe("BLOCKER");
  const vo=await listReviewExportOptions(f.ctx,exportInput);expect(vo.options.some(x=>x.id===vis.id)).toBe(true);
  const va=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id,id]});for(const f of vis.files){const item=va.files.find(x=>x.filename===f.filename)!;expect(item.sha256).toBe(f.sha256);expect(item.size).toBe(f.size);}
- await reviewComparisonVisuals(f.ctx,{...vb,decision:"Withdraw"});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
+ await reviewComparisonVisuals(f.ctx,{...vb,decision:"Withdraw"});await expect(inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/stale|withdrawn/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
  const selected=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]});const selectedZip=await JSZip.loadAsync(Buffer.from(selected.files.find(x=>x.filename.endsWith(".zip"))!.contentBase64,"base64"),{checkCRC32:true});
  const si=JSON.parse(await selectedZip.file("archive-manifest-REVIEW-ONLY.json")!.async("string")),sr=JSON.parse(await selectedZip.file("results-provenance-REVIEW-ONLY.json")!.async("string"));expect(si.selectedArtifactIds).toEqual([id]);expect(sr.artifactId).toBe(id);expect(sr.binding.packageDigest).toBe(newPkg.packageDigest);expect(sr.binding.evidenceDigest).toBe(digest(sr.links));expect(JSON.stringify(sr)).not.toContain("score,group");expect(selected.exportJob.exportId).not.toBe(binary.exportJob.exportId);
  const earlier=await listReviewExportOptions(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[earlier.options[0].id]})).rejects.toThrow(/outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:["reviewresults-"+"f".repeat(48)]})).rejects.toThrow(/absent|outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id,id]})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});

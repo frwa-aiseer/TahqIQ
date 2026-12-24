@@ -55,21 +55,24 @@ function validDate(v:unknown,now:string){
  const parsed=Date.parse(v+"T00:00:00Z");return Number.isFinite(parsed)&&new Date(parsed).toISOString().slice(0,10)===v&&v<=now.slice(0,10)&&v>="1900-01-01";
 }
 const coreFields:OutletRequirementField[]=["articleType","manuscriptWordLimit","abstractWordLimit","referenceStyle","aiPolicy","ethics","dataSharing","apc"];
+const extendedFields=[...OUTLET_REQUIREMENT_FIELDS];
+const numericLimits=["manuscriptWordLimit","abstractWordLimit","referenceLimit","figureLimit","tableLimit"];
+const profileFields=(values:unknown)=>exact(values,extendedFields)?extendedFields:exact(values,coreFields)?coreFields:null;
 type Profile={id:string;projectId:string;actorUid:string;actorEmail:string;title:string;type:"Journal"|"Conference";publisher:string;sourceUrl:string;sourceDate:string;requiredSections:string[]|null;requirements:VersionedRequirementRecord[];rationale:string;createdAt:string;sourceStatus:"Researcher-reported source; not independently verified";verifiedSource:false;authorConfirmed:true;version:1};
 function profileIdentity(p:Omit<Profile,"id"|"createdAt"|"requirements"|"version">&{values:Record<string,unknown>}){
  return "outletreview-"+digest(p).slice(0,48);
 }
 export async function savePublicationOutlet(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  const timestamp=now();
- if(!exact(body,["title","type","publisher","sourceUrl","sourceDate","requiredSections","requirements","confirmedReviewedSource","rationale"])||!bounded(body.title)||!["Journal","Conference"].includes(String(body.type))||!bounded(body.publisher)||!validSourceUrl(body.sourceUrl)||!validDate(body.sourceDate,timestamp)||!(body.requiredSections===null||Array.isArray(body.requiredSections)&&body.requiredSections.length>=1&&body.requiredSections.length<=20&&body.requiredSections.every(s=>bounded(s,100))&&new Set(body.requiredSections.map(s=>normalize(String(s)))).size===body.requiredSections.length)||!exact(body.requirements,coreFields)||body.confirmedReviewedSource!==true||!rationale(body.rationale))return fail("Author-reviewed outlet, public HTTPS source URL without query, source date, explicit requirements (null if unknown), and rationale required.","INVALID_OPERATION_REQUEST");
- const values=body.requirements as Record<string,unknown>;
- for(const field of coreFields){const v=values[field];if(v===null)continue;if(field==="manuscriptWordLimit"||field==="abstractWordLimit"){if(!Number.isSafeInteger(v)||Number(v)<1||Number(v)>100000)return fail("Invalid bounded word limit.","INVALID_OPERATION_REQUEST");}else if(!bounded(v,1000))return fail("Enter bounded requirement text or null if unknown.","INVALID_OPERATION_REQUEST");}
+ if(!exact(body,["title","type","publisher","sourceUrl","sourceDate","requiredSections","requirements","confirmedReviewedSource","rationale"])||!bounded(body.title)||!["Journal","Conference"].includes(String(body.type))||!bounded(body.publisher)||!validSourceUrl(body.sourceUrl)||!validDate(body.sourceDate,timestamp)||!(body.requiredSections===null||Array.isArray(body.requiredSections)&&body.requiredSections.length>=1&&body.requiredSections.length<=20&&body.requiredSections.every(s=>bounded(s,100))&&new Set(body.requiredSections.map(s=>normalize(String(s)))).size===body.requiredSections.length)||!profileFields(body.requirements)||body.confirmedReviewedSource!==true||!rationale(body.rationale))return fail("Author-reviewed outlet, public HTTPS source URL without query, source date, explicit requirements (null if unknown), and rationale required.","INVALID_OPERATION_REQUEST");
+ const values=body.requirements as Record<string,unknown>,fields=profileFields(values)!;
+ for(const field of fields){const v=values[field];if(v===null)continue;if(numericLimits.includes(field)){if(!Number.isSafeInteger(v)||Number(v)<(field.endsWith("WordLimit")?1:0)||Number(v)>100000)return fail("Invalid bounded count limit.","INVALID_OPERATION_REQUEST");}else if(!bounded(v,1000))return fail("Enter bounded requirement text or null if unknown.","INVALID_OPERATION_REQUEST");}
  return requireStore(ctx).transaction(async tx=>{
  await project(ctx,tx);
  const scope={projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,title:String(body.title).trim(),type:body.type as Profile["type"],publisher:String(body.publisher).trim(),sourceUrl:String(body.sourceUrl),sourceDate:String(body.sourceDate),requiredSections:body.requiredSections===null?null:(body.requiredSections as string[]).map(s=>s.trim()),rationale:String(body.rationale).trim(),sourceStatus:"Researcher-reported source; not independently verified" as const,verifiedSource:false as const,authorConfirmed:true as const};
  const id=profileIdentity({...scope,values}),path=outletPath(ctx,id),prior=await tx.get(path);
  if(prior!==null){const existing=readProfile(ctx,prior,id);return {status:"saved",profile:existing,profileDigest:digest(existing),replayed:true};}
- const requirements:VersionedRequirementRecord[]=coreFields.map(field=>({id:id+"-"+field,field,value:values[field] as VersionedRequirementRecord["value"],state:values[field]===null?"Unavailable":"Unverified",sourceProvider:"Researcher-reported official guideline (not retrieved by server)",sourceUrl:scope.sourceUrl,retrievedAt:scope.sourceDate,confidence:"Low",humanConfirmed:true,confirmedByUid:ctx.actor.uid,confirmedByEmail:ctx.actor.email!,confirmedAt:timestamp,version:1,history:[]}));
+ const requirements:VersionedRequirementRecord[]=fields.map(field=>({id:id+"-"+field,field,value:values[field] as VersionedRequirementRecord["value"],state:values[field]===null?"Unavailable":"Unverified",sourceProvider:"Researcher-reported official guideline (not retrieved by server)",sourceUrl:scope.sourceUrl,retrievedAt:scope.sourceDate,confidence:"Low",humanConfirmed:true,confirmedByUid:ctx.actor.uid,confirmedByEmail:ctx.actor.email!,confirmedAt:timestamp,version:1,history:[]}));
  if(requirements.some(r=>!validateOutletRequirement(r).valid))return fail("Outlet requirement record failed validation.");
  const profile:Profile={...scope,id,createdAt:timestamp,version:1,requirements};tx.create(path,{profile,profileDigest:digest(profile),immutable:true});
  return {status:"saved",profile,profileDigest:digest(profile),replayed:false};
@@ -78,10 +81,15 @@ export async function savePublicationOutlet(ctx:Context,body:unknown,now=()=>new
 function readProfile(ctx:Context,raw:unknown,id:string){
  if(!obj(raw)||raw.immutable!==true||!obj(raw.profile)||raw.profileDigest!==digest(raw.profile))return fail("Immutable outlet profile missing or corrupted.");
  const p=raw.profile as unknown as Profile;
- if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.verifiedSource!==false||p.authorConfirmed!==true||p.sourceStatus!=="Researcher-reported source; not independently verified"||p.version!==1||!validSourceUrl(p.sourceUrl)||!Array.isArray(p.requirements)||p.requirements.length!==coreFields.length||p.requirements.some(r=>!coreFields.includes(r.field)||!validateOutletRequirement(r).valid||r.state==="Verified"||r.sourceUrl!==p.sourceUrl||r.retrievedAt!==p.sourceDate||r.confirmedByUid!==ctx.actor.uid||r.confirmedByEmail!==ctx.actor.email))return fail("Outlet profile provenance invalid.");
+ if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.verifiedSource!==false||p.authorConfirmed!==true||p.sourceStatus!=="Researcher-reported source; not independently verified"||p.version!==1||!validSourceUrl(p.sourceUrl)||!Array.isArray(p.requirements)||!profileFields(Object.fromEntries(p.requirements.map(r=>[r.field,r.value])))||new Set(p.requirements.map(r=>r.field)).size!==p.requirements.length||p.requirements.some(r=>!extendedFields.includes(r.field)||!validateOutletRequirement(r).valid||r.state==="Verified"||r.sourceUrl!==p.sourceUrl||r.retrievedAt!==p.sourceDate||r.confirmedByUid!==ctx.actor.uid||r.confirmedByEmail!==ctx.actor.email))return fail("Outlet profile provenance invalid.");
  const {id:_,createdAt:__,requirements,version:___,...scope}=p,values=Object.fromEntries(requirements.map(r=>[r.field,r.value]));
  if(profileIdentity({...scope,values})!==id)return fail("Outlet profile identity mismatch.");
  return p;
+}
+export async function resolvePackageOutletProfile(ctx:Context,tx:WorkflowTransaction,outlet:{id:string;profileDigest:string}|null){
+ if(!outlet)return null;const profile=readProfile(ctx,await tx.get(outletPath(ctx,outlet.id)),outlet.id);
+ if(digest(profile)!==outlet.profileDigest)return fail("Exact immutable selected outlet profile changed.");
+ return profile;
 }
 export async function inspectPublicationOutlet(ctx:Context,body:unknown){
  if(!exact(body,["profileId"])||typeof body.profileId!=="string"||!outletPattern.test(body.profileId))return fail("Exact outlet profile ID required.","INVALID_OPERATION_REQUEST");
@@ -293,6 +301,13 @@ export async function exportPublicationPackage(ctx:Context,body:unknown,now=()=>
 
 // Read-only internal resolver for explicitly scoped, distinct specialist Reviewer assignment.
 // No private owner review rationale, underlying raw artifacts or unrestricted project reads returned.
+export async function resolveCurrentCompliancePackage(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,now=()=>new Date().toISOString()){
+ if(!packagePattern.test(id)||!shaPattern.test(expectedDigest))return fail("Exact package ID/digest required.","INVALID_OPERATION_REQUEST");
+ const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
+ if(p.dataSensitivity!=="Public"||digest(pkg)!==expectedDigest||review?.decision!=="Reviewed")return fail("Current separately Reviewed Public review package required.");
+ await validatePackageCurrent(ctx,tx,p,pkg,now());
+ return {id:pkg.id,packageDigest:digest(pkg),reviewDigest:digest(review),manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256,studyType:p.projectType};
+}
 export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,now=()=>new Date().toISOString(),exactReviewText?:Map<string,string>){
  if(!packagePattern.test(id)||!shaPattern.test(expectedDigest))return fail("Exact package ID/digest required.","INVALID_OPERATION_REQUEST");
  const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);

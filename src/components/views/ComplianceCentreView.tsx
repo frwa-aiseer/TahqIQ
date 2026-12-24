@@ -18,16 +18,16 @@ export const ComplianceCentreView: React.FC<ComplianceCentreViewProps> = ({ proj
             <span>Compliance Engine • Target Outlet Rules</span>
           </div>
           <h2 className="font-serif font-bold text-xl text-[#102A43]">
-            Submission-Readiness Compliance Verification
+            Demonstration compliance checks
           </h2>
           <p className="text-xs text-slate-600 mt-1">
-            Validate word counts, abstract formatting, figure limits, ethics declarations, and AI usage disclosures against {project.selectedTargetOutlet?.title || "Target Journal"}.
+            Illustrative local checks only; not official outlet conformance. Demonstration target: {project.selectedTargetOutlet?.title || "Target Journal"}.
           </p>
         </div>
 
-        <div className="bg-emerald-100 text-emerald-800 border border-emerald-300 px-4 py-2 rounded-xl text-center">
+        <div className="bg-amber-50 text-amber-900 border border-amber-300 px-4 py-2 rounded-xl text-center">
           <span className="text-[10px] uppercase font-mono block">Overall Status</span>
-          <span className="font-serif font-bold text-lg text-emerald-900">{report?.overallStatus || "Pass"}</span>
+          <span className="font-serif font-bold text-lg">{report?.overallStatus || "Not evaluated"} (demonstration only)</span>
         </div>
       </div>
 

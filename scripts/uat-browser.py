@@ -93,6 +93,10 @@ def verify_review_archive(path,mode,selected=False):
         assert index["targetOutlet"] is None or (index["targetOutlet"]["version"]==1 and index["targetOutlet"]["verifiedSource"] is False)
         checklist=json.loads(archive.read("review-checklist-REVIEW-ONLY.json"));ai=json.loads(archive.read("ai-disclosure-REVIEW-ONLY.json"));integrity=json.loads(archive.read("integrity-report-REVIEW-ONLY.json"))
         assert checklist["preflight"]["reportDigest"]==index["preflightReportDigest"]==integrity["reportDigest"] and checklist["preflight"]["gates"]==index["gateSnapshot"] and not checklist["publicationReady"] and not ai["publicationReady"] and not integrity["publicationReady"]
+        comp=checklist["journalCompliance"];compDigest=comp["reportDigest"];compBody={k:v for k,v in comp.items() if k!="reportDigest"}
+        assert comp["packageDigest"]==index["packageDigest"] and comp["selectedArtifactIds"]==index["selectedArtifactIds"] and not comp["publicationReady"] and not comp["officialOutletVerified"] and comp["preflightReportDigest"]==index["preflightReportDigest"]
+        assert hashlib.sha256(json.dumps(compBody,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==compDigest
+
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
         if mode=="quantitative":assert known["currentAccepted"]==1 and known["currentRejected"]==1 and known["modelFailed"]==1
@@ -1021,6 +1025,16 @@ with sync_playwright() as pw:
         pub.get_by_label("Recover review package ID").fill(package_id)
         pub.get_by_role("button",name="Inspect package").click()
         expect(pub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        expect(a.get_by_text("Historical client-side checks are not authoritative",exact=False)).to_be_visible()
+        expect(a.get_by_text("Overall Status",exact=True)).to_have_count(0)
+        jc=pub.get_by_role("region",name="Computed journal compliance");jc.get_by_role("button",name="Calculate current journal compliance").click()
+        expect(jc.get_by_text("Computed review-only compliance",exact=True)).to_be_visible(timeout=60000)
+        expect(jc.locator('[data-compliance-row="outlet-source"]')).to_contain_text("NOT VERIFIED")
+        expect(jc.locator('[data-compliance-row="canonical-sections"]')).to_contain_text("PASS")
+        expect(jc.locator('[data-compliance-row="figureLimit"]')).to_contain_text("0 explicitly selected reviewed figure files")
+        failed_ui(a,pub,jc.get_by_role("button",name="Calculate current journal compliance"),"publication/journal-compliance",503)
+        expect(jc.get_by_text("Computed review-only compliance",exact=True)).to_have_count(0)
+        check("actual absent outlet, actual section and zero selected figure count, server failure clears cached compliance",True)
         failed_ui(a,pub,pub.get_by_role("button",name="Download review ZIP package"),"publication/formats",503)
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-review-package.zip"))
@@ -1060,12 +1074,18 @@ with sync_playwright() as pw:
         vb={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"artifactId":v["id"],"artifactDigest":v["artifactDigest"],"confirmedExact":True,"decision":"Reviewed","rationale":"Checked exact synthetic comparison summary and preview."}
         api(b,OWNER,"publication/visual-review",vb,403)
         api(a,OWNER,"publication/formats",{"packageId":vb["packageId"],"packageDigest":vb["packageDigest"],"selectedArtifactIds":[v["id"]]},403)
+        api(a,OWNER,"publication/journal-compliance",{"packageId":vb["packageId"],"packageDigest":vb["packageDigest"],"selectedArtifactIds":[v["id"]]},403)
+        check("actual withdrawn figure/table cannot enter computed compliance",True)
         pub.get_by_label("I reviewed the exact summary and file hashes.").check()
         pub.get_by_label("Artifact review rationale").fill(vb["rationale"])
         pub.get_by_role("button",name="Record comparison artifact review").click()
         expect(pub.get_by_text("Comparison artifact disposition recorded.",exact=False)).to_be_visible(timeout=30000)
         pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed comparison table and interval figure")).to_be_visible(timeout=30000)
         pub.get_by_label("Reviewed comparison table and interval figure").check()
+        jc.get_by_role("button",name="Calculate current journal compliance").click();expect(jc.get_by_text("Computed review-only compliance",exact=True)).to_be_visible(timeout=60000)
+        expect(jc.locator('[data-compliance-row="figureLimit"]')).to_contain_text("1 explicitly selected reviewed figure files")
+        expect(jc.locator('[data-compliance-row="tableLimit"]')).to_contain_text("1 explicitly selected reviewed table files")
+
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-visuals.zip"))
         import zipfile,xml.etree.ElementTree as ET
@@ -1460,9 +1480,22 @@ with sync_playwright() as pw:
         expect(ownerReview.get_by_text("Owner response recorded. Issues remain open",exact=False)).to_be_visible(timeout=30000)
         check("actual owner responds to every unresolved specialist issue without auto-closure",True)
         # New package with changed researcher-reported outlet profile; actual revised compliance context, not official verification.
-        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":None,"abstractWordLimit":None,"referenceStyle":"IEEE","aiPolicy":None,"ethics":None,"dataSharing":None,"apc":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification."})
+        profile=api(b,OTHER,"publication/outlet-save",{"title":"Synthetic fixture outlet","type":"Journal","publisher":"Synthetic fixture publisher","sourceUrl":"https://www.nature.com/nature/for-authors","sourceDate":"2026-01-01","requiredSections":["Methods","Results"],"requirements":{"articleType":"Synthetic fixture only","manuscriptWordLimit":1,"abstractWordLimit":100000,"abstractStructure":None,"referenceStyle":"IEEE","referenceLimit":0,"figureLimit":0,"tableLimit":0,"supplements":None,"titlePage":None,"authors":"Synthetic formal author declaration requirement","aiPolicy":"Synthetic disclosure required","ethics":"Synthetic ethics declaration required","dataSharing":"Synthetic data availability required","apc":None,"conferenceDeadline":None,"conferenceTemplate":None,"conferenceFileRequirements":None},"confirmedReviewedSource":True,"rationale":"Synthetic reported requirements, no live guideline verification."})
         newer=api(b,OTHER,"publication/package",{"packageKey":"uat-qualitative-specialist-rereview","selections":qp["package"]["selections"],"profileId":profile["profile"]["id"],"confirmedDraftOnly":True,**version(b,OTHER)})
         api(b,OTHER,"publication/review",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"],"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic changed outlet profile; no publication readiness.",**version(b,OTHER)})
+        ncbody={"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]}
+        nc=api(b,OTHER,"publication/journal-compliance",ncbody);nrows={r["id"]:r for r in nc["rows"]}
+        assert nrows["manuscriptWordLimit"]["state"]=="BLOCKER" and nrows["abstractWordLimit"]["state"]=="WARNING" and nrows["referenceLimit"]["state"]=="BLOCKER" and nrows["figureLimit"]["state"]=="WARNING" and nrows["referenceStyle"]["state"]=="WARNING" and nrows["outlet-source"]["state"]=="NOT VERIFIED" and nrows["dataSharing"]["state"]=="BLOCKER" and nrows["aiPolicy"]["state"]=="BLOCKER"
+        assert nrows["referenceLimit"]["source"]["version"]==1 and nrows["referenceLimit"]["source"]["date"]=="2026-01-01" and nrows["referenceLimit"]["source"]["state"]=="Unverified" and not nc["officialOutletVerified"] and not nc["publicationReady"]
+        api(a,OTHER,"publication/journal-compliance",ncbody,403);api(b,OTHER,"publication/journal-compliance",{**ncbody,"wordCount":0},400)
+        # Actual opened review-only report for the newly selected immutable profile.
+        qpub=b.get_by_role("region",name="Governed publication package");qpub.get_by_label("Recover review package ID").fill(newer["package"]["id"]);qpub.get_by_role("button",name="Inspect package").click()
+        qjc=qpub.get_by_role("region",name="Computed journal compliance");qjc.get_by_role("button",name="Calculate current journal compliance").click();expect(qjc.get_by_text("Computed review-only compliance",exact=True)).to_be_visible(timeout=60000)
+        expect(qjc.locator('[data-compliance-row="referenceLimit"]')).to_contain_text("BLOCKER");expect(qjc.locator('[data-compliance-row="abstractWordLimit"]')).to_contain_text("WARNING");expect(qjc.locator('[data-compliance-row="outlet-source"]')).to_contain_text("NOT VERIFIED")
+        with b.expect_download(timeout=60000) as dl:qjc.get_by_role("button",name="Download current review compliance report").click()
+        dl.value.save_as(str(OUT/"synthetic-journal-compliance.json"));jr=json.loads((OUT/"synthetic-journal-compliance.json").read_text());jd=jr.pop("reportDigest");assert hashlib.sha256(json.dumps(jr,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==jd and jr["packageDigest"]==newer["packageDigest"]
+        check("actual computed reported profile compliance limits, citation style, ethics/data/AI unknowns, source date and verified report download",True)
+
         ownerReview.get_by_label("Exact reviewed package ID").fill(newer["package"]["id"])
         expect(ownerReview.get_by_label("Previous assignment ID",exact=False)).to_have_value(aid)
         ownerReview.get_by_role("button",name="Assign current reviewed package").click()
@@ -1517,6 +1550,7 @@ with sync_playwright() as pw:
         api(b,OTHER,"publication/formats",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
         api(b,OTHER,"publication/citation-style-preview",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"],"styleId":"ieee"},403)
         check_preflight(b,OTHER,{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},"actual revoked qualitative coding independently blocks final export",{"analysis-approval":"Blocked"})
+        api(b,OTHER,"publication/journal-compliance",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
 
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)

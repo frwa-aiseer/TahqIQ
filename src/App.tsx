@@ -508,7 +508,7 @@ function MainAppContent() {
 
             {activeStep === 10 && (
               <div className="space-y-6">
-              <ComplianceCentreView project={project} />
+              {project.isDemoProject?<ComplianceCentreView project={project}/>:<section className="rounded-xl border p-4 bg-slate-50"><h2 className="font-semibold">Journal compliance and publication review</h2><p className="text-sm">Calculate current journal compliance using the reviewed package below. Historical client-side checks are not authoritative; no final release or official journal approval.</p></section>}
               {project.isDemoProject&&<PeerReviewView comments={project.reviewerComments || []} project={project} onUpdateProject={setProject} />}
               {project.isDemoProject?<AiLedgerView ledgerEvents={project.aiLedger || []} projectTitle={project.title} integrity={project.aiLedgerIntegrity} />:<div key={"ledger:"+project.id+":"+(user?.uid||"anonymous")}><GovernedAiLedgerView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid}/></div>}
               {project.isDemoProject ? <ExportCentreView
