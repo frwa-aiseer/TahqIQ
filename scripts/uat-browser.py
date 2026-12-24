@@ -580,6 +580,17 @@ with sync_playwright() as pw:
         a.keyboard.press("Escape");expect(header).to_be_focused();expect(picker).not_to_be_visible()
         check("Keyboard outlet selection opens search and Escape restores trigger; unknown results honest",True)
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+        op=a.get_by_role("region",name="Operational prerequisites")
+        op.get_by_role("button",name="Check operational prerequisites").click()
+        expect(op.get_by_text("Production release blocked",exact=True)).to_be_visible(timeout=30000)
+        expect(op.locator('[data-operational-gate="Confidential storage"]')).to_contain_text("Blocked")
+        expect(op.locator('[data-operational-gate="Recovery and rollback"]')).to_contain_text("Blocked")
+        opdata=api(a,OWNER,"operational-readiness",None)
+        assert not opdata["ready"] and all(g["status"] in ["configured-unverified","disabled","blocked"] for g in opdata["gates"]) and len(opdata["gates"])>=12
+        assert "Synthetic-test-password" not in json.dumps(opdata) and "127.0.0.1:8080" not in json.dumps(opdata)
+        api(b,OWNER,"operational-readiness",None,403)
+        api(a,OWNER,"publication/not-a-route",None,404);api(a,OWNER,"publication/formats",None,404)
+        check("actual owner configuration-only readiness, outsider denied and unknown/wrong-method API fail JSON instead of SPA success",True)
         # Project list and SDK read are genuinely protected by Firestore rules.
         other_list=b.evaluate("""async()=>{const {getUserProjects,getProjectById}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;return {ids:(await getUserProjects(u.uid)).map(p=>p.id),owner:await getProjectById('uat-owner-project',true)};}""")
         check("other account lists own and explicitly assigned projects only and cannot read owner project",set(other_list["ids"])=={OTHER,REVIEW,"uat-concurrency-project"} and other_list["owner"] is None)

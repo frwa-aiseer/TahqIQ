@@ -1,3 +1,4 @@
+import {productionReadiness,configuredFirebaseProjectId,assertAdminProjectScope,isPublicClientAssetPath} from "./src/server/productionReadiness";
 import {reviewFactualCover} from "./src/server/governedCoverLetter";
 import {inspectEmpiricalGap,saveEmpiricalGap} from "./src/server/governedEmpiricalGapRoutes";
 import {INGESTION_BODY_LIMIT,IngestionError,createIngestionPreview} from "./src/server/governedDocumentIngestion";
@@ -113,7 +114,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|empirical(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|empirical(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|operational-readiness$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -204,9 +205,10 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   }
 
   function getTrustedFirebaseAdmin() {
-    const projectId = process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.GCLOUD_PROJECT;
-    if (!projectId) throw new Error("Trusted Firebase service Not Configured: FIREBASE_ADMIN_PROJECT_ID is missing.");
-    const adminApp = getAdminApps()[0] || initializeAdminApp(process.env.FIREBASE_AUTH_EMULATOR_HOST?{projectId}:{credential:applicationDefault(),projectId});
+    const selected=fixtures?"demo-tehqiq":configuredFirebaseProjectId(process.env);
+    const existing=getAdminApps()[0];
+    const projectId=assertAdminProjectScope(selected,existing?existing.options.projectId??"":undefined);
+    const adminApp = existing || initializeAdminApp(process.env.FIREBASE_AUTH_EMULATOR_HOST?{projectId}:{credential:applicationDefault(),projectId});
     return { adminAuth: getAdminAuth(adminApp), adminDb: getAdminFirestore(adminApp) };
   }
 
@@ -233,7 +235,11 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   }
   // API Routes
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", app: "TehqIQ", version: "2.4.0" });
+    res.json({ status: "ok", app: "TehqIQ", version: "2.4.0", scope:"Process liveness only",productionReady:false });
+  });
+
+  app.get("/api/projects/:projectId/operational-readiness",protectedProjectRoute(["Owner"],2048,true),(_request,res)=>{
+    res.set("Cache-Control","no-store").json({status:"operational-prerequisites",...productionReadiness(process.env)});
   });
 
   // Private-file service remains disabled outside the exact isolated demo until
@@ -599,6 +605,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   }
 
   app.use("/api", safeApiErrorHandler);
+  // Unknown API and wrong method must never fall through to HTTP 200 SPA HTML.
+  app.use("/api",(_req,res)=>res.status(404).json({status:"failed",error:"API route or method not available."}));
 
   // Serve static or Vite dev middleware
   let closeDevMiddleware:(()=>Promise<void>)|undefined;
@@ -612,10 +620,11 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     closeDevMiddleware=()=>vite.close();
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
+    // Build output also contains server.cjs and its source map: never serve the
+    // whole dist directory. Only Vite client assets plus the actual root are public.
+    app.use("/assets",(req,res,next)=>{if(!isPublicClientAssetPath(req.path))return res.status(404).end();next();},express.static(path.join(distPath,"assets"),{dotfiles:"deny",index:false}));
+    app.get("/",(_req,res)=>res.sendFile(path.join(distPath,"index.html")));
+    app.get("*",(_req,res)=>res.status(404).end());
   }
 
   const server=app.listen(PORT, fixtures?"127.0.0.1":"0.0.0.0", () => {

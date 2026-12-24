@@ -1,3 +1,4 @@
+import {runSyntheticRecoveryProbe} from "./uat-recovery-probe";
 import {digestWorkflowPayload} from "../src/server/durableWorkflowOrchestrator";
 import {hashPrivilegedState} from "../src/server/trustedTransitions";
 import {parseCsvTextToDataset} from "../src/lib/datasetIngestion";
@@ -125,6 +126,7 @@ try{
  for(const doc of ingestions.docs){const {receiptDigest,...v}=doc.data();if(v.jobId!==doc.id||v.projectId!=="uat-owner-project"||v.createdByUid!==owner.uid||v.sourceBytesPersisted!==false||v.approved!==false||v.immutable!==true||digestWorkflowPayload(v)!==receiptDigest||Object.keys(v).some(k=>/filename|content|rows|blockText|base64|url|token/i.test(k)))throw Error("Invalid document ingestion metadata receipt");ingestionStatuses.add(v.status);ingestionCategories.add(v.formatCategory);}
  if(ingestionStatuses.size!==4||ingestionCategories.size!==13)throw Error("Missing document route categories/statuses");
  console.log("Actual seventeen immutable document ingestion metadata receipts independently verified, 13 categories, four terminal statuses, no source bytes persisted.");
+ await runSyntheticRecoveryProbe(db,owner);
  const auditActions=new Map<string,Set<string>>();let auditCount=0;const genericDispositions=new Set<string>();
  for(const projectDoc of (await db.collection("projects").get()).docs){
   const events=await projectDoc.ref.collection("trustedOperationAudits").get(),actions=new Set<string>();auditActions.set(projectDoc.id,actions);

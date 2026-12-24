@@ -1,3 +1,4 @@
+import {OperationalReadinessView} from "./components/views/OperationalReadinessView";
 import {GovernedEmpiricalGapView} from "./components/views/GovernedEmpiricalGapView";
 import {DocumentIngestionView} from "./components/views/DocumentIngestionView";
 import { GovernedAiLedgerView } from "./components/views/GovernedAiLedgerView";
@@ -346,7 +347,7 @@ function MainAppContent() {
           {/* Active Step Content Panel */}
           <div className="space-y-6">
             {activeStep === 1 && (
-              <div className="space-y-6"><DashboardView project={project} progress={researchProgress} onNavigateTab={handleNavigateTab} /><ResearchCanvasView
+              <div className="space-y-6"><DashboardView project={project} progress={researchProgress} onNavigateTab={handleNavigateTab} />{!project.isDemoProject&&<OperationalReadinessView projectId={project.id} owner={project.ownerUid===user?.uid}/>}<ResearchCanvasView
                 key={project.id}
                 canvas={project.canvas}
                 onUpdateCanvas={handleUpdateCanvas}
