@@ -37,3 +37,22 @@ it("renders exact specialized local numeric schema and limitations, no network o
  expect(screen.getByText(/"pooledEstimate":/)).toBeVisible();expect(screen.queryByText("Complete Pairs (N)")).toBeNull();
  expect(screen.getByText("Local preview — not independent reproduction")).toBeVisible();expect(post).not.toHaveBeenCalled();
 });
+
+it("explicit AB/BA demo preview displays real contrast, no fabricated carryover result and no external request",async()=>{
+ const rows=([["AB",[5,8,6,9]],["BA",[-1,-3,0,-2]]] as [string,number[]][]).flatMap(([seq,d])=>d.flatMap((v,i)=>[{id:seq+i,seq,period:1,condition:seq[0],value:10+i},{id:seq+i,seq,period:2,condition:seq[1],value:10+i+v}]));
+ const d={...dataset,recordCount:rows.length,rawPreview:rows} as DatasetRecord,p={...plan,statisticalMethod:"paired-crossover-comparison",outcomeVariable:"value",predictorVariables:["condition","id","period","seq"]},project=createEmptyProject({isDemoProject:true,datasets:[d],analysisPlans:[p]});
+ const post=vi.spyOn(globalThis,"fetch").mockRejectedValue(Error("No network")),update=vi.fn();
+ render(<DataLabView datasets={[d]} plans={[p]} outputs={[]} figures={[]} tables={[]} project={project} onRunAnalysis={vi.fn()} onUpdateProject={update}/>);
+ fireEvent.click(screen.getByRole("button",{name:"Execute Local Preview"}));await screen.findByText("Exact recorded method results");
+ expect(screen.getByText(/"treatmentContrast":/)).toBeVisible();expect(screen.queryByText("Treatment-by-Period Interaction:")).toBeNull();
+ expect(screen.getByText("Local preview — not independent reproduction")).toBeVisible();expect(post).not.toHaveBeenCalled();
+});
+
+it("quarantines historical placeholder crossover diagnostics without rewriting stored record",()=>{
+ const original={id:"legacy",analysisPlanId:plan.id,planId:plan.id,datasetHash:dataset.fileHash,executionTimestamp:"2026-01-01",softwareEnvironment:"TehqIQ Execution Engine v2.3",summaryText:"Historical result",numericResults:{carryover_p:.61,period_p:.72,mean_diff:1},pValues:[],effectSizes:[],assumptionChecks:[],isReproduced:true,reproductionStatus:"Independently Reproduced",reproducibilityHash:"legacy",executionStatus:"Completed",state:"Researcher Reviewed"} as import("../types").AnalysisOutput;
+ const project=createEmptyProject({isDemoProject:true,datasets:[dataset],analysisPlans:[plan],analysisOutputs:[original]}),update=vi.fn();
+ render(<DataLabView datasets={[dataset]} plans={[plan]} outputs={[original]} figures={[]} tables={[]} project={project} onRunAnalysis={vi.fn()} onUpdateProject={update}/>);
+ expect(screen.getByText("Historical crossover output — unverified, read-only")).toBeVisible();
+ expect(screen.queryByText("Approve for Manuscript")).toBeNull();expect(screen.queryByText("Treatment-by-Period Interaction:")).toBeNull();
+ expect(original.numericResults.carryover_p).toBe(.61);expect(update).not.toHaveBeenCalled();
+});

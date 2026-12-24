@@ -54,7 +54,7 @@ describe("AnalysisMethodRegistry", () => {
     expect(method?.requiredInputs).toContain("approved analysis plan");
     expect(method?.assumptions).toContain("Observations are paired within participant");
     expect(method?.outputSchema.result).toBe("AnalysisOutput");
-    expect(method?.diagnostics.map((item) => item.id)).toContain("crossover-carryover");
+    expect(method?.diagnostics.map((item) => item.id)).toContain("same-unit-mapping");
     expect(method?.reproducibility).toMatchObject({ deterministic: true, recordsDatasetHash: true, recordsPlanId: true });
   });
 

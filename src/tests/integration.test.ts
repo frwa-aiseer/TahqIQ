@@ -106,7 +106,7 @@ describe('Integration Tests: Multi-Module Interactions and Pipeline Workflows', 
         title: 'Paired t-test for EMG',
         researchQuestionId: 'rq-1',
         outcomeVariable: 'pre_emg,post_emg',
-        predictorVariables: ['condition'],
+        predictorVariables: [],
         statisticalMethod: 'Paired Student t-test',
         assumptions: ['Normality'],
         effectSizeMeasure: 'Cohen d',
@@ -131,7 +131,7 @@ describe('Integration Tests: Multi-Module Interactions and Pipeline Workflows', 
 
       // Step 5: Generate Figures and Tables
       const { figures, tables } = generateAnalysisFiguresAndTables(output, transitionRes.entity, plan);
-      expect(figures).toHaveLength(2);
+      expect(figures).toHaveLength(1);
       expect(tables).toHaveLength(1);
       expect(tables[0].headers).toContain('Condition / Test');
     });

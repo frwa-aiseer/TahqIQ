@@ -8,8 +8,8 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
     id: "ap-test-1",
     title: "Crossover Trial Paired Comparison Plan",
     researchQuestionId: "rq-101",
-    outcomeVariable: "score",
-    predictorVariables: ["condition"],
+    outcomeVariable: "pre_score,post_score",
+    predictorVariables: [],
     statisticalMethod: "Paired Student's t-test",
     assumptions: ["Normality of paired differences", "Absence of carryover interaction"],
     effectSizeMeasure: "Cohen's dz",
@@ -47,8 +47,8 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
   it("1. Materially different datasets produce different outputs", () => {
     // Dataset A: Pre vs Post difference is +10 on average
     const dataA = [
-      { id: "S1", pre_score: 10, post_score: 20 },
-      { id: "S2", pre_score: 12, post_score: 22 },
+      { id: "S1", pre_score: 10, post_score: 19 },
+      { id: "S2", pre_score: 12, post_score: 23 },
       { id: "S3", pre_score: 14, post_score: 24 },
       { id: "S4", pre_score: 16, post_score: 26 },
       { id: "S5", pre_score: 18, post_score: 28 },
@@ -57,8 +57,8 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
 
     // Dataset B: Pre vs Post difference is +1 on average with different variance
     const dataB = [
-      { id: "S1", pre_score: 50, post_score: 51 },
-      { id: "S2", pre_score: 52, post_score: 53 },
+      { id: "S1", pre_score: 50, post_score: 50 },
+      { id: "S2", pre_score: 52, post_score: 54 },
       { id: "S3", pre_score: 54, post_score: 55 },
       { id: "S4", pre_score: 56, post_score: 57 },
       { id: "S5", pre_score: 58, post_score: 59 },
@@ -103,8 +103,8 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
     });
 
     expect(output.executionStatus).toBe("Failed");
-    expect(output.summaryText).toContain("Missing required variable 'non_existent_biomarker_xyz'");
-    expect(output.warnings[0]).toContain("non_existent_biomarker_xyz");
+    expect(output.summaryText).toContain("mapping differs");
+    expect(output.warnings[0]).toContain("no override");
   });
 
   it("3. No-data execution is blocked", () => {
@@ -141,7 +141,7 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
     expect(output.reproducibilityHash).toBeDefined();
     expect(output.reproducibilityHash).not.toBe("unverified");
     expect(output.isResearcherSupplied).toBe(false);
-    expect(output.reproductionStatus).toBe("Independently Reproduced");
+    expect(output.reproductionStatus).toBe("Not Independently Reproduced");
   });
 
   it("5. Failed execution never creates Completed or Approved status", () => {
@@ -175,8 +175,8 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
 
   it("6. Figures and tables use stored analysis outputs only", () => {
     const data = [
-      { id: "S1", pre_score: 100, post_score: 110 },
-      { id: "S2", pre_score: 105, post_score: 115 },
+      { id: "S1", pre_score: 100, post_score: 109 },
+      { id: "S2", pre_score: 105, post_score: 116 },
       { id: "S3", pre_score: 110, post_score: 120 },
     ];
     const dataset = createApprovedDataset("ds-viz", "trial_viz.csv", "hash-viz-777", data);
@@ -189,7 +189,7 @@ describe("TehqIQ Phase 5: Real Statistical Execution Engine & Verification Gatew
 
     const { figures, tables } = generateAnalysisFiguresAndTables(output, dataset, approvedPlan);
 
-    expect(figures.length).toBeGreaterThan(0);
+    expect(figures).toHaveLength(1);
     expect(tables.length).toBeGreaterThan(0);
 
     // Verify Figure 1 uses stored analysis output numbers

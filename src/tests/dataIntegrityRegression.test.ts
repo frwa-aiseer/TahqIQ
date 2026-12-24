@@ -28,7 +28,7 @@ describe('Data-Integrity Regression Tests', () => {
 
   describe('2. Cryptographic Hash Integrity & Result Reproduction', () => {
     it('produces identical reproducibility hash for identical dataset and plan', () => {
-      const csvContent = `id,sub,pre,post\n1,S1,10,20\n2,S2,15,25\n3,S3,12,22`;
+      const csvContent = `id,sub,pre,post\n1,S1,10,20\n2,S2,15,24\n3,S3,12,23`;
       const dataset = parseCsvTextToDataset('test_hash.csv', csvContent);
       dataset.isAnonymizedConfirmed = true;
       dataset.state = 'Approved for Analysis';
@@ -38,7 +38,7 @@ describe('Data-Integrity Regression Tests', () => {
         title: 'Paired Test',
         researchQuestionId: 'rq-1',
         outcomeVariable: 'pre,post',
-        predictorVariables: ['cond'],
+        predictorVariables: [],
         statisticalMethod: 'Paired t-test',
         assumptions: [],
         effectSizeMeasure: 'Cohen d',
@@ -58,7 +58,7 @@ describe('Data-Integrity Regression Tests', () => {
     });
 
     it('alters reproducibility hash when dataset content or parameters change', () => {
-      const csvContent1 = `id,sub,pre,post\n1,S1,10,20\n2,S2,15,25`;
+      const csvContent1 = `id,sub,pre,post\n1,S1,10,20\n2,S2,15,26`;
       const csvContent2 = `id,sub,pre,post\n1,S1,10,20\n2,S2,15,99`; // Changed value
 
       const ds1 = parseCsvTextToDataset('data1.csv', csvContent1);

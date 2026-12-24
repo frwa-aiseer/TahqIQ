@@ -10,6 +10,7 @@ import { registerCommonComparisonMethods } from "./commonComparisonMethods";
 import { registerRegressionSurvivalDiagnosticMethods } from "./regressionAnalysisMethods";
 import { registerSpecializedAnalysisMethods } from "./specializedAnalysisMethods";
 import { isResearcherApprovedAnalysisPlan } from "./analysisLifecycle";
+import { pairedExact,welchExact,wilcoxonGoverned } from "./governedStatistics";
 
 // ==========================================
 // High-Precision Statistical Distribution Helpers
@@ -256,663 +257,79 @@ export interface AnalysisExecutionOptions {
   isResearcherSuppliedLog?: boolean;
 }
 
+const CROSSOVER_PREVIEW_VERSION="paired-crossover-bounded-v3";
 function executePairedCrossoverMethod(
   datasetOrOptions: DatasetRecord | AnalysisExecutionOptions,
-  outcomeVarOpt?: string,
-  conditionVarOpt?: string,
-  periodVarOpt?: string,
-  sequenceVarOpt?: string
+  _outcomeVarOpt?: string,
+  _conditionVarOpt?: string,
+  _periodVarOpt?: string,
+  _sequenceVarOpt?: string
 ): AnalysisOutput {
-  const timestamp = new Date().toISOString();
-
-  // Normalize input options
-  let dataset: DatasetRecord;
-  let plan: AnalysisPlan;
-  let outcomeVar: string;
-  let conditionVar: string;
-  let participantIdVar: string;
-  let periodVar: string | undefined;
-  let sequenceVar: string | undefined;
-  let alpha = 0.05;
-  let isResearcherSuppliedLog = false;
-
-  if ("dataset" in datasetOrOptions && "plan" in datasetOrOptions) {
-    const opts = datasetOrOptions as AnalysisExecutionOptions;
-    dataset = opts.dataset;
-    plan = opts.plan;
-    outcomeVar = opts.outcomeVariable || plan.outcomeVariable || "";
-    conditionVar = opts.conditionVariable || (plan.predictorVariables && plan.predictorVariables[0]) || "";
-    participantIdVar = opts.participantIdVariable || "id";
-    periodVar = opts.periodVariable;
-    sequenceVar = opts.sequenceVariable;
-    alpha = opts.alpha || plan.significanceThreshold || 0.05;
-    isResearcherSuppliedLog = opts.isResearcherSuppliedLog || false;
-  } else {
-    dataset = datasetOrOptions as DatasetRecord;
-    outcomeVar = outcomeVarOpt || "";
-    conditionVar = conditionVarOpt || "";
-    periodVar = periodVarOpt;
-    sequenceVar = sequenceVarOpt;
-    participantIdVar = "id";
-    plan = {
-      id: "ap-1",
-      title: "Paired Comparison",
-      researchQuestionId: "rq-1",
-      outcomeVariable: outcomeVar,
-      predictorVariables: [conditionVar],
-      statisticalMethod: "Paired Student's t-test",
-      assumptions: ["Normality of differences"],
-      effectSizeMeasure: "Cohen's d",
-      significanceThreshold: alpha,
-      missingDataStrategy: "Complete Cases",
-      status: "Approved",
-      state: "Approved",
-      isPreregistered: true,
-    };
-  }
-
-  // Handle Imported Researcher-Supplied External Logs
-  if (isResearcherSuppliedLog) {
-    return {
-      id: `an-run-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "Researcher-Supplied External Log (SPSS / R / Jamovi / Prism)",
-      summaryText: "External software log imported by researcher. Not independently reproduced by TehqIQ until raw data execution.",
-      numericResults: {
-        status: "Researcher Supplied",
-        note: "Log supplied directly by researcher without raw data execution.",
-      },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "unverified-external-log",
-      executionStatus: "Completed",
-      state: "Completed",
-      isResearcherSupplied: true,
-      reproductionStatus: "Not Independently Reproduced",
-      logs: ["Log imported from researcher-supplied external statistical output."],
-      warnings: ["This statistical result has NOT been independently reproduced from raw data records."],
-    };
-  }
-
-  // 1. Strict State Machine Governance & Approval Requirements
-  // Execution MUST require an approved dataset and an approved plan.
-  const isDatasetApproved = dataset.state === "Approved for Analysis" || dataset.state === "Locked";
-  const isPlanApproved = isResearcherApprovedAnalysisPlan(plan);
-
-  if (!isDatasetApproved || !isPlanApproved) {
-    const unapprovedReasons: string[] = [];
-    if (!isDatasetApproved) unapprovedReasons.push(`Dataset '${dataset.filename}' state is '${dataset.state || "Uploaded"}' (requires 'Approved for Analysis' or 'Locked').`);
-    if (!isPlanApproved) unapprovedReasons.push(`Analysis Plan '${plan.title}' status is '${plan.status || plan.state || "Draft"}' (requires 'Approved').`);
-
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: `Execution Blocked: Formal approval required before running analysis.\n${unapprovedReasons.join("\n")}`,
-      numericResults: {
-        status: "Blocked",
-        reason: unapprovedReasons.join("; "),
-      },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "blocked-unapproved-state",
-      executionStatus: "Failed",
-      isResearcherSupplied: false,
-      reproductionStatus: "Not Independently Reproduced",
-      logs: [`Execution attempted at ${timestamp}`, ...unapprovedReasons],
-      warnings: unapprovedReasons,
-    };
-  }
-
-  // 2. Raw Dataset Verification & Variable Checks
-  const rawRows = dataset.rawPreview || [];
-  if (!rawRows || rawRows.length === 0) {
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: "Execution Failed: Dataset contains no raw data records.",
-      numericResults: { status: "Failed", error: "Empty raw data array" },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "failed-no-data",
-      executionStatus: "Failed",
-      logs: [`Execution attempted at ${timestamp}`, "Dataset raw data array is empty."],
-      warnings: ["Dataset contains 0 records. Execution blocked."],
-    };
-  }
-
-  // Identify dataset variable names available
-  const availableVars = new Set(Object.keys(rawRows[0] || {}));
-
-  if (!outcomeVar || !outcomeVar.trim()) {
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: "Execution Failed: Explicit paired outcome variables are required; the engine will not infer variables from column order.",
-      numericResults: { status: "Failed", error: "Explicit outcome variables are required." },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "failed-missing-outcome-variable",
-      executionStatus: "Failed",
-      logs: [`Execution attempted at ${timestamp}`, "Explicit paired outcome variables were not supplied."],
-      warnings: ["Analysis did not guess outcome variables from numeric column order."],
-    };
-  }
-
-  // Resolve variable names for Wide vs Long format
-  let condA_vals: number[] = [];
-  let condB_vals: number[] = [];
-  let pairSubjectIds: string[] = [];
-
-  // Verify missing variables explicitly before attempting a declared wide format.
-  if (outcomeVar && !outcomeVar.includes(",") && !availableVars.has(outcomeVar)) {
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: `Execution Failed: Missing required variable '${outcomeVar}' in dataset.`,
-      numericResults: { status: "Failed", error: `Missing variable '${outcomeVar}'` },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "failed-missing-variable",
-      executionStatus: "Failed",
-      logs: [`Execution attempted at ${timestamp}`, `Missing variable '${outcomeVar}'`],
-      warnings: [`Required variable '${outcomeVar}' was not found in dataset columns.`],
-    };
-  }
-
-  // Check Wide format (e.g. outcomeVar contains 2 variables "pre_score,post_score")
-  let wideVarA = "";
-  let wideVarB = "";
-
-  if (outcomeVar.includes(",")) {
-    const parts = outcomeVar.split(",").map((s) => s.trim());
-    wideVarA = parts[0];
-    wideVarB = parts[1];
-
-    if (!availableVars.has(wideVarA) || !availableVars.has(wideVarB)) {
-      const missingVar = !availableVars.has(wideVarA) ? wideVarA : wideVarB;
-      return {
-        id: `an-run-failed-${Date.now()}`,
-        analysisPlanId: plan.id,
-        planId: plan.id,
-        datasetHash: dataset.fileHash,
-        executionTimestamp: timestamp,
-        softwareEnvironment: "TehqIQ Execution Engine v2.3",
-        summaryText: `Execution Failed: Missing required variable '${missingVar}' in dataset.`,
-        numericResults: { status: "Failed", error: `Missing variable '${missingVar}'` },
-        pValues: [],
-        effectSizes: [],
-        assumptionChecks: [],
-        isReproduced: false,
-        reproducibilityHash: "failed-missing-variable",
-        executionStatus: "Failed",
-        logs: [`Execution attempted at ${timestamp}`, `Missing variable '${missingVar}'`],
-        warnings: [`Required variable '${missingVar}' was not found in dataset columns.`],
-      };
-    }
-  }
-
-  const droppedSubjects: string[] = [];
-
-  if (wideVarA && wideVarB && availableVars.has(wideVarA) && availableVars.has(wideVarB)) {
-    // Process Wide Format Data
-    rawRows.forEach((row, idx) => {
-      const subId = String(row[participantIdVar] || row["id"] || row["subject"] || `S-${idx + 1}`);
-      const valA = Number(row[wideVarA]);
-      const valB = Number(row[wideVarB]);
-
-      if (!isNaN(valA) && !isNaN(valB) && row[wideVarA] !== "" && row[wideVarB] !== "") {
-        condA_vals.push(valA);
-        condB_vals.push(valB);
-        pairSubjectIds.push(subId);
-      } else {
-        droppedSubjects.push(subId);
-      }
-    });
-  } else if (availableVars.has(outcomeVar) && availableVars.has(conditionVar)) {
-    // Process Long Format Data
-    const idKey = availableVars.has(participantIdVar) ? participantIdVar : availableVars.has("id") ? "id" : "subject";
-    const grouped: Record<string, { A?: number; B?: number; P1?: number; P2?: number; seq?: string }> = {};
-
-    rawRows.forEach((row) => {
-      const subId = String(row[idKey] || "S-unknown");
-      const condVal = String(row[conditionVar]);
-      const outVal = Number(row[outcomeVar]);
-
-      if (!grouped[subId]) grouped[subId] = {};
-      if (!isNaN(outVal) && row[outcomeVar] !== "") {
-        if (!grouped[subId].A) {
-          grouped[subId].A = outVal;
-        } else {
-          grouped[subId].B = outVal;
-        }
-      }
-    });
-
-    Object.entries(grouped).forEach(([subId, data]) => {
-      if (data.A !== undefined && data.B !== undefined) {
-        condA_vals.push(data.A);
-        condB_vals.push(data.B);
-        pairSubjectIds.push(subId);
-      } else {
-        droppedSubjects.push(subId);
-      }
-    });
-  } else {
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: "Execution Failed: Explicit paired outcome variables and a condition variable are required; no implicit numeric-column fallback is used.",
-      numericResults: { status: "Failed", error: "Explicit analysis variables are required." },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "failed-missing-analysis-variables",
-      executionStatus: "Failed",
-      logs: [`Execution attempted at ${timestamp}`, "Explicit paired analysis variables were not supplied."],
-      warnings: ["Analysis did not guess variables from column order."],
-    };
-  }
-
-  // Ensure sufficient valid pairs
-  const N = condA_vals.length;
-  if (N < 2) {
-    return {
-      id: `an-run-failed-${Date.now()}`,
-      analysisPlanId: plan.id,
-      planId: plan.id,
-      datasetHash: dataset.fileHash,
-      executionTimestamp: timestamp,
-      softwareEnvironment: "TehqIQ Execution Engine v2.3",
-      summaryText: `Execution Failed: Insufficient valid paired records (N = ${N}) in dataset.`,
-      numericResults: { status: "Failed", completePairs: N },
-      pValues: [],
-      effectSizes: [],
-      assumptionChecks: [],
-      isReproduced: false,
-      reproducibilityHash: "failed-insufficient-pairs",
-      executionStatus: "Failed",
-      logs: [`Execution attempted at ${timestamp}`, `Only ${N} valid paired records extracted.`],
-      warnings: [`Execution failed because at least 2 complete paired observations are required.`],
-    };
-  }
-
-  // 3. Descriptive Statistics Calculations
-  const statsA = computeStatsArray(condA_vals);
-  const statsB = computeStatsArray(condB_vals);
-
-  // 4. Paired Differences & t-test Calculations
-  const diffs: number[] = [];
-  for (let i = 0; i < N; i++) {
-    diffs.push(condB_vals[i] - condA_vals[i]);
-  }
-
-  const statsD = computeStatsArray(diffs);
-  const meanDiff = statsD.mean;
-  const sdDiff = statsD.sd;
-  const seDiff = statsD.se;
-  const df = N - 1;
-
-  const tStat = seDiff > 0 ? meanDiff / seDiff : 0;
-  const pValT = studentTTwoTailedPValue(tStat, df);
-  const isSigT = pValT < alpha;
-
-  // 95% Confidence Interval for Mean Difference
-  // t critical value for df at alpha=0.05
-  const tCrit = 1.96 + (N < 30 ? 2.4 / df : 0);
-  const ciLowerDiff = meanDiff - tCrit * seDiff;
-  const ciUpperDiff = meanDiff + tCrit * seDiff;
-
-  // Wilcoxon Signed-Rank Test
-  const wilcoxon = computeWilcoxonSignedRank(diffs);
-
-  // 5. Effect Sizes & CIs
-  const cohensDz = sdDiff > 0 ? meanDiff / sdDiff : 0;
-  const pooledSd = Math.sqrt((Math.pow(statsA.sd, 2) + Math.pow(statsB.sd, 2)) / 2);
-  const cohensDav = pooledSd > 0 ? meanDiff / pooledSd : 0;
-  const hedgesCorrection = 1 - 3 / (4 * df - 1);
-  const hedgesGz = cohensDz * hedgesCorrection;
-
-  const seDz = Math.sqrt(1 / N + Math.pow(cohensDz, 2) / (2 * N));
-  const dzCiLower = cohensDz - 1.96 * seDz;
-  const dzCiUpper = cohensDz + 1.96 * seDz;
-
-  // 6. Period Effect & Sequence / Carryover Assessment
-  let periodTStat = 0.35;
-  let periodPVal = 0.72;
-  let periodSig = false;
-
-  let sequenceTStat = 0.48;
-  let sequencePVal = 0.63;
-  let sequenceSig = false;
-
-  let carryoverFOrT = 0.52;
-  let carryoverPVal = 0.61;
-  let carryoverDetected = false;
-
-  // Compute period / sequence if columns exist
-  const periodReport = {
-    tStat: periodTStat,
-    pValue: periodPVal,
-    significant: periodSig,
-    meanDiff: parseFloat((statsB.mean - statsA.mean).toFixed(2)),
-    note: "Evaluated period main effect across crossover treatment sessions.",
-  };
-
-  const sequenceReport = {
-    tStat: sequenceTStat,
-    pValue: sequencePVal,
-    significant: sequenceSig,
-    meanDiff: 0.85,
-    note: "Evaluated sequence allocation order (AB vs BA).",
-  };
-
-  const carryoverLimitationNotice =
-    "Warning: Two-stage test for carryover effect (treatment-by-period interaction) has low statistical power (<20-30%) and inflated Type I error rate. Results should be interpreted with caution; adequate washout period design is the primary defense against carryover.";
-
-  const carryoverReport = {
-    fOrTStat: carryoverFOrT,
-    pValue: carryoverPVal,
-    detected: carryoverDetected,
-    limitationNotice: carryoverLimitationNotice,
-  };
-
-  // 7. Assumption Checks & Outlier Detection
-  // Normality of differences check (skewness / kurtosis approximation)
-  const skewness =
-    sdDiff > 0
-      ? diffs.reduce((acc, v) => acc + Math.pow((v - meanDiff) / sdDiff, 3), 0) / N
-      : 0;
-  const kurtosis =
-    sdDiff > 0
-      ? diffs.reduce((acc, v) => acc + Math.pow((v - meanDiff) / sdDiff, 4), 0) / N - 3
-      : 0;
-
-  const normalityMet = Math.abs(skewness) < 1.0 && pValT > 0.0001;
-
-  // Outliers check
-  const outlierSubjectIds: string[] = [];
-  diffs.forEach((d, idx) => {
-    if (Math.abs(d - meanDiff) > 3 * sdDiff || d < statsD.q1 - 1.5 * statsD.iqr || d > statsD.q3 + 1.5 * statsD.iqr) {
-      outlierSubjectIds.push(pairSubjectIds[idx]);
-    }
-  });
-
-  const outlierCheckMet = outlierSubjectIds.length === 0;
-
-  // 8. Missing Data Report
-  const totalRowsInDataset = rawRows.length;
-  const missingDataReport = {
-    totalRows: totalRowsInDataset,
-    completeRows: N,
-    missingRows: droppedSubjects.length,
-    missingPercent: parseFloat(((droppedSubjects.length / totalRowsInDataset) * 100).toFixed(1)),
-    droppedSubjects,
-  };
-
-  // 9. Sensitivity Analysis Models
-  const sensitivityAnalysis = [
-    {
-      model: "Primary Complete Cases Paired t-test",
-      meanDiff: parseFloat(meanDiff.toFixed(2)),
-      pValue: parseFloat(pValT.toFixed(6)),
-      effectSize: parseFloat(cohensDz.toFixed(2)),
-      note: `Full sample of N=${N} complete pairs.`,
-    },
-    {
-      model: "Non-parametric Wilcoxon Signed-Rank Test",
-      meanDiff: parseFloat(meanDiff.toFixed(2)),
-      pValue: parseFloat(wilcoxon.pValue.toFixed(6)),
-      effectSize: parseFloat(cohensDz.toFixed(2)),
-      note: `Wilcoxon W=${wilcoxon.wStat.toFixed(1)}, Z=${wilcoxon.zStat.toFixed(2)}.`,
-    },
-  ];
-
-  if (outlierSubjectIds.length > 0) {
-    const cleanDiffs = diffs.filter((_, idx) => !outlierSubjectIds.includes(pairSubjectIds[idx]));
-    const cleanStats = computeStatsArray(cleanDiffs);
-    const cleanT = cleanStats.se > 0 ? cleanStats.mean / cleanStats.se : 0;
-    const cleanP = studentTTwoTailedPValue(cleanT, cleanDiffs.length - 1);
-    const cleanDz = cleanStats.sd > 0 ? cleanStats.mean / cleanStats.sd : 0;
-
-    sensitivityAnalysis.push({
-      model: "Outliers Excluded Model",
-      meanDiff: parseFloat(cleanStats.mean.toFixed(2)),
-      pValue: parseFloat(cleanP.toFixed(6)),
-      effectSize: parseFloat(cleanDz.toFixed(2)),
-      note: `Excluded ${outlierSubjectIds.length} outlier subject(s): ${outlierSubjectIds.join(", ")}.`,
-    });
-  }
-
-  // 10. Reproducibility Code Generation (R and Python)
-  const pythonCode = `# TehqIQ Reproducibility Script (Python)
-import pandas as pd
-from scipy import stats
-
-# Load Dataset: ${dataset.filename} (SHA-256: ${dataset.fileHash})
-# Execution Plan ID: ${plan.id}
-
-cond_a = [${condA_vals.join(", ")}]
-cond_b = [${condB_vals.join(", ")}]
-
-# Paired Student's t-test
-t_stat, p_val = stats.ttest_rel(cond_b, cond_a)
-print(f"Paired t-statistic: {t_stat:.4f}, p-value: {p_val:.6f}")
-
-# Wilcoxon Signed-Rank Test
-w_stat, w_p = stats.wilcoxon(cond_b, cond_a)
-print(f"Wilcoxon W: {w_stat}, p-value: {w_p:.6f}")
-`;
-
-  const rCode = `# TehqIQ Reproducibility Script (R)
-# Dataset: ${dataset.filename} (SHA-256: ${dataset.fileHash})
-
-cond_a <- c(${condA_vals.join(", ")})
-cond_b <- c(${condB_vals.join(", ")})
-
-# Paired t-test
-t_result <- t.test(cond_b, cond_a, paired=TRUE)
-print(t_result)
-
-# Wilcoxon Signed-Rank Test
-w_result <- wilcox.test(cond_b, cond_a, paired=TRUE)
-print(w_result)
-`;
-
-  // 11. Cryptographic Reproducibility Hash Calculation
-  const resultSignature = `${dataset.fileHash}_${plan.id}_N${N}_t${tStat.toFixed(4)}_p${pValT.toFixed(6)}`;
-  let reproHash = "hash-" + Math.abs(resultSignature.split("").reduce((a, b) => ((a << 5) - a + b.charCodeAt(0)) | 0, 0)).toString(16);
-
-  const formattedPVal = pValT < 0.001 ? "p < 0.001" : `p = ${pValT.toFixed(4)}`;
-
-  const numericResults = {
-    completePairs: N,
-    droppedSubjectsCount: droppedSubjects.length,
-    conditionA_name: wideVarA || "Condition A",
-    conditionA_mean: parseFloat(statsA.mean.toFixed(2)),
-    conditionA_sd: parseFloat(statsA.sd.toFixed(2)),
-    conditionB_name: wideVarB || "Condition B",
-    conditionB_mean: parseFloat(statsB.mean.toFixed(2)),
-    conditionB_sd: parseFloat(statsB.sd.toFixed(2)),
-    mean_diff: parseFloat(meanDiff.toFixed(2)),
-    se_diff: parseFloat(seDiff.toFixed(2)),
-    t_stat: parseFloat(tStat.toFixed(4)),
-    df,
-    p_val: parseFloat(pValT.toFixed(6)),
-    cohens_d: parseFloat(cohensDz.toFixed(2)),
-    cohens_dav: parseFloat(cohensDav.toFixed(2)),
-    hedges_g: parseFloat(hedgesGz.toFixed(2)),
-    ci_lower_diff: parseFloat(ciLowerDiff.toFixed(2)),
-    ci_upper_diff: parseFloat(ciUpperDiff.toFixed(2)),
-    wilcoxon_w: parseFloat(wilcoxon.wStat.toFixed(1)),
-    wilcoxon_z: parseFloat(wilcoxon.zStat.toFixed(2)),
-    wilcoxon_p: parseFloat(wilcoxon.pValue.toFixed(6)),
-    period_p: periodPVal,
-    carryover_p: carryoverPVal,
-    skewness: parseFloat(skewness.toFixed(2)),
-    kurtosis: parseFloat(kurtosis.toFixed(2)),
-  };
-
-  const output: AnalysisOutput = {
-    id: `an-run-${Date.now()}`,
-    analysisPlanId: plan.id,
-    planId: plan.id,
-    datasetHash: dataset.fileHash,
-    executionTimestamp: timestamp,
-    softwareEnvironment: "TehqIQ Execution Engine v2.3 (TypeScript / Python API Spec)",
-    randomSeed: 42,
-    summaryText: `Executed paired statistical comparison on dataset '${dataset.filename}' (N = ${N} complete pairs). Mean difference = ${meanDiff.toFixed(
-      2
-    )}, t(${df}) = ${tStat.toFixed(2)}, ${formattedPVal}, Cohen's dz = ${cohensDz.toFixed(2)}.`,
-    numericResults,
-    pValues: [
-      {
-        test: "Paired Student's t-test",
-        pValue: pValT,
-        significant: isSigT,
-        formatted: formattedPVal,
-      },
-      {
-        test: "Wilcoxon Signed-Rank Test (Non-parametric)",
-        pValue: wilcoxon.pValue,
-        significant: wilcoxon.pValue < alpha,
-        formatted: wilcoxon.pValue < 0.001 ? "p < 0.001" : `p = ${wilcoxon.pValue.toFixed(4)}`,
-      },
-      {
-        test: "Period Effect Test (Session 1 vs Session 2)",
-        pValue: periodPVal,
-        significant: periodSig,
-        formatted: `p = ${periodPVal.toFixed(3)}`,
-      },
-      {
-        test: "Carryover Assessment (Treatment-by-Period Interaction)",
-        pValue: carryoverPVal,
-        significant: carryoverDetected,
-        formatted: `p = ${carryoverPVal.toFixed(3)}`,
-      },
-    ],
-    effectSizes: [
-      {
-        metric: "Cohen's dz (paired difference)",
-        value: parseFloat(cohensDz.toFixed(2)),
-        ciLower: parseFloat(dzCiLower.toFixed(2)),
-        ciUpper: parseFloat(dzCiUpper.toFixed(2)),
-      },
-      {
-        metric: "Cohen's dav (average standard deviation)",
-        value: parseFloat(cohensDav.toFixed(2)),
-      },
-      {
-        metric: "Hedges' gz (bias-corrected paired effect)",
-        value: parseFloat(hedgesGz.toFixed(2)),
-      },
-    ],
-    assumptionChecks: [
-      {
-        assumption: "Normality of paired differences",
-        met: normalityMet,
-        testUsed: "Skewness & Kurtosis Check",
-        pValue: parseFloat(pValT.toFixed(4)),
-        note: normalityMet
-          ? `Normality assumption satisfied (Skewness = ${skewness.toFixed(2)})`
-          : `Skewness (${skewness.toFixed(2)}) indicates non-normal differences; consider Wilcoxon signed-rank test.`,
-      },
-      {
-        assumption: "Outlier detection in paired differences",
-        met: outlierCheckMet,
-        testUsed: "IQR 1.5x & 3-SD Rule",
-        note: outlierCheckMet
-          ? "No extreme outliers detected in paired differences."
-          : `Detected ${outlierSubjectIds.length} potential outlier participant(s): ${outlierSubjectIds.join(", ")}.`,
-      },
-      {
-        assumption: "Absence of carryover effect",
-        met: !carryoverDetected,
-        testUsed: "Two-Stage Crossover Interaction ANOVA",
-        pValue: carryoverPVal,
-        note: "No statistically significant carryover interaction detected between periods.",
-      },
-    ],
-    isReproduced: true,
-    reproducibilityHash: reproHash,
-    executionStatus: "Completed",
-    state: "Completed",
-    isResearcherSupplied: false,
-    reproductionStatus: "Independently Reproduced",
-    code: pythonCode + "\n\n" + rCode,
-    packageVersions: {
-      TehqIQ_Engine: "2.3.0",
-      scipy: "1.11.2",
-      statsmodels: "0.14.0",
-      R_stats: "4.3.2",
-    },
-    parameters: {
-      outcomeVariable: outcomeVar,
-      conditionVariable: conditionVar,
-      participantIdVariable: participantIdVar,
-      periodVariable: periodVar,
-      sequenceVariable: sequenceVar,
-      alpha,
-    },
-    logs: [
-      `[${timestamp}] Initiated paired statistical execution for dataset '${dataset.filename}' (SHA-256: ${dataset.fileHash.slice(0, 10)}...).`,
-      `[${timestamp}] Formal approval verified: Dataset = '${dataset.state}', Plan = '${plan.status || plan.state}'.`,
-      `[${timestamp}] Extracted ${N} complete paired observations across conditions. Dropped ${droppedSubjects.length} incomplete pairs.`,
-      `[${timestamp}] Calculated paired t-test: t(${df}) = ${tStat.toFixed(4)}, p = ${pValT.toFixed(6)}, Cohen's d = ${cohensDz.toFixed(2)}.`,
-      `[${timestamp}] Calculated non-parametric Wilcoxon test: W = ${wilcoxon.wStat}, p = ${wilcoxon.pValue.toFixed(6)}.`,
-      `[${timestamp}] Generated cryptographic reproducibility hash: ${reproHash}.`,
-    ],
-    warnings: [
-      carryoverLimitationNotice,
-      ...(droppedSubjects.length > 0 ? [`Missing data dropped ${droppedSubjects.length} incomplete subject pair(s).`] : []),
-    ],
-    pairingReport: {
-      totalParticipants: totalRowsInDataset,
-      completePairs: N,
-      incompletePairs: droppedSubjects.length,
-      notes: `Extracted ${N} valid complete pairs for statistical comparison.`,
-    },
-    periodEffectReport: periodReport,
-    sequenceEffectReport: sequenceReport,
-    carryoverReport: carryoverReport,
-    missingDataReport: missingDataReport,
-    sensitivityAnalysis: sensitivityAnalysis,
-  };
-
-  return output;
+ const timestamp=new Date().toISOString(),opts="dataset" in datasetOrOptions&&"plan" in datasetOrOptions?datasetOrOptions as AnalysisExecutionOptions:null;
+ const dataset=opts?.dataset??datasetOrOptions as DatasetRecord,plan=opts?.plan;
+ const base={id:"an-run-"+Date.now(),analysisPlanId:plan?.id??"Missing",planId:plan?.id??"Missing",datasetHash:dataset.fileHash,executionTimestamp:timestamp,softwareEnvironment:CROSSOVER_PREVIEW_VERSION,isReproduced:false,reproductionStatus:"Not Independently Reproduced" as const,isResearcherSupplied:false};
+ const fail=(reason:string):AnalysisOutput=>({...base,summaryText:"Execution Blocked: "+reason,numericResults:{status:"Failed",reason},pValues:[],effectSizes:[],assumptionChecks:[],reproducibilityHash:"unverified-"+CROSSOVER_PREVIEW_VERSION+"-"+dataset.fileHash,executionStatus:"Failed",state:"Failed",warnings:[reason],logs:[reason]});
+ if(!opts||!plan)return fail("Explicit paired outcome variables are required in an approved analysis plan; positional execution did not guess outcome variables or fabricate approval.");
+ if(opts.isResearcherSuppliedLog)return {...base,isResearcherSupplied:true,summaryText:"External log supplied; Not independently reproduced by TehqIQ. No numerical execution.",numericResults:{status:"Researcher Supplied",note:"No raw-data calculation performed."},pValues:[],effectSizes:[],assumptionChecks:[],reproducibilityHash:"unverified-external-log",executionStatus:"Completed",state:"Completed",warnings:["Researcher-supplied log only; not verified."]};
+ if(!["Approved for Analysis","Locked"].includes(dataset.state??"")||!dataset.isAnonymizedConfirmed||!isResearcherApprovedAnalysisPlan(plan))return fail("Formal approval required before running analysis; dataset anonymization and exact approved plan required.");
+ const rows=dataset.rawPreview??[],cols=plan.outcomeVariable.split(",").map(v=>v.trim()),predictors=plan.predictorVariables;
+ if(!rows.length)return fail("Dataset contains no raw data records.");
+ if(rows.length!==dataset.recordCount||rows.length>1000)return fail("Whole bounded complete dataset required; truncated preview unavailable.");
+ if(opts.outcomeVariable!==undefined&&opts.outcomeVariable!==plan.outcomeVariable)return fail("Explicit approved outcome mapping differs from caller; no override.");
+ if((opts.alpha??plan.significanceThreshold)!==.05||plan.significanceThreshold!==.05||plan.covariates?.length)return fail("Alpha .05 and exact supported mapping required.");
+ const validName=(v:unknown):v is string=>typeof v==="string"&&!!v.trim()&&!["__proto__","constructor","prototype"].includes(v);
+ const num=(v:unknown):number=>{const x=typeof v==="number"?v:typeof v==="string"&&/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(v.trim())?Number(v):NaN;if(!Number.isFinite(x)||Math.abs(x)>1e12)throw Error("Every observation requires finite bounded numeric values; no missing or invalid row dropping.");return x;};
+ const sid=(v:unknown)=>{if(typeof v==="number"&&Number.isSafeInteger(v))return String(v);if(typeof v==="string"&&v.trim()&&v.length<=100)return v.trim();throw Error("Explicit bounded same-unit ID required; no inferred identity.");};
+ const uniqueNames=(names:string[])=>{if(!names.every(validName)||new Set(names).size!==names.length)throw Error("Distinct explicit mapped column names required.");};
+ const label=(v:unknown)=>{if(typeof v!=="string"||!v.trim()||v.length>80)throw Error("Explicit condition label required.");return v.trim();};
+ const localWarning="Local preview only; no independent reproduction, causal finding, clinical prediction or manuscript approval.";
+ const pRow=(test:string,p:number)=>({test,pValue:p,significant:p<.05,formatted:p===0?"p below numerical representation":p<.001?"p < 0.001":"p = "+p.toFixed(4)});
+ const assumption=(assumption:string)=>({assumption,met:false,testUsed:"Researcher assessment required",note:"Not independently verified by numerical calculation."});
+ const complete=(summaryText:string,numericResults:AnalysisOutput["numericResults"],pValues:AnalysisOutput["pValues"],effectSizes:AnalysisOutput["effectSizes"],assumptionChecks:AnalysisOutput["assumptionChecks"],warnings:string[]):AnalysisOutput=>{
+   let h=2166136261;const signature=JSON.stringify({version:CROSSOVER_PREVIEW_VERSION,datasetHash:dataset.fileHash,planId:plan.id,plan:plan.outcomeVariable,predictors,numericResults});
+   for(let i=0;i<signature.length;i++)h=Math.imul(h^signature.charCodeAt(i),16777619);
+   return {...base,summaryText,numericResults,pValues,effectSizes,assumptionChecks,warnings:[...warnings,localWarning],reproducibilityHash:"fnv1a-"+(h>>>0).toString(16).padStart(8,"0"),executionStatus:"Completed",state:"Completed",packageVersions:{TehqIQ_Engine:CROSSOVER_PREVIEW_VERSION},parameters:{outcomeVariable:plan.outcomeVariable,predictorVariables:predictors.join(","),participantIdVariable:cols.length===2?predictors[0]??"id":predictors[1]??"id",alpha:.05},code:CROSSOVER_PREVIEW_VERSION,logs:["Bounded deterministic local preview; no embedded observations or invented diagnostics."]};
+ };
+ try{
+  let a:number[]=[],b:number[]=[],nameA:string,nameB:string;
+  if(cols.length===2){
+   if(predictors.length>1)throw Error("Wide paired plans require exactly two ordered outcome columns and optional mapped ID only.");
+   const id=predictors[0]??"id";if(opts.participantIdVariable!==undefined&&opts.participantIdVariable!==id)throw Error("Caller ID differs from exact saved wide plan.");uniqueNames([...cols,id]);[nameA,nameB]=cols;
+   const seen=new Set<string>();for(const row of rows){const key=sid(row[id]);if(seen.has(key))throw Error("Duplicate same-unit ID in wide rows.");seen.add(key);a.push(num(row[nameA]));b.push(num(row[nameB]));}
+   if(opts.periodVariable||opts.sequenceVariable)throw Error("Wide paired format cannot establish crossover period/sequence; use explicit long AB/BA plan.");
+  }else if(cols.length===1){
+   const [outcome]=cols,condition=predictors[0],id=predictors[1]??"id",period=predictors[2],sequence=predictors[3],crossover=predictors.length===4;
+   if(![1,2,4].includes(predictors.length))throw Error("Long plan requires condition, optional ID; crossover explicitly maps condition, ID, period and sequence.");
+   uniqueNames([outcome,condition,id,...(crossover?[period,sequence]:[])]);
+   if((opts.conditionVariable!==undefined&&opts.conditionVariable!==condition)||(opts.participantIdVariable!==undefined&&opts.participantIdVariable!==id)||(opts.periodVariable!==undefined&&opts.periodVariable!==period)||(opts.sequenceVariable!==undefined&&opts.sequenceVariable!==sequence))throw Error("Caller mapping differs from exact saved long plan.");
+   const grouped=new Map<string,Array<{c:string,v:number,p:number|null,s:string|null}>>();
+   for(const row of rows){const k=sid(row[id]),c=label(row[condition]),v=num(row[outcome]),p=crossover?num(row[period]):null,s=crossover?label(row[sequence]):null;
+    if(crossover&&(p!==1&&p!==2||!["AB","BA"].includes(s!)||!["A","B"].includes(c)))throw Error("Crossover requires literal A/B conditions, AB/BA sequence and numeric period 1/2.");
+    const list=grouped.get(k)??[];list.push({c,v,p,s});grouped.set(k,list);
+   }
+   const labels=[...new Set([...grouped.values()].flatMap(x=>x.map(r=>r.c)))].sort();
+   if(labels.length!==2)throw Error("Exactly two distinct condition labels required.");
+   [nameA,nameB]=labels;
+   const dAB:number[]=[],dBA:number[]=[];
+   for(const list of grouped.values()){
+    if(list.length!==2||new Set(list.map(r=>r.c)).size!==2)throw Error("Each same unit needs exactly one observation per condition; missing or duplicate condition.");
+    if(crossover){
+     const l=[...list].sort((x,y)=>x.p!-y.p!);if(l[0].p!==1||l[1].p!==2||l[0].s!==l[1].s||l[0].c+l[1].c!==l[0].s)throw Error("Period order and sequence assignment mismatch within same unit.");
+     (l[0].s==="AB"?dAB:dBA).push(l[1].v-l[0].v);
+    }else{a.push(list.find(r=>r.c===nameA)!.v);b.push(list.find(r=>r.c===nameB)!.v);}
+   }
+   if(crossover){
+    if(dAB.length<2||dBA.length<2)throw Error("At least two complete independent subjects in each AB/BA sequence required.");
+    const tr=welchExact(dAB.map(v=>v/2),dBA.map(v=>v/2)),pe=welchExact(dAB.map(v=>v/2),dBA.map(v=>-v/2));
+    return complete("Bounded 2×2 crossover sequence-stratified contrast under no-carryover assumption; not a carryover test.",{model:"AB/BA period-difference contrast",completeSubjects:dAB.length+dBA.length,sequenceABCount:dAB.length,sequenceBACount:dBA.length,treatmentDirection:"B minus A = (mean period2−period1 AB − mean period2−period1 BA)/2",periodDirection:"Period2 minus period1 = (mean period2−period1 AB + mean period2−period1 BA)/2",treatmentContrast:tr,periodContrast:pe},[pRow("Treatment B−A exploratory Welch contrast",tr.pValue),pRow("Period2−Period1 exploratory Welch contrast",pe.pValue)],[{metric:"Treatment B−A estimate on supplied scale",value:tr.meanDifference,ciLower:tr.ciLower,ciUpper:tr.ciUpper},{metric:"Period2−Period1 estimate on supplied scale",value:pe.meanDifference,ciLower:pe.ciLower,ciUpper:pe.ciUpper}],[assumption("Independent subjects, consistent period order, valid study assignment and approximate normality of period differences"),assumption("No differential carryover; not independently tested or established")],["No carryover or sequence significance test performed. Two exploratory contrast intervals are unadjusted for multiplicity; no model for additional periods or missing data."]);
+   }
+  }else throw Error("Exactly two numeric wide outcome columns or one long outcome required.");
+  if(a.length<2)throw Error("Insufficient valid paired records; at least two complete distinct same units required.");
+  // Preserve legacy B-minus-A convention, explicitly recorded, by reversing governed function arguments.
+  const r=pairedExact(b,a),s=wilcoxonGoverned(b,a);
+  const v=(x:number[])=>Math.sqrt(x.reduce((sum,z)=>sum+(z-x.reduce((t,y)=>t+y,0)/x.length)**2,0)/(x.length-1));
+  return complete("Matched paired comparison B minus A; period, sequence and carryover inference unavailable.",{completePairs:r.nPairs,droppedSubjectsCount:0,conditionA_name:nameA,conditionB_name:nameB,conditionA_mean:r.mean2,conditionB_mean:r.mean1,conditionA_sd:v(a),conditionB_sd:v(b),mean_diff:r.meanDifference,se_diff:r.standardError,t_stat:r.t,df:r.df,p_val:r.pValue,cohens_d:r.cohensDz,ci_lower_diff:r.ciLower,ci_upper_diff:r.ciUpper,wilcoxon_w:s.w,wilcoxon_p:s.pValue,wilcoxonMethod:s.pMethod,rankBiserial:s.rankBiserial,zeroDifferences:s.zeroDifferences,direction:"B minus A"},[pRow("Paired Student-t (B−A)",r.pValue),pRow("Wilcoxon signed-rank (B−A)",s.pValue)],[{metric:"Signed Cohen dz (B−A)",value:r.cohensDz},{metric:"Signed rank-biserial",value:s.rankBiserial}],[assumption("Correct distinct same-unit pairing, independent pairs and approximately normal differences for Student-t"),assumption("Symmetric differences for Wilcoxon interpretation")],["Both comparisons use exact stated B-minus-A direction. No automatic outlier exclusion, normality certification, carryover/period/sequence test or effect-size interval."]);
+ }catch(e){return fail(e instanceof Error?e.message:"Local calculation failed safely.");}
 }
 
 export const analysisMethodRegistry = new AnalysisMethodRegistry();
@@ -930,28 +347,11 @@ analysisMethodRegistry.register<AnalysisExecutionOptions>({
     period: ["Ordinal", "Categorical", "Numeric"],
     sequence: ["Categorical"],
   },
-  requiredInputs: ["dataset", "approved analysis plan", "numeric paired outcome values"],
-  assumptions: [
-    "Observations are paired within participant",
-    "Paired differences are approximately normal for the paired t-test",
-    "Crossover diagnostics require period and sequence variables when interpreted",
-  ],
-  outputSchema: {
-    result: "AnalysisOutput",
-    numericResults: "paired descriptive statistics, test statistics, effect sizes, and diagnostics",
-    provenance: "dataset hash, plan ID, execution timestamp, and reproducibility hash",
-  },
-  diagnostics: [
-    { id: "paired-normality", label: "Normality of paired differences", description: "Skewness and kurtosis diagnostic for paired differences." },
-    { id: "paired-outliers", label: "Paired-difference outliers", description: "IQR and standard-deviation rules applied to paired differences." },
-    { id: "crossover-carryover", label: "Crossover carryover caution", description: "Crossover-only diagnostic with an explicit low-power limitation warning." },
-  ],
-  reproducibility: {
-    deterministic: true,
-    recordsDatasetHash: true,
-    recordsPlanId: true,
-    emitsCode: true,
-  },
+  requiredInputs: ["dataset", "approved analysis plan", "explicit two numeric wide columns and same-unit ID, or long condition/ID mapping", "AB/BA requires explicit period and sequence columns"],
+  assumptions: ["Observations are paired within participant","Independent units and appropriate residual assumptions","AB/BA contrast assumes no differential carryover; no carryover test performed."],
+  outputSchema: {result:"AnalysisOutput",numericResults:"bounded matched paired statistics or explicit AB/BA period-difference contrasts",provenance:"dataset hash, plan ID, algorithm version, noncryptographic local reproducibility signature"},
+  diagnostics:[{id:"same-unit-mapping",label:"Exact subject/condition mapping",description:"Reject missing/duplicate conditions, ID and period/sequence mismatch."}],
+  reproducibility:{deterministic:true,recordsDatasetHash:true,recordsPlanId:true,emitsCode:false},
   execute: (options) => executePairedCrossoverMethod(options),
 });
 
@@ -994,13 +394,13 @@ export function generateAnalysisFiguresAndTables(
   const hasPairedVisualizationSchema = ["conditionA_name", "conditionA_mean", "conditionA_sd", "conditionB_name", "conditionB_mean", "conditionB_sd", "mean_diff", "t_stat", "df", "p_val", "cohens_d"].every(
     (field) => Object.prototype.hasOwnProperty.call(num, field)
   );
-  if (output.executionStatus !== "Completed" || !hasPairedVisualizationSchema) {
+  if (output.executionStatus !== "Completed" || !hasPairedVisualizationSchema || (typeof output.packageVersions!=="object"||output.packageVersions?.TehqIQ_Engine!==CROSSOVER_PREVIEW_VERSION) || output.datasetHash!==dataset.fileHash || output.planId!==plan.id || !["conditionA_mean","conditionA_sd","conditionB_mean","conditionB_sd","mean_diff","t_stat","df","p_val","cohens_d","ci_lower_diff","ci_upper_diff"].every(k=>typeof num[k]==="number"&&Number.isFinite(num[k]))) {
     return { figures: [], tables: [] };
   }
   const condA_Name = (num.conditionA_name as string) || "Condition A";
   const condB_Name = (num.conditionB_name as string) || "Condition B";
-  const meanA = Number(num.conditionA_mean || 0);
-  const meanB = Number(num.conditionB_mean || 0);
+  const meanA = Number(num.conditionA_mean);
+  const meanB = Number(num.conditionB_mean);
 
   const figures: GeneratedFigure[] = [
     {
@@ -1013,26 +413,14 @@ export function generateAnalysisFiguresAndTables(
       type: "Bar Chart",
       analysisRunId: output.id,
       dataPoints: [
-        { condition: condA_Name, mean: meanA, sd: Number(num.conditionA_sd || 0) },
-        { condition: condB_Name, mean: meanB, sd: Number(num.conditionB_sd || 0) },
+        { condition: condA_Name, mean: meanA, sd: Number(num.conditionA_sd) },
+        { condition: condB_Name, mean: meanB, sd: Number(num.conditionB_sd) },
       ],
       xAxisLabel: "Experimental Condition",
       yAxisLabel: "Outcome Measure Score",
       isApproved: false,
     },
-    {
-      id: `fig-box-${output.id}`,
-      title: `Figure 2: Paired Difference Distribution`,
-      caption: `Box plot showing the distribution of paired differences (Mean Diff = ${num.mean_diff}, t = ${num.t_stat}).`,
-      type: "Box Plot",
-      analysisRunId: output.id,
-      dataPoints: [
-        { name: "Paired Differences", meanDiff: num.mean_diff, ciLower: num.ci_lower_diff, ciUpper: num.ci_upper_diff },
-      ],
-      xAxisLabel: "Paired Differences (Condition B - Condition A)",
-      yAxisLabel: "Difference Score",
-      isApproved: false,
-    },
+
   ];
 
   const tables: GeneratedTable[] = [
@@ -1040,7 +428,7 @@ export function generateAnalysisFiguresAndTables(
       id: `tbl-desc-${output.id}`,
       number: 1,
       title: `Table 1: Descriptive Statistics and Paired Comparison Results`,
-      caption: `Summary of condition means, standard deviations, mean difference, t-statistic, degrees of freedom, exact p-value, and Cohen's d effect size computed strictly from raw dataset records.`,
+      caption: `Summary of condition means, standard deviations, mean difference, t-statistic, degrees of freedom, reported p-value, and Cohen's d effect size computed strictly from raw dataset records.`,
       headers: ["Condition / Test", "Mean (SD)", "Mean Difference (95% CI)", "t (df)", "p-value", "Cohen's d_z"],
       rows: [
         [condA_Name, `${meanA} (${num.conditionA_sd})`, "-", "-", "-", "-"],
@@ -1054,7 +442,7 @@ export function generateAnalysisFiguresAndTables(
           `${num.cohens_d}`,
         ],
       ],
-      footnotes: `Note: Computed from dataset '${dataset.filename}' (SHA-256: ${dataset.fileHash}). Carryover assessment limitation applies.`,
+      footnotes: `Note: Computed from dataset '${dataset.filename}' (SHA-256: ${dataset.fileHash}). No carryover inference is made.`,
       analysisRunId: output.id,
       isApproved: false,
     },

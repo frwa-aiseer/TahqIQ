@@ -92,6 +92,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
 
   // Latest Execution Output State
   const [latestOutput, setLatestOutput] = useState<AnalysisOutput | null>(outputs[0] || null);
+  const historicCrossover=(o:AnalysisOutput|null)=>!!o&&(o.softwareEnvironment?.includes("Execution Engine v2.3")||"carryover_p" in (o.numericResults||{})||"period_p" in (o.numericResults||{}));
+  const legacyCrossover=historicCrossover(latestOutput);
 
   // Variable Dictionary Editing State
   const [editingVariable, setEditingVariable] = useState<DatasetVariable | null>(null);
@@ -370,8 +372,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       if (!project?.isDemoProject) throw new Error("Use governed local statistical analysis for a saved research project.");
       runOutput = executeRegisteredAnalysisMethod(activePlan.statisticalMethod, {
         dataset: activeDataset, plan: activePlan, outcomeVariable: execParams.outcomeVariable,
-        conditionVariable: resolveAnalysisMethod(activePlan.statisticalMethod)?.id==="paired-crossover-comparison"||activePlan.predictorVariables.length?execParams.conditionVariable:undefined, participantIdVariable: execParams.participantIdVariable,
-        periodVariable: execParams.periodVariable, sequenceVariable: execParams.sequenceVariable,
+        conditionVariable: resolveAnalysisMethod(activePlan.statisticalMethod)?.id==="paired-crossover-comparison"||activePlan.predictorVariables.length?execParams.conditionVariable:undefined, participantIdVariable: resolveAnalysisMethod(activePlan.statisticalMethod)?.id==="paired-crossover-comparison"?(activePlan.outcomeVariable.includes(",")?activePlan.predictorVariables[0]??"id":activePlan.predictorVariables[1]??"id"):execParams.participantIdVariable,
+        periodVariable: activePlan.predictorVariables.length===4?activePlan.predictorVariables[2]:undefined, sequenceVariable: activePlan.predictorVariables.length===4?activePlan.predictorVariables[3]:undefined,
         alpha: execParams.alpha, isResearcherSuppliedLog: isImportedLog,
       });
       if (runOutput.executionStatus !== "Failed") {
@@ -761,7 +763,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
             </div>
 
             {/* Display Active Execution Output */}
-            {latestOutput && (
+            {latestOutput && legacyCrossover && <div className="rounded-xl bg-amber-50 border border-amber-300 p-4"><h3 className="font-bold">Historical crossover output — unverified, read-only</h3><p>Earlier period/carryover values were placeholders and earlier inference was not validated. Do not use for scientific claims or manuscript approval. Rerun a current exact approved plan. Stored result retained unchanged.</p><details><summary>Inspect archived record (unverified)</summary><pre className="text-xs whitespace-pre-wrap overflow-auto">{JSON.stringify(latestOutput.numericResults,null,2)}</pre></details></div>}
+            {latestOutput && !legacyCrossover && (
               <div className="space-y-6 border-t border-slate-200 pt-5">
                 {/* Status Bar */}
                 <div className="bg-slate-900 text-white p-4 rounded-xl space-y-3 shadow-lg">
@@ -1024,7 +1027,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                       <span className="font-bold text-sm text-[#102A43]">Run ID: {out.id}</span>
                       <span className="font-mono text-[10px] text-slate-500">{new Date(out.executionTimestamp).toLocaleString()}</span>
                     </div>
-                    <p className="text-slate-700">{out.summaryText}</p>
+                    <p className="text-slate-700">{historicCrossover(out)?"Historical crossover output — unverified, read-only; rerun a current exact approved plan.":out.summaryText}</p>
                     <div className="text-[10px] font-mono text-slate-500">
                       Dataset Hash: {out.datasetHash} | Reproducibility Hash: {out.reproducibilityHash}
                     </div>

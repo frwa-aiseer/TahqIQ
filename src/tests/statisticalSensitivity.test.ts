@@ -8,7 +8,7 @@ describe('Statistical Input-Sensitivity & Edge Case Tests', () => {
     title: 'Sensitivity Analysis Plan',
     researchQuestionId: 'rq-1',
     outcomeVariable: 'pre,post',
-    predictorVariables: ['cond'],
+    predictorVariables: [],
     statisticalMethod: 'Paired Student t-test',
     assumptions: ['Normality'],
     effectSizeMeasure: 'Cohen d',
@@ -41,18 +41,16 @@ describe('Statistical Input-Sensitivity & Edge Case Tests', () => {
       expect(result.summaryText).toContain('Insufficient valid paired records');
     });
 
-    it('handles zero variance (identical values across all participants)', () => {
+    it('rejects zero variance (identical values across all participants)', () => {
       const zeroVarCsv = `id,pre,post\n1,10,10\n2,10,10\n3,10,10\n4,10,10`;
       const zeroDs = parseCsvTextToDataset('zerovar.csv', zeroVarCsv);
       zeroDs.isAnonymizedConfirmed = true;
       zeroDs.state = 'Approved for Analysis';
 
       const result = executePairedCrossoverAnalysis({ dataset: zeroDs, plan: approvedPlan, outcomeVariable: 'pre,post' });
-      expect(result.executionStatus).toBe('Completed');
-      expect(result.numericResults.mean_diff).toBe(0);
-      expect(result.numericResults.t_stat).toBe(0);
-      expect(result.numericResults.cohens_d).toBe(0);
-      expect(result.numericResults.p_val).toBe(1.0);
+      expect(result.executionStatus).toBe('Failed');
+      expect(result.pValues).toEqual([]);
+      expect(result.summaryText).toContain('zero or invalid variance');
     });
   });
 
@@ -69,21 +67,21 @@ describe('Statistical Input-Sensitivity & Edge Case Tests', () => {
       expect(result.warnings?.join(' ')).toContain('did not guess outcome variables');
     });
 
-    it('filters missing values, empty strings, and NaNs, reporting missing count accurately', () => {
+    it('rejects incomplete and invalid paired records without dropping them', () => {
       const dirtyCsv = `id,pre,post\n1,10.0,20.0\n2,12.0,N/A\n3,15.0,25.0\n4,,30.0\n5,invalid,40.0\n6,18.0,28.0`;
       const dirtyDs = parseCsvTextToDataset('dirty.csv', dirtyCsv);
       dirtyDs.isAnonymizedConfirmed = true;
       dirtyDs.state = 'Approved for Analysis';
 
       const result = executePairedCrossoverAnalysis({ dataset: dirtyDs, plan: approvedPlan, outcomeVariable: 'pre,post' });
-      expect(result.executionStatus).toBe('Completed');
-      expect(result.numericResults.completePairs).toBe(3); // Rows 1, 3, 6
-      expect(result.missingDataReport.missingRows).toBe(3); // Rows 2, 4, 5 dropped
+      expect(result.executionStatus).toBe('Failed');
+      expect(result.pValues).toEqual([]);
+      expect(result.summaryText).toContain('no missing or invalid row dropping');
     });
   });
 
   describe('3. Extreme Outlier Detection & Skewness/Kurtosis Calculation', () => {
-    it('detects extreme outliers in paired differences and calculates skewness/kurtosis', () => {
+    it('preserves all valid rows without fabricated normality or outlier-model inference', () => {
       const outlierCsv = `id,pre,post\n1,10,12\n2,11,13\n3,10,12\n4,10,12\n5,10,12\n6,10,100`; // Row 6 diff = 90 (Extreme outlier)
       const ds = parseCsvTextToDataset('outlier.csv', outlierCsv);
       ds.isAnonymizedConfirmed = true;
@@ -91,9 +89,10 @@ describe('Statistical Input-Sensitivity & Edge Case Tests', () => {
 
       const result = executePairedCrossoverAnalysis({ dataset: ds, plan: approvedPlan, outcomeVariable: 'pre,post' });
       expect(result.executionStatus).toBe('Completed');
-      expect(result.numericResults.skewness).toBeGreaterThan(1.0); // Skewed
-      expect(result.assumptionChecks.some((a) => a.assumption.includes('Outlier') && !a.met)).toBe(true);
-      expect(result.sensitivityAnalysis.some((s) => s.model.includes('Outliers Excluded'))).toBe(true);
+      expect(result.numericResults.completePairs).toBe(6);
+      expect(result.numericResults.skewness).toBeUndefined();
+      expect(result.sensitivityAnalysis).toBeUndefined();
+      expect(result.assumptionChecks.every(a=>!a.met)).toBe(true);
     });
   });
 
