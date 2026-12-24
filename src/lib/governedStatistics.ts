@@ -87,3 +87,37 @@ export function bootstrapIndependentMeans(a:number[],b:number[],settings:Bootstr
  if(Object.values(summary).some(x=>!Number.isFinite(x))||replicateDifferences.some(x=>!Number.isFinite(x)))throw Error("Nonfinite bootstrap output.");
  return {summary,replicateDifferences};
 }
+
+export const PAIRED_METHOD="paired-t";
+export const PAIRED_VERSION="paired-t-student-beta-v1";
+export const ANOVA_METHOD="one-way-anova";
+export const ANOVA_VERSION="anova-f-beta-v1";
+/** Wide paired data: first explicitly named numeric measurement minus second,
+ * row-for-row. The researcher must verify pairing and independent pairs. */
+export function pairedExact(a:number[],b:number[]){
+ if(a.length!==b.length||a.length<2||a.length>1000||[...a,...b].some(x=>!Number.isFinite(x)||Math.abs(x)>1e12))throw Error("Two equal-length bounded paired measurements, at least two complete rows, required.");
+ const differences=a.map((x,i)=>x-b[i]),nPairs=differences.length,meanDifference=mean(differences),varianceDifference=variance(differences);
+ if(!(varianceDifference>0)||!Number.isFinite(varianceDifference))throw Error("Paired differences have zero or invalid variance; t and interval cannot be estimated.");
+ const sdDifference=Math.sqrt(varianceDifference),standardError=sdDifference/Math.sqrt(nPairs),df=nPairs-1,t=meanDifference/standardError,pValue=studentTTwoSided(t,df),criticalT95=studentTCritical95(df),ciLower=meanDifference-criticalT95*standardError,ciUpper=meanDifference+criticalT95*standardError,cohensDz=meanDifference/sdDifference;
+ const result={nPairs,mean1:mean(a),mean2:mean(b),meanDifference,varianceDifference,sdDifference,standardError,df,t,pValue,criticalT95,ciLower,ciUpper,cohensDz};
+ if(Object.values(result).some(x=>!Number.isFinite(x)))throw Error("Nonfinite paired t result.");
+ return result;
+}
+/** Regularized incomplete beta F survival probability; no inverted-tail rounding. */
+export function fUpperTailExact(f:number,df1:number,df2:number){
+ if(!Number.isFinite(f)||f<0||!Number.isSafeInteger(df1)||!Number.isSafeInteger(df2)||df1<1||df2<1||df1+df2>1000)throw Error("Invalid bounded F statistic or degrees of freedom.");
+ const x=df2/(df2+df1*f);return beta(x,df2/2,df1/2);
+}
+/** Classical independent-group one-way ANOVA, no post-hoc comparisons.
+ * Raw omega^2 can be negative as a sample estimate; it is not silently clipped. */
+export function anovaExact(groups:readonly {label:string;values:number[]}[]){
+ const n=groups.reduce((s,g)=>s+g.values.length,0),k=groups.length;
+ if(k<3||k>12||n>1000||new Set(groups.map(g=>g.label)).size!==k||groups.some(g=>typeof g.label!=="string"||!g.label||g.values.length<2||g.values.some(x=>!Number.isFinite(x)||Math.abs(x)>1e12)))throw Error("ANOVA requires 3–12 independent groups of at least two finite bounded observations.");
+ const summaries=groups.map(g=>({label:g.label,n:g.values.length,mean:mean(g.values),variance:variance(g.values)}));
+ if(summaries.some(g=>!Number.isFinite(g.variance)||g.variance<=0))throw Error("Positive within-group variance required for this bounded ANOVA; degenerate group cannot be inferred.");
+ const grandMean=mean(groups.flatMap(g=>g.values)),ssBetween=summaries.reduce((s,g)=>s+g.n*(g.mean-grandMean)**2,0),ssWithin=summaries.reduce((s,g)=>s+(g.n-1)*g.variance,0),ssTotal=ssBetween+ssWithin;
+ const dfBetween=k-1,dfWithin=n-k,msBetween=ssBetween/dfBetween,msWithin=ssWithin/dfWithin,f=msBetween/msWithin,pValue=fUpperTailExact(f,dfBetween,dfWithin),etaSquared=ssBetween/ssTotal,omegaSquared=(ssBetween-dfBetween*msWithin)/(ssTotal+msWithin);
+ const result={groupCount:k,totalCount:n,grandMean,ssBetween,ssWithin,ssTotal,dfBetween,dfWithin,msBetween,msWithin,f,pValue,etaSquared,omegaSquared};
+ if(Object.values(result).some(x=>!Number.isFinite(x))||summaries.some(g=>!Number.isFinite(g.mean)))throw Error("Nonfinite ANOVA result.");
+ return {...result,groups:summaries};
+}

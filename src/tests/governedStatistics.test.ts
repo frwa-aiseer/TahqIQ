@@ -28,3 +28,19 @@ describe("Governed bounded local statistical engine",()=>{
  expect(welchExact([1,1],[1,2]).df).toBeCloseTo(1,12);
  });
 });
+
+import {pairedExact,anovaExact,fUpperTailExact} from "../lib/governedStatistics";
+describe("R13a SciPy 1.17.0 independently calculated golden comparisons",()=>{
+ it("paired means first minus second, Student t CI, dz and counts",()=>{
+  const x=pairedExact([8,12,7,15,9],[6,9,8,11,6]);
+  expect(x.nPairs).toBe(5);expect(x.meanDifference).toBeCloseTo(2.2,12);expect(x.df).toBe(4);expect(x.sdDifference).toBeCloseTo(1.9235384061671346,12);expect(x.standardError).toBeCloseTo(0.8602325267042626,12);expect(x.t).toBeCloseTo(2.5574480523640246,12);expect(x.pValue).toBeCloseTo(.06280761100070112,12);expect(x.ciLower).toBeCloseTo(-.18838838809997993,10);expect(x.ciUpper).toBeCloseTo(4.588388388099981,10);expect(x.cohensDz).toBeCloseTo(1.14372553880208,12);
+  const reversed=pairedExact([6,9,8,11,6],[8,12,7,15,9]);expect(reversed.t).toBeCloseTo(-x.t,12);expect(reversed.pValue).toBeCloseTo(x.pValue,12);expect(reversed.ciLower).toBeCloseTo(-x.ciUpper,12);
+  expect(()=>pairedExact([1,2],[2,3])).toThrow(/zero/);expect(()=>pairedExact([1],[2])).toThrow();expect(()=>pairedExact([1,2],[2,NaN])).toThrow();expect(()=>pairedExact([1,2],[2,3,4])).toThrow();
+ });
+ it("one-way classical ANOVA with unequal sample size, F, eta/omega effects and no fabricated comparison",()=>{
+  const x=anovaExact([{label:"A",values:[2,3,4,6]},{label:"B",values:[5,6,7,9,10]},{label:"C",values:[8,9,11,14]}]);
+  expect(x.totalCount).toBe(13);expect(x.groupCount).toBe(3);expect(x.dfBetween).toBe(2);expect(x.dfWithin).toBe(10);expect(x.ssBetween).toBeCloseTo(91.3576923076923,10);expect(x.ssWithin).toBeCloseTo(46.95,10);expect(x.f).toBeCloseTo(9.729253706889486,10);expect(x.pValue).toBeCloseTo(.004507609728796469,12);expect(x.etaSquared).toBeCloseTo(.6605394883203558,12);expect(x.omegaSquared).toBeCloseTo(.5731898538758011,12);expect(x.groups.map(g=>g.n)).toEqual([4,5,4]);
+  expect(fUpperTailExact(0,2,10)).toBe(1);const nullResult=anovaExact(["A","B","C"].map(label=>({label,values:[1,2,3]})));expect(nullResult.f).toBe(0);expect(nullResult.pValue).toBe(1);expect(nullResult.omegaSquared).toBeLessThan(0);
+  expect(()=>anovaExact([{label:"A",values:[1,1]},{label:"B",values:[2,3]},{label:"C",values:[3,4]}])).toThrow(/variance/);expect(()=>anovaExact([{label:"A",values:[1,2]},{label:"B",values:[2,3]}])).toThrow();expect(()=>anovaExact([{label:"A",values:[1,2]},{label:"A",values:[2,3]},{label:"C",values:[3,4]}])).toThrow();
+ });
+});

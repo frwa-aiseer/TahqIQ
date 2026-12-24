@@ -217,3 +217,27 @@ describe("exact reviewed Methods drafts",()=>{
   await expect(reviewMethodsDraft(f.ctx,{draftId:second.draft.id,draftDigest:second.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Should not approve revoked input.",expectedVersion:1,expectedRevision:0})).rejects.toThrow(/approval/);
  });
 });
+
+import {PAIRED_VERSION,ANOVA_VERSION} from "../lib/governedStatistics";
+describe("R13a exact paired and omnibus governed results",()=>{
+ const cases=[{method:"paired-t",version:PAIRED_VERSION,csv:"score,group\n8,6\n12,9\n7,8\n15,11\n9,6",numeric:"t",value:2.5574480523640246,p:.06280761100070112,wording:"first minus second measurement",invalid:"score,group\n1,A\n2,B"},{method:"one-way-anova",version:ANOVA_VERSION,csv:"score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C",numeric:"f",value:9.729253706889486,p:.004507609728796469,wording:"omnibus",invalid:"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B"}];
+ it.each(cases)("exact $method approval, computation, replay, review, wording and revocation",async c=>{
+  const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod=c.method;
+  await expect(proposeAnalysis(f.ctx,{...f.body,csv:c.invalid})).rejects.toThrow();
+  const p=await proposeAnalysis(f.ctx,{...f.body,csv:c.csv});expect(p.version).toBe(c.version);
+  await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+  await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed synthetic exact input and method assumptions."});
+  const result=await executeAnalysis(f.ctx,{id:p.id}),r=result.result as any;
+  expect(result.status).toBe("completed");expect(r.numericResults[c.numeric]).toBeCloseTo(c.value,10);expect(r.numericResults.pValue).toBeCloseTo(c.p,10);expect(r.dataKind).toBe("Synthetic");expect(r.assumptionChecks[0].met).toBe(false);expect(r.effectSizes.length).toBeGreaterThan(0);expect((await executeAnalysis(f.ctx,{id:p.id})).resultHash).toBe(result.resultHash);
+  await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow(/Reviewed decision/);
+  const review=await reviewAnalysis(f.ctx,{id:p.id,resultHash:result.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Reviewed exact synthetic results independently."});expect(review.review.manuscriptApproved).toBe(false);
+  const w=await proposeResultWording(f.ctx,{analysisId:p.id});expect(w.wording.text).toContain(c.wording);expect(w.wording.text).toContain("Synthetic input fixture only");
+  await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw synthetic input approval"});await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow();
+ });
+ it("blocks unsupported legacy registry methods, malformed matched input, degenerate execution and wrong project",async()=>{
+  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["mann-whitney","wilcoxon-signed-rank","kruskal-wallis","repeated-measures-anova","linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
+  p.analysisPlans[0].statisticalMethod="paired-t";const proposal=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,2\n2,3"});
+  await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed paired inputs"});expect((await executeAnalysis(f.ctx,{id:proposal.id})).status).toBe("failed");
+  await expect(executeAnalysis({...f.ctx,projectId:"wrong"},{id:proposal.id})).rejects.toThrow(/owner/);
+ });
+});

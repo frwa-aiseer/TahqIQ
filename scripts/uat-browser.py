@@ -290,6 +290,45 @@ with sync_playwright() as pw:
         item.value.save_as(str(OUT/"quantitative-review.docx"))
         check("actual individual DOCX download valid ZIP signature",(OUT/"quantitative-review.docx").read_bytes().startswith(b"PK"))
         api(b,OWNER,"publication/formats",{"packageId":package_id,"packageDigest":"f"*64},403)
+        # Two new real browser numerical methods, explicit saved plan, exact
+        # synthetic inputs, individual approvals, execution/download/review.
+        a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
+        stats=a.get_by_role("region",name="Governed statistics")
+        expect(stats).to_be_visible(timeout=30000)
+        assert stats.get_by_label("Persisted analysis plan").locator("option[value=plan-unsupported-uat]").evaluate("e=>e.disabled===true")
+        for planid,csv,stat,value,pval,word in [
+            ("plan-paired-uat","first,second\n8,6\n12,9\n7,8\n15,11\n9,6","t",2.5574480523640246,.06280761100070112,"first minus second measurement"),
+            ("plan-anova-uat","score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C","f",9.729253706889486,.004507609728796469,"omnibus")]:
+            stats.get_by_label("Persisted analysis plan").select_option(planid)
+            stats.get_by_label("CSV file").set_input_files({"name":planid+".csv","mimeType":"text/csv","buffer":csv.encode()})
+            stats.get_by_label("Data origin").select_option("Synthetic")
+            stats.get_by_label("I confirm lawful use",exact=False).check()
+            stats.get_by_label("Dataset origin, measurement units and assumptions").fill("Synthetic reference fixture only, arbitrary units, reviewed method-specific assumptions.")
+            stats.get_by_role("button",name="Save exact inputs").click()
+            expect(stats.get_by_text("Immutable input receipt")).to_be_visible(timeout=30000)
+            run_id=stats.get_by_label("Recover saved analysis ID").input_value()
+            stats.get_by_label("I reviewed exact saved dataset",exact=False).check()
+            stats.get_by_label("I assessed",exact=False).check()
+            stats.get_by_label("Approval rationale").fill("Synthetic exact input and method-specific assumptions reviewed.")
+            stats.get_by_role("button",name="Approve exact inputs").click()
+            expect(stats.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000)
+            stats.get_by_role("button",name="Execute local test").click()
+            expect(stats.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
+            with a.expect_download(timeout=30000) as item:stats.get_by_role("button",name="Download result JSON").click()
+            item.value.save_as(str(OUT/(planid+".json")))
+            nr=json.loads((OUT/(planid+".json")).read_text())["result"]
+            assert abs(nr["result"]["numericResults"][stat]-value)<1e-10 and abs(nr["result"]["numericResults"]["pValue"]-pval)<1e-10 and nr["result"]["dataKind"]=="Synthetic"
+            stats.get_by_label("I reviewed exact numeric results",exact=False).check()
+            stats.get_by_label("Independent review rationale").fill("Synthetic exact numerical results and limitations reviewed, no empirical conclusion.")
+            stats.get_by_role("button",name="Record review").click()
+            expect(stats.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
+            w=api(a,OWNER,"analysis/result-wording",{"analysisId":run_id})
+            assert word in w["wording"]["text"] and "Synthetic input fixture only" in w["wording"]["text"]
+            mp=api(a,OWNER,"manuscript/methods-preview",{"sectionId":"sec-3","questionId":"rq-uat","analysisId":run_id})
+            assert ("second matched measurement" in mp["assembly"]["text"])==(stat=="t")
+            api(b,OWNER,"analysis/execute",{"id":run_id},403)
+            check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
+            stats.get_by_role("button",name="Start separate proposal").click()
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.

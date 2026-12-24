@@ -40,3 +40,16 @@ it("historical simulation is visible with seed and simulated label but cannot ex
  mock.mockResolvedValueOnce(response({status:"ok",id,current:false,proposal:simulation,approval:{id},stored:{result:{status:"Completed",outputKind:"Simulated resamples, not new observations"},resultHash:"hash"},review:null}));render(view());await inspect();
  expect(screen.getByText(/Seed: 12345/)).toHaveTextContent("Replicates: 100");expect(screen.getByText(/Historical only/)).toBeVisible();expect(screen.queryByText("Execute seeded bootstrap")).toBeNull();expect(screen.queryByText("Record review")).toBeNull();
 });
+it("disables ungoverned registry plan and makes paired mapping explicit",()=>{
+ const onDraftPlan=vi.fn(),unsupported={...plan,id:"unsupported",title:"Legacy Mann Whitney",statisticalMethod:"mann-whitney"} as AnalysisPlan;
+ render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[plan,unsupported]} onDraftPlan={onDraftPlan}/>);
+ expect(screen.getByRole("option",{name:/Legacy Mann Whitney/})).toBeDisabled();
+ screen.getByText("Create a researcher-draft statistical plan").closest("details")!.open=true;
+ fireEvent.change(screen.getByLabelText("Method"),{target:{value:"paired-t"}});
+ expect(screen.getByLabelText("Second matched measurement column")).toBeVisible();
+ fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"Paired example"}});
+ fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"before"}});
+ fireEvent.change(screen.getByLabelText("Second matched measurement column"),{target:{value:"after"}});
+ fireEvent.click(screen.getByText("Save draft plan"));
+ expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({statisticalMethod:"paired-t",outcomeVariable:"before",predictorVariables:["after"],effectSizeMeasure:"Signed Cohen dz and mean difference"}));
+});
