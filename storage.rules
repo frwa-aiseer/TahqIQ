@@ -71,24 +71,12 @@ service firebase.storage {
     match /projects/{projectId}/files/{fileId} {
       allow read: if isProjectMember(projectId);
 
-      allow create: if resource == null &&
-        canWriteProjectFiles(projectId) &&
-        request.resource.size > 0 &&
-        request.resource.size <= maxResearchFileBytes() &&
-        hasAllowedResearchContentType() &&
-        hasValidCreateMetadata(projectId);
-
-      allow update: if canWriteProjectFiles(projectId) &&
-        existingArtifactIsUnlocked() &&
-        request.resource.size > 0 &&
-        request.resource.size <= maxResearchFileBytes() &&
-        hasAllowedResearchContentType() &&
-        immutableIdentityMetadata();
-
-      allow delete: if isSignedIn() &&
-        projectData(projectId).ownerUid == request.auth.uid &&
-        existingArtifactIsUnlocked();
+      // Legacy file namespace is read-only; new private files are server-only.
+      allow create, update: if false;
+      allow delete: if false;
     }
+
+    match /private-project-files/{projectId}/{fileId} { allow read, write: if false; }
 
     // No unscoped, public, or accidental fallback access.
     match /{allPaths=**} {

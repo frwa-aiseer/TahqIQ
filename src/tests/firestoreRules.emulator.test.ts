@@ -51,11 +51,16 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     await environment.cleanup();
   });
 
-  it("allows exact new metadata without a bearer URL, denies injected URLs and other users, preserves legacy reads",async()=>{
+  it("denies direct file creation and private receipts and audits, preserves legacy reads",async()=>{
     const owner=environment.authenticatedContext("owner-a").firestore();
     const other=environment.authenticatedContext("owner-b").firestore();
     const value={id:"file-a",projectId:"project-a",storagePath:"projects/project-a/files/file-a_fixture.txt",accessMode:"Authenticated SDK",sha256:"a".repeat(64),sizeBytes:3,uploadedByUid:"owner-a",provenance:{origin:"Researcher Upload"}};
-    await assertSucceeds(setDoc(doc(owner,"projects/project-a/files/file-a"),value));
+    await assertFails(setDoc(doc(owner,"projects/project-a/files/file-a"),value));
+    await environment.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),"projects/project-a/files/file-a"),value);await setDoc(doc(ctx.firestore(),"projects/project-a/privateFiles/test"),value);await setDoc(doc(ctx.firestore(),"projects/project-a/privateFileAudits/test"),value);});
+    await assertFails(getDoc(doc(owner,"projects/project-a/privateFiles/test")));
+    await assertFails(getDoc(doc(owner,"projects/project-a/privateFileAudits/test")));
+    await assertFails(setDoc(doc(owner,"projects/project-a/privateFiles/new"),value));
+    await assertFails(deleteDoc(doc(owner,"projects/project-a/files/file-a")));
     await assertFails(getDoc(doc(other,"projects/project-a/files/file-a")));
     await assertFails(updateDoc(doc(owner,"projects/project-a/files/file-a"),{downloadUrl:"https://example.invalid/?token=synthetic"}));
     await assertFails(setDoc(doc(owner,"projects/project-a/files/file-b"),{...value,id:"file-b",storagePath:"projects/project-a/files/file-b_fixture.txt",downloadUrl:"https://example.invalid/?token=synthetic"}));

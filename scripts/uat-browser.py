@@ -118,20 +118,26 @@ with sync_playwright() as pw:
         check("actual browser downloaded review Markdown and manifest, verified hashes and selected sections",manifest["publicationReady"] is False and len(manifest["selectedSections"])==2 and hashlib.sha256((OUT/"synthetic-review.md").read_bytes()).hexdigest()==manifest["manuscriptSha256"])
         check("package avoids raw fixture dataset and passage", "score,group" not in json.dumps(manifest) and "exactPassage" not in json.dumps(manifest))
         pub.screenshot(path=str(OUT/"publication-review.png"))
-        # Real application Storage SDK upload and Firestore artifact metadata.
-        content="Synthetic fixture storage content"
-        upload=a.evaluate("""async content=>{const {uploadProjectFile}=await import('/src/lib/storageService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const user=getFirebaseServices().auth.currentUser;try{const meta=await uploadProjectFile('uat-owner-project',new File([content],'uat-storage.txt',{type:'text/plain'}),user.uid);return {ok:true,id:meta.id,path:meta.storagePath,hash:meta.sha256,leaksUrl:Object.hasOwn(meta,"downloadUrl"),persistence:meta.persistenceStatus};}catch(e){return {ok:false,error:String(e),cause:String(e.cause||'')};}}""",content)
+        # Authenticated server-only private file path: real Firebase browser token and Admin GCS emulator.
+        content="Synthetic fixture confidential storage content"
+        upload=a.evaluate("""async content=>{const {uploadProjectFile}=await import('/src/lib/storageService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');try{return {ok:true,meta:await uploadProjectFile('uat-owner-project',new File([content],'uat-storage.txt',{type:'text/plain'}),getFirebaseServices().auth.currentUser.uid)}}catch(e){return {ok:false,error:String(e),cause:String(e.cause||'')}}}""",content)
         assert upload["ok"],upload
-        check("actual owner Storage SDK upload and durable file metadata",not upload["leaksUrl"] and upload["persistence"]=="Persisted" and upload["hash"]==hashlib.sha256(content.encode()).hexdigest())
-        inspect_js="""async id=>{const {inspectProjectFileAccess}=await import('/src/lib/storageService.ts');try{const m=await inspectProjectFileAccess('uat-owner-project',id);return {ok:true,legacy:m.legacyTokenReviewRequired,leaksUrl:Object.hasOwn(m,'downloadUrl')};}catch(e){return {ok:false,code:e.code||''};}}"""
-        m=a.evaluate(inspect_js,upload["id"]);check("new persisted metadata contains no bearer URL",m["ok"] and not m["legacy"] and not m["leaksUrl"])
-        m=b.evaluate(inspect_js,upload["id"]);check("outsider metadata denied",not m["ok"] and m["code"]=="permission-denied")
-        # Fetch bytes through the SDK directly, not a public token URL.
-        read_js="""async path=>{const {readProjectFileBytes}=await import('/src/lib/storageService.ts');try{const bytes=await readProjectFileBytes('uat-owner-project',path);return {ok:true,text:new TextDecoder().decode(bytes)};}catch(e){return {ok:false,code:e.code||'',error:String(e)};}}"""
-        owner_read=a.evaluate(read_js,upload["path"]);assert owner_read["ok"],owner_read
-        check("actual owner Storage SDK readback exact bytes",owner_read["text"]==content)
-        verified=a.evaluate("""async id=>{const {readVerifiedProjectFile}=await import('/src/lib/storageService.ts');const x=await readVerifiedProjectFile('uat-owner-project',id);return new TextDecoder().decode(x.bytes);}""",upload["id"]);check("actual verified SDK metadata/hash read",verified==content)
-        denied=b.evaluate(read_js,upload["path"]);check("actual cross-user Storage SDK read denied",not denied["ok"] and "unauthorized" in denied["code"])
+        meta=upload["meta"];fid=meta["id"]
+        check("actual private upload receipt exact hash, no URL/path/token",meta["sha256"]==hashlib.sha256(content.encode()).hexdigest() and meta["accessMode"]=="Authenticated Server" and not any(x in meta for x in ["downloadUrl","storagePath","generation","token"]))
+        read_js="""async id=>{const {readPrivateProjectFile}=await import('/src/lib/storageService.ts');try{const x=await readPrivateProjectFile('uat-owner-project',id);return {ok:true,text:new TextDecoder().decode(x.bytes)}}catch(e){return {ok:false,error:String(e)}}}"""
+        check("actual authenticated server read of exact private bytes",a.evaluate(read_js,fid)=={"ok":True,"text":content})
+        check("actual outsider server private read denied",not b.evaluate(read_js,fid)["ok"])
+        api(b,OWNER,"private-files",{"filename":"x.txt","mimeType":"text/plain","contentBase64":"YWJj"},403)
+        api(a,OWNER,"private-files",{"filename":"x.txt","mimeType":"text/plain","contentBase64":"YWJj","downloadUrl":"fixture"},400)
+        # Direct client metadata access and new private object paths fail even for owner.
+        direct_js="""async id=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/uat-owner-project/privateFiles/'+id,{headers:{Authorization:'Bearer '+await u.getIdToken()}});return r.status;}"""
+        check("private metadata is not accessible through client Firestore",a.evaluate(direct_js,fid)==403)
+        public_probe="""async id=>{const r=await fetch('http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/'+encodeURIComponent('private-project-files/uat-owner-project/'+id)+'?alt=media');return r.status;}"""
+        check("anonymous direct Storage object request denied",a.evaluate(public_probe,fid) in [401,403])
+        # Legacy records remain readable only via previous authenticated-scoped helper, never URL.
+        legacy_js="""async()=>{const {readVerifiedProjectFile}=await import('/src/lib/storageService.ts');try{const x=await readVerifiedProjectFile('uat-owner-project','legacy-fixture');return {ok:true,text:new TextDecoder().decode(x.bytes),legacy:x.legacyTokenReviewRequired}}catch(e){return {ok:false,error:String(e)}}}"""
+        check("legacy owner file preserved with review flag",a.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True})
+        check("legacy outsider access denied",not b.evaluate(legacy_js)["ok"])
         # Real project creation through the second authenticated browser's UI.
         b.get_by_role("button",name="My Projects",exact=True).click()
         b.get_by_role("button",name="Create New Project",exact=True).click()

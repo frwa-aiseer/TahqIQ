@@ -5,6 +5,8 @@
 import {spawn} from "node:child_process";
 import {initializeApp,getApps,deleteApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
+import {getStorage} from "firebase-admin/storage";
+import {createHash} from "node:crypto";
 import {getFirestore} from "firebase-admin/firestore";
 import {startServer} from "../server";
 import {assertLocalEmulatorEnvironment} from "../src/server/localEmulatorPolicy";
@@ -25,6 +27,10 @@ for(const [index,u] of [owner,other].entries()){
  const p={...base,id:projectIds[index],ownerUid:u.uid,organizationId:"org-example-invalid",members:{[u.uid]:"Owner"},memberList:[{uid:u.uid,email:u.email,displayName:u.displayName,role:"Owner",joinedAt:new Date().toISOString()}],version:1,userRole:"Owner",dataSensitivity:"Public",submissionState:"Draft",researchQuestions:[{id:"rq-uat",question:"What is the crop response to irrigation?",type:"Primary",isApproved:true,approvalDate:"2026-01-01T00:00:00Z",dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}],analysisPlans:[{id:"plan-uat",title:"UAT synthetic Welch",researchQuestionId:"rq-uat",outcomeVariable:"score",predictorVariables:["group"],statisticalMethod:"independent-t",assumptions:["Independent groups"],effectSizeMeasure:"Difference of means",significanceThreshold:.05,missingDataStrategy:"Complete cases",status:"Draft",isPreregistered:false}]};
  await db.doc("projects/"+p.id).set(JSON.parse(JSON.stringify(p)));
 }
+const bucket=getStorage(app).bucket("demo-tehqiq.appspot.com");
+const legacyBytes=Buffer.from("Legacy synthetic fixture"),legacyHash=createHash("sha256").update(legacyBytes).digest("hex"),legacyPath="projects/uat-owner-project/files/legacy-fixture_fixture.txt";
+await bucket.file(legacyPath).save(legacyBytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId:"uat-owner-project",uploaderUid:owner.uid,sha256:legacyHash,provenance:"Researcher Upload"}}});
+await db.doc("projects/uat-owner-project/files/legacy-fixture").set({id:"legacy-fixture",projectId:"uat-owner-project",storagePath:legacyPath,sha256:legacyHash,sizeBytes:legacyBytes.length,uploadedByUid:owner.uid,downloadUrl:"https://example.invalid/?token=historical-fixture"});
 console.log("UAT seeded exactly two synthetic emulator accounts and projects.");
 let modelCalls=0,retrievalCalls=0,registryCalls=0;
 const model="uat-fixture-local",provider:AiProvider={id:"gemini",generate:async()=>{modelCalls++;return {text:JSON.stringify({concepts:[{concept:"crop irrigation",synonyms:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:["experimental field"],exclusionConcepts:[],ambiguities:[]}),modelVersion:model,usage:{promptTokens:100,outputTokens:40,totalTokens:140}};}};
@@ -38,6 +44,13 @@ try{
  const child=spawn("python",["scripts/uat-browser.py"],{stdio:"inherit",env:process.env});
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
  if(modelCalls!==1||retrievalCalls!==1||registryCalls!==1)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls}`);
+ const files=await db.collection("projects/uat-owner-project/privateFiles").get();
+ if(files.size!==1)throw Error("Expected one real private file receipt.");
+ const f=files.docs[0].data(),audit=await db.collection("projects/uat-owner-project/privateFileAudits").get();
+ if(audit.size!==2||Object.keys(f).some(k=>/url|token/i.test(k)))throw Error("Private audit or metadata invalid.");
+ const [meta]=await bucket.file(f.storagePath,{generation:f.generation}).getMetadata();
+ if(meta.metadata?.firebaseStorageDownloadTokens||(meta as any).downloadTokens)throw Error("Emulator private object token detected.");
+ console.log("Actual Admin GCS emulator object metadata without download-token field; two immutable private audits. Production target bucket not verified.");
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}; no real provider requests.`);
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await db.terminate();await deleteApp(app);}
 // The test-only launcher owns its process; do not leave Vite/SDK background handles running.

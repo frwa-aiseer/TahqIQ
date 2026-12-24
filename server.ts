@@ -1,3 +1,5 @@
+import {getStorage as getAdminStorage} from "firebase-admin/storage";
+import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFile} from "./src/server/privateProjectFiles";
 import {assertLocalEmulatorEnvironment} from "./src/server/localEmulatorPolicy";
 import {pathToFileURL} from "node:url";
 import type {LiteratureRetrievalAgentOptions} from "./src/lib/literatureRetrievalAgent";
@@ -74,9 +76,15 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   if(process.env.FIREBASE_AUTH_EMULATOR_HOST||process.env.FIRESTORE_EMULATOR_HOST||process.env.FIREBASE_STORAGE_EMULATOR_HOST)assertLocalEmulatorEnvironment(process.env);
 
   const app = express();
-  app.use(express.json({ limit: "25mb" }));
+  app.use((req,res,next)=>{
+    if(!/^\/api\/projects\/[^/]+\/private-files(?:\/|$)/.test(req.path))return express.json({limit:"25mb"})(req,res,next);
+    return express.json({limit:PRIVATE_FILE_BODY_LIMIT})(req,res,(error?:unknown)=>{
+      if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Private file request too large.":"Invalid private file request."});}
+      next();
+    });
+  });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$))/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$))/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -224,6 +232,23 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   // API Routes
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", app: "TehqIQ", version: "2.4.0" });
+  });
+
+  // Private-file service remains disabled outside the exact isolated demo until
+  // actual target-bucket IAM and token lifecycle acceptance has independently passed.
+  function privateFileServices(){
+    if(!fixtures)throw new PrivateFileError(503,"Private storage deployment is Not Configured.");
+    assertLocalEmulatorEnvironment(process.env);
+    const app=getAdminApps()[0];if(!app)throw new PrivateFileError(503,"Storage service Not Configured.");
+    if(process.env.STORAGE_EMULATOR_HOST&&process.env.STORAGE_EMULATOR_HOST!=="http://127.0.0.1:9199")throw new PrivateFileError(503,"Storage fixture host invalid.");
+    return {db:getAdminFirestore(app),bucket:getAdminStorage(app).bucket("demo-tehqiq.appspot.com")};
+  }
+  const privateFileFailure=(res:express.Response,e:unknown)=>res.status(e instanceof PrivateFileError?e.status:503).json({status:"failed",error:e instanceof PrivateFileError?e.message:"Private storage operation failed safely."});
+  app.post("/api/projects/:projectId/private-files",protectedProjectRoute(["Owner"],PRIVATE_FILE_BODY_LIMIT,true),async(request,res)=>{
+    try{const {db,bucket}=privateFileServices();const receipt=await uploadPrivateFile((request as AuthenticatedProjectRequest).projectAuth!,request.body,db,bucket);res.set("Cache-Control","no-store").status(201).json(receipt);}catch(e){privateFileFailure(res,e);}
+  });
+  app.get("/api/projects/:projectId/private-files/:fileId",protectedProjectRoute(["Owner"],2048,true),async(request,res)=>{
+    try{const {db,bucket}=privateFileServices();const result=await readPrivateFile((request as AuthenticatedProjectRequest).projectAuth!,request.params.fileId,db,bucket);res.set("Cache-Control","no-store").set("X-Content-Type-Options","nosniff").json({receipt:result.receipt,contentBase64:result.bytes.toString("base64")});}catch(e){privateFileFailure(res,e);}
   });
 
   // Trusted, append-only privileged audit path. Actor and timestamp are never accepted from the client.

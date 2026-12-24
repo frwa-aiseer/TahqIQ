@@ -74,11 +74,14 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
 
   afterAll(async () => testEnv?.cleanup());
 
-  it("allows an authorized project writer to create and read a valid project file", async () => {
+  it("preserves authenticated legacy read, rejects direct writes including private path", async () => {
     const storage = testEnv.authenticatedContext(memberUid).storage(storageBucket);
     const fileRef = ref(storage, "projects/project-a/files/authorized.csv");
 
-    await assertSucceeds(uploadBytes(fileRef, new Uint8Array([1, 2, 3]), metadata("project-a", memberUid)));
+    await testEnv.withSecurityRulesDisabled(async ctx=>{await uploadBytes(ref(ctx.storage(storageBucket),"projects/project-a/files/authorized.csv"),new Uint8Array([1,2,3]),metadata("project-a",memberUid));await uploadBytes(ref(ctx.storage(storageBucket),"private-project-files/project-a/private"),new Uint8Array([1]),metadata("project-a",memberUid));});
+    await expectStorageDenied(uploadBytes(fileRef,new Uint8Array([9]),metadata("project-a",memberUid)));
+    await expectStorageDenied(getBytes(ref(storage,"private-project-files/project-a/private")));
+    await expectStorageDenied(uploadBytes(ref(storage,"private-project-files/project-a/new"),new Uint8Array([1]),metadata("project-a",memberUid)));
     await assertSucceeds(getBytes(fileRef));
   });
 
@@ -165,9 +168,7 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
   it("prevents overwrite, unlock, and deletion of locked artifacts", async () => {
     const ownerStorage = testEnv.authenticatedContext(ownerUid).storage(storageBucket);
     const lockedRef = ref(ownerStorage, "projects/project-a/files/locked.csv");
-    await assertSucceeds(
-      uploadBytes(lockedRef, new Uint8Array([1]), metadata("project-a", ownerUid, { locked: "true" }))
-    );
+    await testEnv.withSecurityRulesDisabled(async ctx=>{await uploadBytes(ref(ctx.storage(storageBucket),"projects/project-a/files/locked.csv"),new Uint8Array([1]),metadata("project-a",ownerUid,{locked:"true"}));});
     await expectStorageDenied(uploadBytes(lockedRef, new Uint8Array([2]), metadata("project-a", ownerUid)));
     await expectStorageDenied(deleteObject(lockedRef));
   });

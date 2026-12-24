@@ -65,8 +65,8 @@ describe('Firebase Security Rules Verification Tests', () => {
       expect(rulesContent).toMatch(/match \/stateTransitions\/\{transitionId\}[\s\S]*?allow create,\s*update,\s*delete:\s*if false;/);
     });
 
-    it('restricts file deletion to project Owner only', () => {
-      expect(rulesContent).toMatch(/match \/files\/\{fileId\}[\s\S]*?allow delete:\s*if isOwner/);
+    it('denies legacy file deletion and direct private file access', () => {
+      expect(rulesContent).toMatch(/match \/files\/\{fileId\}[\s\S]*?allow delete:\s*if false/);
     });
   });
 

@@ -1,28 +1,12 @@
 import { firebaseStatus, getFirebaseServices } from "./firebase";
-import { deleteObject, getBytes, ref, uploadBytes } from "firebase/storage";
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import type { ResearchArtifact } from "../types";
+import { getBytes, ref } from "firebase/storage";
+import { doc, getDoc } from "firebase/firestore";
+import {authenticatedProjectFetch} from "./authenticatedFetch";
 import { hydrateProjectResearchArtifacts } from "./researchArtifacts";
 
-export interface UploadedFileMeta extends Omit<ResearchArtifact, "provenance"> {
-  filename: string;
-  storagePath: string;
-  accessMode: "Authenticated SDK";
-  sha256: string;
-  sizeBytes: number;
-  mimeType: string;
-  uploadedByUid: string;
-  uploadedAt: string;
-  persistenceStatus: "Persisted";
-  provenance: {
-    origin: "Researcher Upload";
-    recordedAt: string;
-    actorUid: string;
-    source: "Researcher Upload";
-    storageProvider: "Firebase Cloud Storage";
-    originalFilename: string;
-    checksumAlgorithm: "SHA-256";
-  };
+export interface UploadedFileMeta {
+ id:string;projectId:string;filename:string;mimeType:string;sizeBytes:number;sha256:string;uploadedByUid:string;uploadedAt:string;
+ persistenceStatus:"Persisted";accessMode:"Authenticated Server";verificationState:"Unverified";
 }
 
 export class ProjectFileUploadError extends Error {
@@ -54,96 +38,34 @@ export async function calculateFileSha256(file: File): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function uploadProjectFile(
-  projectId: string,
-  file: File,
-  uploaderUid: string
-): Promise<UploadedFileMeta> {
-  const fileId = `file-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-  if (firebaseStatus === "Not Configured") {
-    throw new ProjectFileUploadError(
-      "Firebase Not Configured: the file remains local/unpersisted and no research-file record was created."
-    );
-  }
-
-  const safeFilename = file.name.replace(/[\\/]/g, "_");
-  const requestedStoragePath = `projects/${projectId}/files/${fileId}_${safeFilename}`;
-  let uploadedRef: ReturnType<typeof ref> | null = null;
-
-  try {
-    const { storage, db } = getFirebaseServices();
-    const sha256 = await calculateFileSha256(file);
-    const mimeType = file.type || "application/octet-stream";
-    const storageRef = ref(storage, requestedStoragePath);
-    const snapshot = await uploadBytes(storageRef, file, {
-      contentType: mimeType,
-      customMetadata: {
-        projectId,
-        uploaderUid,
-        sha256,
-        provenance: "Researcher Upload",
-      },
-    });
-    uploadedRef = snapshot.ref;
-    const storagePath = snapshot.ref.fullPath;
-    if (!storagePath) throw new Error("Storage did not return a persistent object path.");
-    if (storagePath !== requestedStoragePath) throw new Error("Unexpected object path.");
-    const uploadedAt = new Date().toISOString();
-
-    const meta: UploadedFileMeta = {
-      id: fileId,
-      artifactType: "Uploaded Document",
-      title: file.name,
-      createdBy: uploaderUid,
-      createdAt: uploadedAt,
-      updatedAt: uploadedAt,
-      sourceArtifactIds: [],
-      verificationState: "Unverified",
-      approvalState: "Not Approved",
-      version: 1,
-      contentHash: sha256,
-      isDemo: false,
-      isSynthetic: false,
-      locked: false,
-      filename: file.name,
-      projectId,
-      storagePath,
-      accessMode: "Authenticated SDK",
-      sha256,
-      sizeBytes: file.size,
-      mimeType,
-      uploadedByUid: uploaderUid,
-      uploadedAt,
-      persistenceStatus: "Persisted",
-      provenance: {
-        origin: "Researcher Upload",
-        recordedAt: uploadedAt,
-        actorUid: uploaderUid,
-        source: "Researcher Upload",
-        storageProvider: "Firebase Cloud Storage",
-        originalFilename: file.name,
-        checksumAlgorithm: "SHA-256",
-      },
-    };
-
-    // A research-file record exists only after durable object upload and exact path validation succeed.
-    const metaDocRef = doc(db, "projects", projectId, "files", fileId);
-    await setDoc(metaDocRef, meta);
-
-    return meta;
-  } catch (error) {
-    if (uploadedRef) {
-      try {
-        await deleteObject(uploadedRef);
-      } catch (cleanupError) {
-        console.warn("Unable to remove incomplete research-file upload:", cleanupError);
-      }
-    }
-    throw new ProjectFileUploadError(
-      "Cloud upload failed: the file remains local/unpersisted and no research-file record was created.",
-      { cause: error }
-    );
-  }
+const LIMIT=1024*1024;
+const exactId=(id:string)=>/^[A-Za-z0-9_-]{1,200}$/.test(id);
+async function digestBytes(bytes:Uint8Array){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes).buffer)),b=>b.toString(16).padStart(2,"0")).join("");}
+function encoded(bytes:Uint8Array){let s="";for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
+function receipt(raw:any,projectId:string):UploadedFileMeta{
+ if(!raw||!exactId(raw.id)||raw.projectId!==projectId||raw.persistenceStatus!=="Persisted"||raw.accessMode!=="Authenticated Server"||raw.verificationState!=="Unverified"||!Number.isInteger(raw.sizeBytes)||raw.sizeBytes<1||raw.sizeBytes>LIMIT||!/^[a-f0-9]{64}$/.test(raw.sha256)||Object.keys(raw).some(k=>/url|token|path|generation/i.test(k)))throw Error("Invalid server file receipt.");
+ return raw;
+}
+export async function uploadProjectFile(projectId:string,file:File,uploaderUid:string):Promise<UploadedFileMeta>{
+ try{
+  if(firebaseStatus==="Not Configured"||!exactId(projectId)||!uploaderUid||getFirebaseServices().auth.currentUser?.uid!==uploaderUid||file.size<1||file.size>LIMIT)throw Error("Authenticated upload or 1 MiB file limit unavailable.");
+  const bytes=new Uint8Array(await readFileBytes(file)),sha256=await digestBytes(bytes);
+  const response=await authenticatedProjectFetch(`/api/projects/${projectId}/private-files`,projectId,{method:"POST",body:JSON.stringify({filename:file.name,mimeType:file.type,contentBase64:encoded(bytes)})});
+  if(!response.ok)throw Error("Authenticated private storage unavailable.");
+  const meta=receipt(await response.json(),projectId);
+  if(meta.sha256!==sha256||meta.sizeBytes!==file.size||meta.uploadedByUid!==uploaderUid||meta.filename!==file.name||meta.mimeType!==file.type)throw Error("Upload receipt mismatch.");
+  return meta;
+ }catch(error){throw new ProjectFileUploadError("Private upload not confirmed: no verified research-file receipt returned.",{cause:error});}
+}
+export async function readPrivateProjectFile(projectId:string,fileId:string){
+ if(!exactId(projectId)||!exactId(fileId))throw Error("Exact project and file required.");
+ const response=await authenticatedProjectFetch(`/api/projects/${projectId}/private-files/${fileId}`,projectId);
+ if(!response.ok)throw Error("Private file access unavailable.");
+ const body=await response.json();const meta=receipt(body.receipt,projectId);
+ if(meta.id!==fileId||typeof body.contentBase64!=="string"||body.contentBase64.length>Math.ceil(LIMIT/3)*4)throw Error("Private response identity invalid.");
+ const bytes=Uint8Array.from(atob(body.contentBase64),c=>c.charCodeAt(0));
+ if(bytes.length!==meta.sizeBytes||await digestBytes(bytes)!==meta.sha256)throw Error("Private file integrity mismatch.");
+ return {receipt:meta,bytes};
 }
 
 export function saveProjectToLocalStorage(project: any) {
