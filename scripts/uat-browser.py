@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==2 and known["currentRejected"]==1 and known["modelFailed"]==1 and known["historicalDispositions"]==1
+        if mode=="quantitative":assert known["currentAccepted"]==3 and known["currentRejected"]==1 and known["modelFailed"]==1 and known["historicalDispositions"]==1
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
             supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
@@ -1135,8 +1135,33 @@ with sync_playwright() as pw:
         availability_panel.get_by_role("button",name="Check six AI specialist reviewers").click()
         expect(availability_panel.get_by_text("StatisticalReviewAgent: Reviewer Unavailable")).to_be_visible(timeout=30000)
         check("actual exact six AI specialist statuses unavailable, no substitute comments or approval",True)
+        api(a,OWNER,"publication/specialist-model-generate",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"requestKey":"no-consent-specialist",**version(a),"confirmedLocalProcessing":False},400)
+        availability_panel.get_by_label("I authorize local-only processing",exact=False).check()
+        availability_panel.get_by_role("button",name="Generate local specialist priorities").click()
+        expect(availability_panel.get_by_text("AI suggested — needs researcher review",exact=True)).to_be_visible(timeout=30000)
+        spid=availability_panel.get_by_label("Recover specialist proposal ID").input_value()
+        sp=api(a,OWNER,"publication/specialist-model-inspect",{"id":spid})
+        assert len(sp["checks"])==6 and sp["candidate"]["priorityCheckIds"] and all(q["severity"]=="Recommendation" and q["provenanceDigests"] for q in sp["checks"]) and not sp["scientificApproval"]
+        api(a,OWNER,"publication/specialist-model-decide",{"id":spid,"proposalDigest":"0"*64,"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Synthetic forged package proposal."},403)
+        availability_panel.get_by_label("Priority-only disposition rationale").fill("Synthetic priority-only review, no scientific approval.")
+        availability_panel.get_by_role("button",name="Accept priority only").click()
+        expect(availability_panel.get_by_text("Priority disposition: Accepted; no scientific approval.")).to_be_visible(timeout=30000)
+        spl=api(a,OWNER,"ai-ledger/inspect",{})
+        assert any(x["agentId"]=="peer-review" and x["humanDecision"]["domain"]=="specialist-priority" and x["humanDecision"]["current"] for x in spl["rows"])
+        check("actual local six-category checklist priority and separate owner disposition",True)
+        badscope={"packageId":package_id,"packageDigest":current_package["packageDigest"],"requestKey":"uat-unavailable-local",**version(a),"confirmedLocalProcessing":True}
+        badsp=api(a,OWNER,"publication/specialist-model-generate",badscope)
+        assert badsp["status"]=="failed" and badsp["candidate"] is None
+        badinspect=api(a,OWNER,"publication/specialist-model-inspect",{"id":badsp["id"]})
+        assert badinspect["state"]=="Failed" and badinspect["candidate"] is None and "Not Configured" in badinspect["failure"]
+        api(a,OWNER,"publication/specialist-model-generate",badscope,409)
+        api(a,OWNER,"publication/specialist-model-decide",{"id":spid,"proposalDigest":sp["proposalDigest"],"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Duplicate synthetic disposition."},403)
+        check("actual unavailable specialist receipt recoverable and replay denied",True)
+
+
         assignment=api(a,OWNER,"publication/specialist-assign",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Synthetic exact Public quantitative package only."})
         revctx=browser.new_context(viewport={"width":1400,"height":1000});revctx.route("**/*",route_guard);revpage=revctx.new_page();signin(revpage,"uat-specialist@example.invalid","UAT Owner Synthetic Research");revpage.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        api(revpage,OWNER,"publication/specialist-model-inspect",{"id":spid},403)
         api(revpage,OWNER,"publication/declarations-attest",forged_att,403)
         revpanel=revpage.get_by_role("region",name="Independent manuscript reviewer");revpanel.get_by_role("button",name="Load assigned manuscript").click();expect(revpanel.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
         for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
@@ -1158,7 +1183,7 @@ with sync_playwright() as pw:
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
         assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
         assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger_read["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Rejected" and x["humanDecision"]["current"] for x in ledger_read["rows"])
-        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(2)
+        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(3)
         expect(lg.get_by_text("Used once in draft "+new_id,exact=False)).to_be_visible()
         expect(lg.get_by_text("Human: Rejected · Current exact domain decision",exact=False)).to_be_visible()
         assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
@@ -1449,6 +1474,11 @@ with sync_playwright() as pw:
         assert api(a,OWNER,"manuscript/inspect",{"draftId":new_id})["current"] is False
         api(a,OWNER,"manuscript/export-draft",{"draftId":new_id,"draftDigest":ld["draftDigest"]},403)
         check("actual revoked source invalidates AI-linked current draft and future export while retaining historical use receipt",True)
+        stale_sp=api(a,OWNER,"publication/specialist-model-inspect",{"id":spid})
+        assert not stale_sp["current"] and stale_sp["candidate"] is None and stale_sp["checks"]==[] and stale_sp["decision"]=="Accepted"
+        api(a,OWNER,"publication/specialist-model-decide",{"id":spid,"proposalDigest":sp["proposalDigest"],"decision":"Rejected","confirmedPriorityOnly":True,"rationale":"Stale synthetic specialist decision."},403)
+        check("actual source revocation invalidates specialist priority and preserves historical disposition",True)
+
 
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")

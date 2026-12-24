@@ -48,6 +48,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/review":["PACKAGE_REVIEWED","ReviewPackage"],
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],
  "publication/specialist-reviewer-submit":["SPECIALIST_REVIEW_RECORDED","SpecialistReview"],
+ "publication/specialist-model-decide":["AI_ARTIFACT_DISPOSITIONED","SpecialistPriorityProposal"],
  "publication/editorial-critic-decide":["AI_ARTIFACT_DISPOSITIONED","EditorialPriorityProposal"],
  "publication/editorial-propose":["EDITORIAL_PROPOSAL_RECORDED","EditorialProposal"],
  "publication/editorial-decide":["EDITORIAL_REVIEW_DISPOSITIONED","EditorialProposal"],

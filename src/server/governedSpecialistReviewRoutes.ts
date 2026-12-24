@@ -95,8 +95,8 @@ export async function inspectSpecialistReviewer(c:Context,b:unknown){
  * assessments or canned output. Exact package authorization is checked first. */
 export async function inspectSpecialistAvailability(c:Context,b:unknown){
  if(!exact(b,["packageId","packageDigest"])||typeof b.packageId!=="string"||!packagePattern.test(b.packageId)||typeof b.packageDigest!=="string"||!sha.test(b.packageDigest))return fail("Exact current package identity required.","INVALID_OPERATION_REQUEST");
- return store(c).transaction(async t=>{await project(c,t,"Owner");const pkg=await resolveCurrentSpecialistPackage(c,t,b.packageId as string,b.packageDigest as string);
- return {status:"ok",packageId:pkg.id,packageDigest:pkg.packageDigest,manuscriptSha256:pkg.manuscriptSha256,ownerReviewDigest:pkg.reviewDigest,reviewers:SPECIALIST_REVIEWERS.map(r=>runSpecialistReview(r,false)),reason:"Model specialist routes are not configured or enabled; no model called, no substitute comments.",publicationReady:false};});
+ return store(c).transaction(async t=>{const p=await project(c,t,"Owner");const pkg=await resolveCurrentSpecialistPackage(c,t,b.packageId as string,b.packageDigest as string);
+ return {status:"ok",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,packageId:pkg.id,packageDigest:pkg.packageDigest,manuscriptSha256:pkg.manuscriptSha256,ownerReviewDigest:pkg.reviewDigest,reviewers:SPECIALIST_REVIEWERS.map(r=>runSpecialistReview(r,false)),reason:"Independent model specialist reviews remain unavailable; no model called here. The separate local checklist proposal is only a priority suggestion, not a specialist assessment.",publicationReady:false};});
 }
 function validateChecks(raw:unknown,pkg:SafePackage):Check[]{
  if(!Array.isArray(raw)||raw.length!==categories.length||new Set(raw.map(x=>x?.category)).size!==categories.length)return fail("Exactly one disposition per specialist review category required.","INVALID_OPERATION_REQUEST");
