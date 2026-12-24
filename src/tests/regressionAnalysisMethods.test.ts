@@ -24,6 +24,7 @@ describe("regression, survival, and diagnostic analysis architecture", () => {
     const coefficients = output.numericResults.coefficients as Record<string, Record<string, number>>;
 
     expect(output.executionStatus).toBe("Completed");
+    expect(output.reproductionStatus).toBe("Not Independently Reproduced");
     expect(coefficients.Intercept.estimate).toBeCloseTo(0.8, 6);
     expect(coefficients.x.estimate).toBeCloseTo(2, 6);
     expect(coefficients.Intercept.standardError).toBeCloseTo(0.4, 6);
@@ -42,6 +43,7 @@ describe("regression, survival, and diagnostic analysis architecture", () => {
     const coefficients = output.numericResults.coefficients as Record<string, Record<string, number>>;
 
     expect(output.executionStatus).toBe("Completed");
+    expect(output.reproductionStatus).toBe("Not Independently Reproduced");
     expect(coefficients.Intercept.estimate).toBeCloseTo(-1.516205, 5);
     expect(coefficients.x.estimate).toBeCloseTo(0.433201, 5);
     expect(coefficients.x.oddsRatio).toBeCloseTo(1.542187, 5);
@@ -59,7 +61,7 @@ describe("regression, survival, and diagnostic analysis architecture", () => {
     expect(singular.pValues).toEqual([]);
     expect(singular.numericResults.reason).toContain("singular");
 
-    const separatedRows = [0, 1, 2, 3, 4, 5].map((x) => ({ x, y: x < 3 ? 0 : 1 }));
+    const separatedRows = [0, 1, 2, 3, 4, 5, 6, 7].map((x) => ({ x, y: x < 4 ? 0 : 1 }));
     const separatedPlan = plan("binary-logistic-regression", "y", ["x"]);
     const separated = executeRegisteredAnalysisMethod("binary-logistic-regression", { dataset: dataset(separatedRows), plan: separatedPlan });
     expect(separated.executionStatus).toBe("Failed");
@@ -75,6 +77,13 @@ describe("regression, survival, and diagnostic analysis architecture", () => {
     expect(output.numericResults.reason).toContain("classes 0 and 1");
   });
 
+  it("rejects truncated, missing or multivariable legacy data rather than silently dropping",()=>{
+    const rows=[0,0,1,0,1,1,0,1].map((y,x)=>({x,y}));
+    const p=plan("binary-logistic-regression","y",["x"]);
+    expect(executeRegisteredAnalysisMethod(p.statisticalMethod,{dataset:{...dataset(rows),recordCount:99},plan:p}).executionStatus).toBe("Failed");
+    expect(executeRegisteredAnalysisMethod(p.statisticalMethod,{dataset:dataset(rows.map((r,i)=>({...r,x:i===0?null:r.x}))),plan:p}).executionStatus).toBe("Failed");
+    expect(executeRegisteredAnalysisMethod(p.statisticalMethod,{dataset:dataset(rows.map(r=>({...r,z:r.x+1}))),plan:{...p,predictorVariables:["x","z"]}}).executionStatus).toBe("Failed");
+  });
   it("makes every enabled method executable and every planned/unavailable method visibly non-executable", () => {
     const methods = analysisMethodRegistry.list();
     const enabled = methods.filter((method) => method.availability === "Enabled");
@@ -82,7 +91,7 @@ describe("regression, survival, and diagnostic analysis architecture", () => {
     expect(enabled.length).toBeGreaterThan(0);
     expect(enabled.every((method) => typeof method.execute === "function" && method.reproducibility.deterministic)).toBe(true);
     expect(disabled.map((method) => method.id)).toEqual(expect.arrayContaining([
-      "poisson-regression", "negative-binomial-regression", "kaplan-meier", "cox-proportional-hazards",
+      "multiple-linear-regression", "multiple-logistic-regression", "poisson-regression", "negative-binomial-regression", "kaplan-meier", "cox-proportional-hazards",
       "diagnostic-sensitivity-specificity", "diagnostic-roc-auc",
     ]));
     disabled.forEach((method) => {

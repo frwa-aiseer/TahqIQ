@@ -114,3 +114,22 @@ describe("R13c1 independently calculated SciPy simple OLS",()=>{
  const nullSlope=linearRegressionGoverned([1,2,2,1],[-2,-1,1,2]);expect(nullSlope.slope).toBe(0);expect(nullSlope.pValue).toBe(1);
  });
 });
+
+import {logisticRegressionGoverned} from "../lib/governedStatistics";
+describe("R13c2 independent SciPy Bernoulli MLE goldens",()=>{
+ it("matches independently solved likelihood score, Hessian, Wald probability, CI and odds ratio",()=>{
+  const x=[0,1,2,3,4,5,6,7],y=[0,0,1,0,1,1,0,1],r=logisticRegressionGoverned(y,x);
+  expect(r.slope).toBeCloseTo(.4332014766600124,10);expect(r.intercept).toBeCloseTo(-1.5162051683100435,10);
+  expect(r.coefficients.slope.standardError).toBeCloseTo(.3748657065529388,10);expect(r.coefficients.intercept.standardError).toBeCloseTo(1.5295259755948365,10);
+  expect(r.pValue).toBeCloseTo(.2478375309823757,10);expect(r.logLikelihood).toBeCloseTo(-4.734619357779948,10);
+  expect(r.coefficients.slope.ciLower).toBeCloseTo(-.3015218072229082,10);expect(r.coefficients.slope.ciUpper).toBeCloseTo(1.167924760542933,10);expect(r.coefficients.slope.oddsRatio).toBeCloseTo(1.5421869040684044,10);
+  expect(logisticRegressionGoverned(y,x)).toEqual(r);expect(logisticRegressionGoverned(y.map(v=>1-v),x).slope).toBeCloseTo(-r.slope,10);
+  expect(logisticRegressionGoverned(y,x.map(v=>v+1e6)).slope).toBeCloseTo(r.slope,10);
+ });
+ it("rejects invalid classes, separation, quasi-separation, constant, missing or undersized inputs; legitimate null slope",()=>{
+  const y=[0,0,0,0,1,1,1,1];
+  for(const x of [[0,1,2,3,4,5,6,7],[0,1,2,3,3,4,5,6],[1,1,1,1,1,1,1,1],[0,1,2,NaN,4,5,6,7],[0,1,2,3,4,5,6]])expect(()=>logisticRegressionGoverned(y,x)).toThrow();
+  expect(()=>logisticRegressionGoverned([0,0,0,0,1,1,1,2],[0,1,2,3,4,5,6,7])).toThrow();
+  const r=logisticRegressionGoverned([0,1,1,0,0,1,1,0],[0,0,1,1,2,2,3,3]);expect(r.slope).toBe(0);expect(r.pValue).toBe(1);
+ });
+});

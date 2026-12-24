@@ -267,3 +267,58 @@ export function linearRegressionGoverned(y:number[],x:number[]){
  if(![...Object.values(result).filter(v=>typeof v==="number"),...Object.values(slopeResult),...Object.values(interceptResult)].every(v=>typeof v==="number"&&Number.isFinite(v)))throw Error("OLS model contains nonfinite output.");
  return result;
 }
+
+export const LOGISTIC_METHOD="binary-logistic-regression";
+export const LOGISTIC_VERSION="logistic-centered-mle-wald-v1";
+/** Bounded unpenalized Bernoulli MLE, one numeric predictor and intercept. */
+export function logisticRegressionGoverned(y:number[],x:number[]){
+ const n=y.length;
+ if(n<8||n>1000||x.length!==n||x.some(v=>!Number.isFinite(v)||Math.abs(v)>1e12)||y.some(v=>v!==0&&v!==1))throw Error("Logistic regression requires 8–1000 complete bounded numeric rows and strictly numeric classes 0 and 1.");
+ const events=y.reduce((s,v)=>s+v,0),nonEvents=n-events;
+ if(events<3||nonEvents<3)throw Error("Both numeric classes 0 and 1 need at least three observations.");
+ const x0=x.filter((_,i)=>y[i]===0),x1=x.filter((_,i)=>y[i]===1);
+ if(Math.max(...x0)<=Math.min(...x1)||Math.max(...x1)<=Math.min(...x0))throw Error("Complete or quasi-complete separation; finite unpenalized MLE unavailable.");
+ const mx=x.reduce((s,v)=>s+v,0)/n,sd=Math.sqrt(x.reduce((s,v)=>s+(v-mx)**2,0)/n);
+ if(!Number.isFinite(sd)||sd<=Number.EPSILON*128*Math.max(1,Math.abs(mx)))throw Error("Constant or numerically unresolved predictor.");
+ const u=x.map(v=>(v-mx)/sd);
+ const softplus=(v:number)=>Math.max(0,v)+Math.log1p(Math.exp(-Math.abs(v)));
+ const evaluate=(a:number,b:number)=>{
+  let ll=0,sa=0,sb=0,h00=0,h01=0,h11=0;
+  for(let i=0;i<n;i++){
+   const eta=a+b*u[i],e=Math.exp(-Math.abs(eta)),p=eta>=0?1/(1+e):e/(1+e),w=e/(1+e)**2;
+   // Signed score avoids cancellation at very high positive logits.
+   const residual=y[i]===1?(eta>=0?e/(1+e):1-p):-p;
+   ll-=softplus(y[i]===1?-eta:eta);sa+=residual;sb+=residual*u[i];h00+=w;h01+=w*u[i];h11+=w*u[i]*u[i];
+  }
+  const det=h00*h11-h01*h01;
+  if(!(h00>0&&h11>0&&det>h00*h11*1e-12&&Number.isFinite(det)))throw Error("Rank-deficient or ill-conditioned information matrix.");
+  return {ll,sa,sb,i00:h11/det,i01:-h01/det,i11:h00/det};
+ };
+ let a=Math.log(events/nonEvents),b=0,iterations=0,converged=false;
+ for(let i=0;i<100;i++){
+  const e=evaluate(a,b),da=e.i00*e.sa+e.i01*e.sb,db=e.i01*e.sa+e.i11*e.sb;
+  if(Math.max(Math.abs(da),Math.abs(db))<1e-9&&Math.max(Math.abs(e.sa),Math.abs(e.sb))<1e-8){converged=true;break;}
+  const directional=e.sa*da+e.sb*db;
+  if(!(directional>0&&Number.isFinite(directional)))throw Error("Unstable logistic Newton direction.");
+  let accepted=false;
+  for(let step=1;step>=2**-30;step/=2){
+   const na=a+step*da,nb=b+step*db;
+   if(Math.max(Math.abs(na),Math.abs(nb))>100)continue;
+   let trial;try{trial=evaluate(na,nb);}catch{continue;}
+   if(trial.ll>=e.ll+Math.max(0,1e-4*step*directional-1e-13)){a=na;b=nb;iterations++;accepted=true;break;}
+  }
+  if(!accepted)throw Error("Logistic line search failed; no stable finite MLE reported.");
+ }
+ if(!converged)throw Error("Logistic maximum likelihood did not converge within 100 iterations.");
+ const e=evaluate(a,b),k=mx/sd,slope=b/sd,intercept=a-k*b;
+ const critical=1.959963984540054,coefficient=(estimate:number,se:number)=>{
+  const z=estimate/se,pValue=gammaUpperRegularized(.5,z*z/2),ciLower=estimate-critical*se,ciUpper=estimate+critical*se;
+  const or=[estimate,ciLower,ciUpper].map(v=>Math.exp(v));
+  if(![estimate,se,z,pValue,ciLower,ciUpper].every(Number.isFinite)||se<=0)throw Error("Invalid logistic coefficient inference.");
+  return {estimate,standardError:se,z,pValue,ciLower,ciUpper,oddsRatio:or.every(v=>Number.isFinite(v)&&v>0)?or[0]:null,oddsRatioCiLower:or.every(v=>Number.isFinite(v)&&v>0)?or[1]:null,oddsRatioCiUpper:or.every(v=>Number.isFinite(v)&&v>0)?or[2]:null};
+ };
+ const slopeResult=coefficient(slope,Math.sqrt(e.i11)/sd),interceptResult=coefficient(intercept,Math.sqrt(e.i00-2*k*e.i01+k*k*e.i11));
+ const nullLogLikelihood=events*Math.log(events/n)+nonEvents*Math.log(nonEvents/n);
+ if(e.ll<nullLogLikelihood-1e-10||!Number.isFinite(e.ll)||e.ll>=0)throw Error("Invalid fitted log likelihood.");
+ return {n,events,nonEvents,slope,intercept,iterations,converged:true,logLikelihood:e.ll,nullLogLikelihood,deviance:-2*e.ll,mcfaddenPseudoRSquared:Math.max(0,1-e.ll/nullLogLikelihood),coefficients:{intercept:interceptResult,slope:slopeResult},pValue:slopeResult.pValue};
+}

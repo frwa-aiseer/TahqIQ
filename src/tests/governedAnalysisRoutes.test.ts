@@ -235,7 +235,7 @@ describe("R13a exact paired and omnibus governed results",()=>{
   await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw synthetic input approval"});await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow();
  });
  it("blocks unsupported legacy registry methods, malformed matched input, degenerate execution and wrong project",async()=>{
-  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["logistic-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
+  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["cox-proportional-hazards"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
   p.analysisPlans[0].statisticalMethod="paired-t";const proposal=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,2\n2,3"});
   await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed paired inputs"});expect((await executeAnalysis(f.ctx,{id:proposal.id})).status).toBe("failed");
   await expect(executeAnalysis({...f.ctx,projectId:"wrong"},{id:proposal.id})).rejects.toThrow(/owner/);
@@ -298,6 +298,19 @@ describe("R13c1 bounded exact governed OLS",()=>{
  const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("completed");expect((r.result as any).numericResults.slope).toBeCloseTo(1.8214285714285714,12);expect((r.result as any).predictorColumns).toEqual(["group"]);
  expect((await executeAnalysis(f.ctx,{id:p.id})).replayed).toBe(true);
  const review=await reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic only"});expect(review.review.manuscriptApproved).toBe(false);
+ await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw"});await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+ });
+});
+
+describe("R13c2 governed binary logistic",()=>{
+ it("requires numeric binary outcome, exact input approval, current result and separate review",async()=>{
+ const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod="binary-logistic-regression";
+ const csv="score,group\n0,0\n0,1\n1,2\n0,3\n1,4\n1,5\n0,6\n1,7";
+ await expect(proposeAnalysis(f.ctx,{...f.body,csv:csv.replace("0,0","2,0")})).rejects.toThrow(/binary/i);
+ const p=await proposeAnalysis(f.ctx,{...f.body,csv});expect(p.version).toBe("logistic-centered-mle-wald-v1");await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+ await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic exact"});
+ const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("completed");expect((r.result as any).numericResults.slope).toBeCloseTo(.4332014766600124,10);
+ expect((await executeAnalysis(f.ctx,{id:p.id})).replayed).toBe(true);expect((await reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic only"})).review.manuscriptApproved).toBe(false);
  await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw"});await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
  });
 });

@@ -303,7 +303,8 @@ with sync_playwright() as pw:
             ("plan-wilcoxon-uat","first,second\n0,0\n1,0\n0,1\n2,0\n0,2\n3,0","w",5,.6875,"Wilcoxon"),
             ("plan-kruskal-uat","score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C","h",9.641081081081081,.008062427891900086,"Kruskal"),
             ("plan-repeated-uat","c1,c2,c3\n2,4,8\n3,5,9\n4,5,7\n5,9,12\n6,8,10\n5,7,14\n4,8,11","f",46.439306358381494,3.2222470005770324e-05,"Greenhouse–Geisser"),
-            ("plan-linear-uat","y,x\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8","slope",1.8214285714285714,.00011154473548546526,"ordinary least squares")]:
+            ("plan-linear-uat","y,x\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8","slope",1.8214285714285714,.00011154473548546526,"ordinary least squares"),
+            ("plan-logistic-uat","y,x\n0,0\n0,1\n1,2\n0,3\n1,4\n1,5\n0,6\n1,7","slope",.4332014766600124,.2478375309823757,"binary logistic regression")]:
             stats.get_by_label("Persisted analysis plan").select_option(planid)
             stats.get_by_label("CSV file").set_input_files({"name":planid+".csv","mimeType":"text/csv","buffer":csv.encode()})
             stats.get_by_label("Data origin").select_option("Synthetic")
@@ -337,6 +338,9 @@ with sync_playwright() as pw:
             if planid=="plan-linear-uat":
                 assert "numeric predictor (intercept included)" in mp["assembly"]["text"] and "grouping variable" not in mp["assembly"]["text"]
                 assert abs(nr["result"]["numericResults"]["coefficients"]["slope"]["ciLower"]-1.3211060572260465)<1e-9
+            if planid=="plan-logistic-uat":
+                assert "numeric predictor (intercept included)" in mp["assembly"]["text"] and "grouping variable" not in mp["assembly"]["text"]
+                assert abs(nr["result"]["numericResults"]["coefficients"]["slope"]["oddsRatio"]-1.5421869040684044)<1e-9
             api(b,OWNER,"analysis/execute",{"id":run_id},403)
             check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
             stats.get_by_role("button",name="Start separate proposal").click()
