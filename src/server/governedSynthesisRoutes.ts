@@ -1,3 +1,4 @@
+import {resolvePublicationQualitativeDraft} from "./governedQualitativeDraftRoutes";
 import type {ProjectState} from "../types";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowTransaction,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead,type DraftHead} from "./publicationDraftHeads";
@@ -32,7 +33,7 @@ function kindFor(title:string):DependencyKind|null{
  const n=normalize(title);
  if(n==="introduction")return "Introduction";
  if(["methods","materials and methods","methodology"].includes(n))return "Methods";
- if(n==="results")return "Results";
+ if(["results","findings","qualitative findings"].includes(n))return "Results";
  return kindNames.find(k=>normalize(k)===n)||null;
 }
 async function project(ctx:Context,tx:WorkflowTransaction){
@@ -74,6 +75,11 @@ async function resolveDependency(ctx:Context,tx:WorkflowTransaction,p:ProjectSta
   if(d.sectionId!==s.id)return fail("Introduction head belongs to other section.");
   wording=d.text;limitations=d.limitations;reviewDigest=r.reviewDigest;origins=["Reviewed literature claims; registry/evidence validity rechecked."];
   basis=[{sectionId:s.id,kind,draftId:h.draftId,draftDigest:h.draftDigest,reviewDigest,citations:d.citations.map(c=>({...c})),links:d.spans.map(x=>({claimId:x.claimId,claimDigest:x.claimDigest,claimProposalId:x.claimProposalId,citationLabels:x.citationLabels,directEvidence:x.directEvidence.map(safeEvidence),contextEvidence:x.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}))}];
+ }else if((kind==="Methods"||kind==="Results")&&h.kind===kind&&h.draftId.startsWith("qualdraft-")){
+  const r=await resolvePublicationQualitativeDraft(ctx,tx,h.draftId,h.draftDigest),d=r.draft;
+  if(d.assembly.sectionId!==s.id||d.assembly.kind!==kind)return fail("Qualitative dependency belongs to another section.");
+  wording=d.assembly.text;limitations=d.assembly.limitations;reviewDigest=r.reviewDigest;origins=d.assembly.origins;
+  basis=[{sectionId:s.id,kind,draftId:h.draftId,draftDigest:h.draftDigest,reviewDigest,citations:[],links:[d.assembly.links]}];
  }else if(kind==="Methods"&&h.kind==="Methods"){
   const r=await resolvePublicationMethodsDraft(ctx,tx,h.draftId,h.draftDigest),d=r.draft;
   if(d.assembly.sectionId!==s.id)return fail("Methods head belongs to other section.");
@@ -97,7 +103,10 @@ type Selection={sectionId:string;excerptIndex:number;excerptDigest:string};
 async function candidates(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind:Kind,timestamp:string,cache=new Map<string,Dependency>()){
  const section=sectionFor(p,kind);
  if(section.state==="Locked"||section.status==="Approved")return fail("Exact unlocked downstream section required.");
- const list:Dependency[]=[];for(const k of deps[kind])list.push(await resolveDependency(ctx,tx,p,k,timestamp,cache));return {section,list};
+ const list:Dependency[]=[];for(const k of deps[kind])list.push(await resolveDependency(ctx,tx,p,k,timestamp,cache));
+ if(p.projectType==="Original qualitative research"){const links=list.flatMap(x=>x.basis).filter(b=>b.kind==="Methods"||b.kind==="Results").flatMap(b=>b.links) as any[];
+  if(!links.length||links.some(x=>typeof x.qualitativeBinding!=="string")||new Set(links.map(x=>x.qualitativeBinding)).size!==1)return fail("Qualitative Methods and Findings must share the exact reviewed question, protocol and coding receipt.");}
+ return {section,list};
 }
 function dedupBasis(list:Dependency[]){const m=new Map<string,Basis>();for(const d of list)for(const b of d.basis){const old=m.get(b.sectionId);if(old&&digest(old)!==digest(b))return fail("Conflicting transitive source dependency.");m.set(b.sectionId,b);}return [...m.values()].sort((a,b)=>a.sectionId.localeCompare(b.sectionId));}
 async function assemble(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind:Kind,selected:Selection[],timestamp:string,cache=new Map<string,Dependency>()){

@@ -9,7 +9,7 @@ export async function readPublicationDraftHead(ctx:DraftHeadScope,tx:WorkflowTra
  if(raw===null)return null;
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return error("Latest draft pointer invalid.");
  const h=raw as DraftHead;
- if(h.projectId!==ctx.projectId||h.sectionId!==sectionId||h.actorUid!==ctx.actor.uid||h.actorEmail!==ctx.actor.email||!["Literature","Results","Methods","Discussion","Conclusion","Abstract"].includes(h.kind)||! /^(draft|resultdraft|methoddraft|synthesisdraft)-[a-f0-9]{48}$/.test(h.draftId)||! /^[a-f0-9]{64}$/.test(h.draftDigest)||typeof h.createdAt!=="string")return error("Latest draft pointer scope or integrity invalid.");
+ if(h.projectId!==ctx.projectId||h.sectionId!==sectionId||h.actorUid!==ctx.actor.uid||h.actorEmail!==ctx.actor.email||!["Literature","Results","Methods","Discussion","Conclusion","Abstract"].includes(h.kind)||! /^(draft|resultdraft|methoddraft|synthesisdraft|qualdraft)-[a-f0-9]{48}$/.test(h.draftId)||! /^[a-f0-9]{64}$/.test(h.draftDigest)||typeof h.createdAt!=="string")return error("Latest draft pointer scope or integrity invalid.");
  return h;
 }
 export function setPublicationDraftHead(ctx:DraftHeadScope,tx:WorkflowTransaction,sectionId:string,kind:DraftHead["kind"],draftId:string,draftDigest:string,createdAt:string,previous:DraftHead|null){

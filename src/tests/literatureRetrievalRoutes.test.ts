@@ -21,12 +21,12 @@ class Store implements AtomicWorkflowStore {
     this.tail = result.catch(() => undefined); return result;
   }
 }
-async function fixture() {
+async function fixture(qualitative=false) {
   const store = new Store();
   const projectId = "p1";
   const actor = { uid: "owner", email: "owner@example.org", role: "Owner" as const };
   const ctx = { projectId, actor, store };
-  const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:"Systematic review", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public"}] };
+  const project = { id: projectId, ownerUid: actor.uid, members: { owner: "Owner", collaborator: "Co-author" }, dataSensitivity:"Public", discipline:"Agronomy", projectType:qualitative?"Original qualitative research":"Systematic review", researchQuestions:[{id:"q1",question:"What is the crop response to irrigation?",isApproved:true,approvalDate:"2026-01-01",dataSensitivity:"Public",...(qualitative?{approvedByUid:actor.uid}:{})}] };
   store.docs.set("projects/p1", project);
   const proposal = await runSearchStrategyAgent(projectId, {projectId,researchQuestion:project.researchQuestions[0].question,field:project.discipline,studyType:project.projectType,existingKeywords:[],providers:["Crossref","OpenAlex"],filters:{maxResultsPerProvider:5}}, {
     attribution:{provider:"synthetic",model:"fixture",promptVersion:"test"},propose:async()=>({concepts:[{concept:"irrigation",synonyms:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:[],exclusionConcepts:[],ambiguities:[]})
@@ -184,8 +184,8 @@ it("records disposition of a sealed project without altering its trusted digest 
   expect(hashPrivilegedState(persisted as unknown as ProjectState)).toBe(integrity.digest);
 });
 
-async function importFixture(sealed=false,extended=false){
-  const f=await fixture();
+async function importFixture(sealed=false,extended=false,qualitative=false){
+  const f=await fixture(qualitative);
   const state={...f.project,version:1,sources:[],ethicsInfo:{approvalRequired:false,consentObtained:false},claims:[],authors:[],datasets:[],analysisOutputs:[],sections:[{id:"intro",title:"Introduction",order:1,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"discussion",title:"Discussion",order:5,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"},{id:"results",title:"Results",order:4,version:1,state:"Draft",status:"Drafting",content:"",citationIds:[],currentWordCount:0,lastEditedBy:"owner",lastEditedTimestamp:"2026-01-01"}],submissionState:"Draft"};
   if(extended){
    state.sections.find(x=>x.id==="intro")!.order=2;
@@ -257,8 +257,8 @@ it("does not merge the same title when stable DOI differs",async()=>{
   expect((f.store.docs.get("projects/p1")?.sources as any[])[0]).toEqual(existing);
 });
 
-async function corpusFixture(extended=false){
-  const f=await importFixture(false,extended);await f.review();await importReviewedLiterature(f.ctx,f.body);
+async function corpusFixture(extended=false,qualitative=false){
+  const f=await importFixture(false,extended,qualitative);await f.review();await importReviewedLiterature(f.ctx,f.body);
   const content="Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.";
   const bytes=Buffer.from(content,"utf8");
   const payload={...f.request,sourceId:f.id,documentVersion:"v1",filename:"author-copy.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Author retained manuscript rights",confirmedRights:true,confirmedSourceMatch:true};
@@ -383,8 +383,8 @@ it.skipIf(process.platform!=="linux" || process.arch!=="x64")("PDF upload author
 const registryRecord={DOI:"10.1234/example",title:["Synthetic provider response"],author:[{family:"Example",given:"A."}],published:{"date-parts":[[2024]]},"container-title":["Synthetic journal"],relation:{},"update-to":[]};
 const registryMock=(record:Record<string,unknown>=registryRecord)=>vi.fn(async()=>new Response(JSON.stringify({message:record}),{status:200}));
 function checkInput(f:Pick<Awaited<ReturnType<typeof corpusFixture>>,"request"|"id">,key="fixture-check-1"){return {...f.request,sourceId:f.id,checkKey:key,confirmedPublicRegistryLookup:true};}
-async function approvedRegistryFixture(extended=false){
-  const f=await corpusFixture(extended),mock=registryMock();
+async function approvedRegistryFixture(extended=false,qualitative=false){
+  const f=await corpusFixture(extended,qualitative),mock=registryMock();
   const checked=await checkGovernedSourceRegistry(f.ctx,checkInput(f),mock as unknown as typeof fetch);
   expect((f.store.docs.get("projects/p1")?.sources as any[])[0].verificationState).toBe("Unverified");
   const approve={...f.request,sourceId:f.id,checkId:checked.checkId,confirmedIdentity:true,rationale:"Reviewed exact immutable bibliographic identity",expectedVersion:2,expectedRevision:1};
@@ -472,8 +472,8 @@ it("R03c import preserves v2 verified source seal, audit ancestry and exact exis
   const after=f.store.docs.get("projects/p1") as unknown as ProjectState;expect(after.sources[0]).toEqual(before.sources[0]);expect(after.sources[1].verificationState).toBe("Unverified");expect(after.trustedTransitionIntegrity).toMatchObject({schemaVersion:2,revision:3});expect(validateTrustedTransitionIntegrity(after).valid).toBe(true);
 });
 
-async function governedClaimFixture(extended=false){
-  const f=await approvedRegistryFixture(extended),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+async function governedClaimFixture(extended=false,qualitative=false){
+  const f=await approvedRegistryFixture(extended,qualitative),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
   const found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation fertilizer control",limit:5});
   const hits=found.results;expect(hits.length).toBe(2);const evidenceInputs:unknown[]=[], evidenceIds:string[]=[];
   for(let i=0;i<hits.length;i++){
@@ -546,8 +546,8 @@ it("known researcher-reported contradiction blocks same exact wording even if om
   await expect(decideGovernedClaim(f.ctx,decideBody(omitted.proposal.proposalId))).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });
 
-async function approvedDraftFixture(overrides:Record<string,unknown>={},extended=false){
- const f=await governedClaimFixture(extended);
+async function approvedDraftFixture(overrides:Record<string,unknown>={},extended=false,qualitative=false){
+ const f=await governedClaimFixture(extended,qualitative);
  const p=await proposeGovernedClaim(f.ctx,{...f.claimBody,...overrides});
  const approved=await decideGovernedClaim(f.ctx,decideBody(p.proposal.proposalId));
  const claimId=String((approved.disposition as Record<string,unknown>).claimId);
@@ -763,4 +763,24 @@ describe("governed downstream synthesis dependency chain",()=>{
   expect((await inspectSynthesisDraft(f.ctx,{draftId:c.d.draft.id})).current).toBe(false);
   await expect(listSynthesisInputs(f.ctx,{kind:"Abstract"})).rejects.toThrow(/contradiction/);
  });
+});
+
+
+import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,revokeQualitative} from "../server/governedQualitativeRoutes";
+import {previewQualitativeDraft,createQualitativeDraft,reviewQualitativeDraft} from "../server/governedQualitativeDraftRoutes";
+it("R10b recursively resolves reviewed qualitative Methods/Findings through six-section literature-grounded package and blocks revoked coding",async()=>{
+ const f=await approvedDraftFixture({},true,true),intro=await f.create();await reviewGovernedDraft(f.ctx,draftDecision(intro));
+ const p=f.store.docs.get("projects/p1")!;p.methodologyWorkspace={sourceMode:"Researcher Entered",reviewState:"Researcher Approved",researcherApproval:{approvedByUid:"owner",approvedAt:"2026-01-01"},fields:{...createBlankMethodologyFields(),design:"Researcher-reported thematic workflow",populationOrDataSource:"Synthetic statements",analysisPlan:"Manual coding and negative case review"}};
+ const v={expectedVersion:6,expectedRevision:5},corpus="Synthetic supportive description of irrigation.\nSynthetic conflicting observation of irrigation.";
+ const q=await proposeQualitative(f.ctx,{questionId:"q1",parentId:null,filename:"synthetic.txt",corpus,dataKind:"Synthetic",confirmedLawfulAndDeidentified:true,provenance:"Synthetic fixture",method:"Human thematic reading",codes:[{label:"Description",definition:"Artificial description"}]});
+ await approveQualitative(f.ctx,{id:q.receipt.id,corpusHash:q.receipt.corpusHash,planHash:q.receipt.planHash,confirmedExactInputs:true,confirmedRightsAndLimits:true,rationale:"Synthetic inputs reviewed."});
+ const coding=await codeQualitative(f.ctx,{id:q.receipt.id,assignments:[{passageId:"p1",codeIds:["c1"]},{passageId:"p2",codeIds:["c1"]}],themes:[{label:"Fictional responses",interpretation:"Contrasting artificial descriptions.",supportingPassageIds:["p1"],negativePassageIds:["p2"],negativeCaseRationale:"Opposing fixture retained."}],reflexiveMemo:"Human reading of fictional material.",limitations:"No empirical findings.",confirmedHumanCoding:true});
+ await reviewQualitative(f.ctx,{id:q.receipt.id,resultHash:coding.resultHash,decision:"Reviewed",confirmedExactCodingAndLimits:true,rationale:"Exact synthetic coding reviewed."});
+ const picked=[{sectionId:"intro",kind:"Literature",draftId:intro.draft.id,draftDigest:intro.draftDigest}];
+ for(const kind of ["Methods","Results"]){const ids={kind,sectionId:kind.toLowerCase(),receiptId:q.receipt.id},prev=await previewQualitativeDraft(f.ctx,ids),d=await createQualitativeDraft(f.ctx,{...ids,...v,inputDigest:prev.inputDigest,confirmedExactInputs:true,confirmedNoQuotesOrNewFindings:true,rationale:"Reviewed exact qualitative draft inputs.",draftKey:"qual-"+kind+"-fixture",parentDraftId:null});await reviewQualitativeDraft(f.ctx,{...v,draftId:d.draft.id,draftDigest:d.draftDigest,decision:"Reviewed",rationale:"Separate exact qualitative draft review.",confirmedExactDraft:true});picked.push({sectionId:d.draft.input.sectionId,kind,draftId:d.draft.id,draftDigest:d.draftDigest});}
+ let abstractId="";
+ for(const kind of ["Discussion","Conclusion","Abstract"]){const inputs=await listSynthesisInputs(f.ctx,{kind}),selections=inputs.dependencies.map(x=>({sectionId:x.sectionId,excerptIndex:x.excerpts[0].index,excerptDigest:x.excerpts[0].digest})),preview=await previewSynthesis(f.ctx,{kind,selections}),d=await createSynthesisDraft(f.ctx,{kind,selections,inputDigest:preview.inputDigest,authorChoice:preview.authorChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:"Exact qualitative excerpt selection reviewed.",draftKey:"qual-synth-"+kind,parentDraftId:null,...v});await reviewSynthesisDraft(f.ctx,{...draftDecision(d),rationale:"Reviewed exact qualitative downstream draft."});picked.push({sectionId:d.draft.sectionId,kind,draftId:d.draft.id,draftDigest:d.draftDigest});abstractId=d.draft.id;expect(d.draft.assembly.origins.join(" ")).toContain("Synthetic corpus only");}
+ const pkg=await createPublicationPackage(f.ctx,{packageKey:"qual-all-six-reviewed",selections:picked,profileId:null,confirmedDraftOnly:true,...v});expect(pkg.package.manifest.selectedSections.map(x=>x.kind)).toEqual(["Abstract","Literature","Methods","Results","Discussion","Conclusion"]);expect(pkg.package.manifest.publicationReady).toBe(false);expect(JSON.stringify(pkg.package)).not.toContain(corpus.split("\n")[0]);expect(pkg.package.manifest.blockers.some(x=>x.key==="synthetic-results")).toBe(true);
+ await reviewPublicationPackage(f.ctx,packageDecision(pkg));expect((await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).publicationReady).toBe(false);
+ await revokeQualitative(f.ctx,{id:q.receipt.id,rationale:"Synthetic correction"});expect((await inspectSynthesisDraft(f.ctx,{draftId:abstractId})).current).toBe(false);await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
 });

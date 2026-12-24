@@ -118,3 +118,16 @@ export async function revokeQualitative(c:Context,b:unknown){
  if(!exact(b,["id","rationale"])||!text(b.rationale))return fail("Revocation rationale required.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{const {r}=await load(c,t,id(b.id),true),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),old=await t.get(base+"/decisions/revocation");if(!validApproval(a,r))return fail("No exact approval to revoke.");if(old)return {status:"revoked",replayed:true};t.create(base+"/decisions/revocation",{id:r.id,projectId:c.projectId,actorUid:c.actor.uid,actorEmail:c.actor.email!,rationale:b.rationale,revokedAt:new Date().toISOString()});return {status:"revoked",replayed:false};});
 }
+
+// R10b internal server-only resolver; raw excerpts never cross the manuscript boundary.
+export async function resolveReviewedQualitative(c:Context,t:WorkflowTransaction,receiptId:string){
+ const {r}=await load(c,t,id(receiptId)),base=path(c,r.id),a=await t.get(base+"/decisions/approval"),o=await t.get(base+"/decisions/result"),review=await t.get(base+"/decisions/review");
+ if(!validApproval(a,r)||!obj(o)||!obj(o.result)||o.actorUid!==c.actor.uid||o.resultHash!==digest(o.result)||!obj(review)||review.id!==r.id||review.projectId!==c.projectId||review.actorUid!==c.actor.uid||review.actorEmail!==c.actor.email||review.resultHash!==o.resultHash||review.decision!=="Reviewed"||review.manuscriptApproved!==false||!text(review.rationale)||!text(review.reviewedAt))return fail("Current exact separately Reviewed qualitative coding is required.");
+ const result=o.result as unknown as ReturnType<typeof assemble>;
+ if(!Array.isArray(result.assignments)||!Array.isArray(result.themes))return fail("Stored coding structure invalid.");
+ const recalculated=assemble(r,{assignments:result.assignments.map(x=>({passageId:x.passageId,codeIds:x.codeIds})),themes:result.themes.map(x=>({label:x.label,interpretation:x.interpretation,supportingPassageIds:x.supportingPassages.map(p=>p.id),negativePassageIds:x.negativePassages.map(p=>p.id),negativeCaseRationale:x.negativeCaseRationale})),reflexiveMemo:result.reflexiveMemo,limitations:result.limitations});
+ if(digest(recalculated)!==o.resultHash)return fail("Exact stored coding no longer matches bound corpus/codebook.");
+ const locator=(p:Passage)=>({passageId:p.id,line:p.line,start:p.start,end:p.end,sha256:p.sha256});
+ const binding={receiptId:r.id,questionId:r.questionId,questionDigest:r.questionDigest,corpusHash:r.corpusHash,planHash:r.planHash,codebookVersionParentId:r.parentId,approvalDigest:digest(a),resultHash:o.resultHash,reviewDigest:digest(review),dataKind:r.dataKind,version:r.version,offsetConvention:"UTF-16 code-unit offsets, end exclusive",themes:result.themes.map((x,i)=>({themeId:"Q"+(i+1),support:x.supportingPassages.map(locator),negative:x.negativePassages.map(locator)}))};
+ return {binding,method:r.method,codebook:r.codebook,themes:result.themes.map((x,i)=>({themeId:"Q"+(i+1),label:x.label,interpretation:x.interpretation,negativeCaseRationale:x.negativeCaseRationale})),reflexiveMemo:String(result.reflexiveMemo),limitations:String(result.limitations),corpusLines:passages(r.corpus).map(p=>p.text)};
+}
