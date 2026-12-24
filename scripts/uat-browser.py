@@ -526,6 +526,7 @@ with sync_playwright() as pw:
             expect(a.get_by_text(re.compile(r"Demo batch unavailable: 0 of \d+ requested sections generated"))).to_be_visible(timeout=30000)
             a.get_by_role("button",name=re.compile("Evidence-Grounded Section Draft")).click()
             expect(a.get_by_text("Demo section AI drafting is unavailable.",exact=False)).to_be_visible(timeout=30000)
+            check("obsolete client AI proposal disposition dialog and acceptance controls absent after blocked demo actions",a.get_by_role("button",name=re.compile("Accept (AI )?Proposal|Edit then Accept|Edit & Accept",re.I)).count()==0 and a.get_by_role("dialog").count()==0)
             # Synthetic demonstration section state only, never a real manuscript approval.
             for target in ["Draft","Under Review"]:
                 btn=a.get_by_role("button",name="Advance to '"+target+"'",exact=True)

@@ -1,11 +1,9 @@
 import {OperationFeedback} from "../OperationFeedback";
 import {summarizeOperationBatch,safeOperationMessage,type OperationState} from "../../lib/operationState";
 import React, { useState } from "react";
-import { ManuscriptSection, SourceRecord, CSLStyleOption, TargetOutlet, ProjectState, SectionState, AiLedgerEvent } from "../../types";
+import { ManuscriptSection, SourceRecord, CSLStyleOption, TargetOutlet, ProjectState, SectionState } from "../../types";
 import { performStateTransition, SECTION_TRANSITIONS } from "../../lib/stateMachines";
 import { ApprovalModal } from "../ApprovalModal";
-import { AiProposalModal } from "../AiProposalModal";
-import { validateAiGeneratedProse, AIValidationResult, isAnalysisOutputApproved } from "../../lib/aiValidationService";
 import { useAuth } from "../../context/AuthContext";
 import { formatInTextCitation, formatBibliographyEntry, CSL_STYLES } from "../../lib/cslStyles";
 import { applyToneAndComplexity } from "../../lib/manuscriptTone";
@@ -71,7 +69,6 @@ interface WritingStudioViewProps {
   project: ProjectState;
   onUpdateSection: (updated: ManuscriptSection) => void;
   onChangeCslStyle: (styleId: CSLStyleOption["id"]) => void;
-  onUpdateProject?: (updatedProject: ProjectState) => void;
 }
 
 export const WritingStudioView: React.FC<WritingStudioViewProps> = props=>props.project.isDemoProject?<DemoWritingStudioView {...props}/>:<p role="status">Legacy direct insertion disabled. Use the exact governed manuscript drafts and current server receipts.</p>;
@@ -83,7 +80,6 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
   project,
   onUpdateSection,
   onChangeCslStyle,
-  onUpdateProject,
 }) => {
   const { user } = useAuth();
   const [selectedSectionId, setSelectedSectionId] = useState<string>(sections[0]?.id || "");
@@ -247,68 +243,6 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
     }
   };
 
-  // Phase 6 AI Proposal Modal State
-  const [aiProposalState, setAiProposalState] = useState<{
-    isOpen: boolean;
-    title: string;
-    featureUsed: string;
-    targetSection: ManuscriptSection | null;
-    proposedContent: string;
-    groundingStatus: AIValidationResult;
-    model?: string;
-    promptVersion?: string;
-  }>({
-    isOpen: false,
-    title: "",
-    featureUsed: "",
-      targetSection: null,
-      proposedContent: "",
-      model: undefined,
-      promptVersion: undefined,
-      groundingStatus: {
-      valid: true,
-      groundedCitations: [],
-      ungroundedCitations: [],
-      groundedNumbers: [],
-      ungroundedNumbers: [],
-      missingPlaceholders: [],
-    },
-  });
-
-  const logLedgerEvent = (
-    secTitle: string,
-    decision: "Accepted" | "Edited" | "Rejected",
-    summary: string
-  ) => {
-    if (!onUpdateProject) return;
-    const newEvent: AiLedgerEvent = {
-      id: `ledger-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      timestamp: new Date().toISOString(),
-      userEmail: user?.email || "Not available",
-      featureUsed: "Evidence-First Section Drafting",
-      manuscriptSection: secTitle,
-      model: aiProposalState.model || "Not available — server attribution was not attached",
-      promptVersion: aiProposalState.promptVersion || "Not available — server attribution was not attached",
-      inputSourcesUsed: sources.map((s) => s.id),
-      generatedSummary: summary,
-      userDecision: decision,
-      creditRoleAssigned: "Writing - original draft",
-    };
-
-    const updatedLedger = [...(project.aiLedger || []), newEvent];
-    onUpdateProject({
-      ...project,
-      aiLedger: updatedLedger,
-      aiLedgerIntegrity: {
-        status: "Incomplete",
-        assessedAt: new Date().toISOString(),
-        assessedByUid: user?.uid || "Not available",
-        rationale: "The server AiGateway records generation events; reconciliation with this legacy project decision ledger remains incomplete.",
-        knownBypassPaths: [],
-      },
-    });
-  };
-
   const handleExpandCurrentSection = async () => {
     if (!currentSection) return;
     await triggerAiDraftProposal(currentSection);
@@ -324,47 +258,6 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
     // The legacy freeform route is intentionally deny-only. A demonstration must
     // not invoke a real model, fabricate a proposal or alter a manuscript.
     setIsExpanding(false);setDraftState("Not Configured");setDraftNotice("Demo section AI drafting is unavailable. Existing synthetic content is unchanged; use governed exact-evidence drafting for a saved project.");
-  };
-
-  const handleAcceptProposal = () => {
-    if (!aiProposalState.targetSection) return;
-    const words = aiProposalState.proposedContent.trim().split(/\s+/).filter(Boolean).length;
-    const updated: ManuscriptSection = {
-      ...aiProposalState.targetSection,
-      content: aiProposalState.proposedContent,
-      currentWordCount: words,
-      status: "AI Suggested",
-      state: "AI Suggested",
-      lastEditedTimestamp: new Date().toISOString(),
-    };
-
-    onUpdateSection(updated);
-    logLedgerEvent(aiProposalState.targetSection.title, "Accepted", `Accepted AI proposal for ${aiProposalState.targetSection.title}`);
-    setAiProposalState((prev) => ({ ...prev, isOpen: false }));
-  };
-
-  const handleEditAndAcceptProposal = (editedText: string) => {
-    if (!aiProposalState.targetSection) return;
-    const words = editedText.trim().split(/\s+/).filter(Boolean).length;
-    const updated: ManuscriptSection = {
-      ...aiProposalState.targetSection,
-      content: editedText,
-      currentWordCount: words,
-      status: "AI Suggested",
-      state: "AI Suggested",
-      lastEditedTimestamp: new Date().toISOString(),
-    };
-
-    onUpdateSection(updated);
-    logLedgerEvent(aiProposalState.targetSection.title, "Edited", `Researcher edited and accepted AI proposal for ${aiProposalState.targetSection.title}`);
-    setAiProposalState((prev) => ({ ...prev, isOpen: false }));
-  };
-
-  const handleRejectProposal = () => {
-    if (aiProposalState.targetSection) {
-      logLedgerEvent(aiProposalState.targetSection.title, "Rejected", `Rejected AI proposal for ${aiProposalState.targetSection.title}`);
-    }
-    setAiProposalState((prev) => ({ ...prev, isOpen: false }));
   };
 
   const handleExpandFullPaper = async () => {
@@ -1702,22 +1595,6 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
           </div>
         </div>
       )}
-
-      {/* Phase 6 AI Proposal Modal */}
-      <AiProposalModal
-        isOpen={aiProposalState.isOpen}
-        title={aiProposalState.title}
-        featureUsed={aiProposalState.featureUsed}
-        manuscriptSection={aiProposalState.targetSection?.title}
-        proposedContent={aiProposalState.proposedContent}
-        model={aiProposalState.model}
-        promptVersion={aiProposalState.promptVersion}
-        groundingStatus={aiProposalState.groundingStatus}
-        onAccept={handleAcceptProposal}
-        onEditAndAccept={handleEditAndAcceptProposal}
-        onReject={handleRejectProposal}
-        onClose={() => setAiProposalState((prev) => ({ ...prev, isOpen: false }))}
-      />
 
       {/* Literature Evidence Selection Modal */}
       {showLiteratureEvidenceModal && (

@@ -16,7 +16,6 @@ import {
   generateJatsXml,
   generateLatexManuscript,
   generateRIS,
-  validateJatsWithConfiguredService,
   validateJatsXml,
 } from "../lib/exportUtils";
 import type { ProjectState, SourceRecord } from "../types";
@@ -117,7 +116,7 @@ describe("TQ-VSC-090 export validation and submission gates", () => {
     expect(valid.label).not.toMatch(/DTD compliant|NLM validated|100%/i);
     const malformed = validateJatsXml("<?xml version=\"1.0\"?><article><body /></article>");
     expect(malformed.status).toBe("Schema Validation Failed");
-    await expect(validateJatsWithConfiguredService(generateJatsXml(exportFixture()))).resolves.toMatchObject({ status: "Validator Not Configured", isValid: false });
+    expect(validateJatsXml("<article><front></front></article>")).toMatchObject({isValid:false,status:"Schema Validation Failed"});
   });
 
   it("keeps the submission manifest limited to supplied non-empty package files", () => {

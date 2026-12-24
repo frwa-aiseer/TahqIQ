@@ -778,15 +778,6 @@ export function validateJatsXml(xmlStr: string): {
   };
 }
 
-export async function validateJatsWithConfiguredService(xmlStr: string, serviceUrl = typeof process !== "undefined" ? process.env.JATS_VALIDATOR_SERVICE_URL : undefined) {
-  if (!serviceUrl?.trim()) return { status: "Validator Not Configured" as const, isValid: false, validationErrors: ["External JATS validator is not configured."] };
-  try {
-    const response = await fetch(serviceUrl, { method: "POST", headers: { "Content-Type": "application/xml" }, body: xmlStr });
-    if (!response.ok) return { status: "Schema Validation Failed" as const, isValid: false, validationErrors: [`JATS validator returned HTTP ${response.status}.`] };
-    return { status: "Schema Validated" as const, isValid: true, validationErrors: [] as string[] };
-  } catch { return { status: "Schema Validation Failed" as const, isValid: false, validationErrors: ["JATS validator request failed."] }; }
-}
-
 // 7. RECORD EXPORT JOB HISTORY (Requirement 11)
 export function createExportJobRecord(
   project: ProjectState,

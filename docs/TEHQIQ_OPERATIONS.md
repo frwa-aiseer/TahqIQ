@@ -86,7 +86,7 @@ The inventory includes variables read by code but absent from `.env.example`. â€
 | `DOCUMENT_PARSER_SERVICE_URL` | Rich-document `/parse` base URL in [richDocumentParser.ts](../src/lib/richDocumentParser.ts); adapter only. |
 | `TRANSCRIPTION_SERVICE_URL` | Provenance-preserving media `/transcribe` base URL in [mediaTranscriptionProvider.ts](../src/lib/mediaTranscriptionProvider.ts); also a generic endpoint fallback. Requires an injected privacy decision in the media adapter. |
 | `ANALYSIS_SERVICE_URL` | Optional external `/execute` base URL used by the mounted analysis route. Invalid/failed responses fall through to native registered analysis. |
-| `JATS_VALIDATOR_SERVICE_URL` | Full URL, with no appended path, used by `validateJatsWithConfiguredService()` in [exportUtils.ts](../src/lib/exportUtils.ts); adapter only. |
+| JATS schema validator | Not configured. The obsolete arbitrary-URL HTTP-success adapter was removed; current review JATS only claims bounded local structural validation. |
 | `NCBI_API_KEY`, `NCBI_EMAIL` | Optional DOI/PubMed lookup configuration passed by `/api/sources/doi`; not automatically passed into search-execution adapters. |
 | `NODE_ENV` | Exact `production` selects built static serving; other values start Vite middleware. |
 | `DISABLE_HMR` | Exact `true` disables HMR/file watching in [vite.config.ts](../vite.config.ts). |
