@@ -17,6 +17,44 @@ def api(page,project,suffix,body=None,expected=200):
     ledger.append({"check":suffix,"http":expected,"status":"PASS"})
     print("PASS API",suffix,expected,flush=True)
     return response["data"]
+def verify_review_archive(path,mode):
+    import zipfile, io, xml.etree.ElementTree as ET, subprocess, tempfile, shutil, re
+    with zipfile.ZipFile(path) as archive:
+        names=archive.namelist()
+        assert len(names)==len(set(names))==7 and archive.testzip() is None
+        index=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
+        assert index["publicationReady"] is False
+        assert set(names)=={x["filename"] for x in index["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
+        for f in index["files"]:
+            b=archive.read(f["filename"]);assert len(b)==f["size"] and hashlib.sha256(b).hexdigest()==f["sha256"]
+        gov=json.loads(archive.read("governance-REVIEW-ONLY.json"))
+        assert gov["publicationReady"] is False and "exactPassage" not in json.dumps(gov) and "uat-other@example.invalid" not in json.dumps(gov)
+        if mode=="quantitative":assert gov["declarations"]["allAuthorsAttested"] is False and any(a["status"]=="Withdrawn" for a in gov["declarations"]["authors"])
+        else:assert gov["specialist"]["reviews"][0]["overall"]=="Hold" and gov["specialist"]["reviews"][0]["unresolved"]
+        with zipfile.ZipFile(io.BytesIO(archive.read("manuscript-REVIEW-ONLY.docx"))) as doc:
+            assert doc.testzip() is None and "[Content_Types].xml" in doc.namelist()
+            root=ET.fromstring(doc.read("word/document.xml"));text=" ".join(x.text or "" for x in root.iter() if x.tag.endswith("}t"))
+            assert "REVIEW ONLY" in text and "10.1234/uat-fixture" in text and "score,group" not in text and "Synthetic supportive tool statement." not in text
+        tex=archive.read("manuscript-REVIEW-ONLY.tex").decode();bib=archive.read("references-REVIEW-ONLY.bib").decode()
+        assert tex.startswith("\\documentclass") and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
+        assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==1 and "10.1234/uat-fixture" in bib
+        # Actual local BibTeX parser with a minimal test-only style, no external files.
+        # Full XeLaTeX distribution is optional; cannot claim render when article/fontspec absent.
+        with tempfile.TemporaryDirectory(prefix="ilmora-review-format-") as d:
+            d=pathlib.Path(d)
+            for fn in ["manuscript-REVIEW-ONLY.tex","references-REVIEW-ONLY.bib"]: (d/fn).write_bytes(archive.read(fn))
+            (d/"fixture-check.aux").write_text("\\citation{*}\n\\bibstyle{fixture-check}\n\\bibdata{references-REVIEW-ONLY}\n")
+            (d/"fixture-check.bst").write_text("ENTRY { title doi author year howpublished } {} {}\nFUNCTION {misc} { cite$ write$ newline$ title write$ newline$ doi write$ newline$ }\nREAD\nITERATE {call.type$}\n")
+            p=subprocess.run(["bibtex","fixture-check"],cwd=d,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=15)
+            assert p.returncode==0,p.stdout
+            assert "10.1234/uat-fixture" in (d/"fixture-check.bbl").read_text()
+            if shutil.which("xelatex") and shutil.which("kpsewhich") and all(subprocess.run(["kpsewhich",x],capture_output=True).returncode==0 for x in ["article.cls","fontspec.sty","plain.bst"]):
+                for cmd in [["xelatex","-no-shell-escape","-interaction=nonstopmode","-halt-on-error","manuscript-REVIEW-ONLY.tex"],["bibtex","manuscript-REVIEW-ONLY"],["xelatex","-no-shell-escape","-interaction=nonstopmode","-halt-on-error","manuscript-REVIEW-ONLY.tex"]]:
+                    p=subprocess.run(cmd,cwd=d,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30);assert p.returncode==0,p.stdout
+                assert (d/"manuscript-REVIEW-ONLY.pdf").stat().st_size>0
+                print("Actual local XeLaTeX compiled "+mode,flush=True)
+            else:print("LaTeX structural validation only; local full TeX classes/packages unavailable",flush=True)
+    check("actual "+mode+" review ZIP CRC, exact hashes, DOCX XML, BibTeX parse, LaTeX structure and governance Hold",True)
 def version(page,project=OWNER):
     p=page.evaluate("""async id=>{const {getProjectById}=await import('/src/lib/projectService.ts');const p=await getProjectById(id,true);return p?{version:p.version||1,revision:p.trustedTransitionIntegrity?.revision||0}:null;}""",project)
     assert p
@@ -241,6 +279,17 @@ with sync_playwright() as pw:
         expect(co.get_by_text("My attestation: Withdrawn")).to_be_visible(timeout=30000)
         expect(co.get_by_text("All listed authors reviewed: No.",exact=False)).to_be_visible(timeout=30000)
         check("actual author withdraws own immutable attestation",True)
+        pub=a.get_by_role("region",name="Governed publication package")
+        pub.get_by_label("Recover review package ID").fill(package_id)
+        pub.get_by_role("button",name="Inspect package").click()
+        expect(pub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"quantitative-review-package.zip"))
+        verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
+        with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review DOCX").click()
+        item.value.save_as(str(OUT/"quantitative-review.docx"))
+        check("actual individual DOCX download valid ZIP signature",(OUT/"quantitative-review.docx").read_bytes().startswith(b"PK"))
+        api(b,OWNER,"publication/formats",{"packageId":package_id,"packageDigest":"f"*64},403)
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.
@@ -473,6 +522,13 @@ with sync_playwright() as pw:
         check("actual same reviewer explicitly re-reviews changed package; unresolved hold remains",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":aid},403)
 
+        qpub=b.get_by_role("region",name="Governed publication package")
+        qpub.get_by_label("Recover review package ID").fill(newer["package"]["id"])
+        qpub.get_by_role("button",name="Inspect package").click()
+        expect(qpub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        with b.expect_download(timeout=30000) as item:qpub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"qualitative-review-package.zip"))
+        verify_review_archive(OUT/"qualitative-review-package.zip","qualitative")
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")
         expect(qual).to_be_visible(timeout=20000)
@@ -485,6 +541,7 @@ with sync_playwright() as pw:
         qr=api(b,OTHER,"qualitative/inspect",{"id":qid})
         check("actual qualitative approval revoked, immutable output retained",qr["current"] is False and qr["result"]["result"]["manuscriptApproved"] is False)
         api(b,OTHER,"publication/export",{"packageId":qpkgid,"packageDigest":qpkgdigest},403)
+        api(b,OTHER,"publication/formats",{"packageId":newer["package"]["id"],"packageDigest":newer["packageDigest"]},403)
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)
         check("actual revoked package blocks scoped independent reviewer access",True)

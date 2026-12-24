@@ -48,3 +48,19 @@ export async function withdrawDeclarations(c:Context,b:unknown){
  if(!exact(b,["declarationDigest","rationale","confirmedWithdrawal"])||!sha.test(b.declarationDigest)||!text(b.rationale)||b.confirmedWithdrawal!==true)return fail("Own attestation withdrawal requires exact version and rationale.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{const p=await project(c,t),r=await readRegister(c,t,p);if(!r||r.declarationDigest!==b.declarationDigest)return fail("Declaration version changed.");const a=r.declaration.authors.find((x:Obj)=>x.uid===c.actor.uid&&x.email===c.actor.email);if(!a)return fail("Only personally listed existing authors may withdraw.","UNAUTHORIZED_SCOPE");const old=await readDecision(c,t,r,c.actor.uid),path=versionPath(c,r.declarationDigest)+"/withdrawals/"+digest(c.actor.uid);if(!old||await t.get(path))return fail("Existing nonwithdrawn personal attestation required.");const withdrawal={projectId:c.projectId,declarationDigest:r.declarationDigest,actorUid:c.actor.uid,actorEmail:c.actor.email,attestationDigest:old.attestationDigest,rationale:b.rationale,withdrawnAt:new Date().toISOString()};const record={withdrawal,withdrawalDigest:digest(withdrawal),immutable:true};t.create(path,record);return {status:"withdrawn",...record,publicationReady:false};});
 }
+
+// Curated review-package export view only; never returns account emails or review rationales.
+export async function resolveDeclarationExportSummary(c:Context,t:WorkflowTransaction,packageId:string,packageDigest:string){
+ const p=await project(c,t);if(p.ownerUid!==c.actor.uid)return fail("Current owner required.","UNAUTHORIZED_SCOPE");
+ const r=await readRegister(c,t,p);
+ const unavailable=(status:string)=>({status,allAuthorsAttested:false,officialEthicsVerified:false,publicationReady:false,authors:[],declarations:[],declarationDigest:null});
+ if(!r)return unavailable("Missing — no current author declaration register");
+ if(r.declaration.packageId!==packageId||r.declaration.packageDigest!==packageDigest)return unavailable("Hold — declarations relate to another package");
+ try{await current(c,t,p,r);}catch{return unavailable("Hold — current declaration scope stale or withdrawn");}
+ const authors=[];
+ for(const a of r.declaration.authors){const decision=await readDecision(c,t,r,a.uid),withdrawal=decision?await t.get(versionPath(c,r.declarationDigest)+"/withdrawals/"+digest(a.uid)):null;
+  if(withdrawal&&(!obj(withdrawal)||withdrawal.immutable!==true||!obj(withdrawal.withdrawal)||withdrawal.withdrawalDigest!==digest(withdrawal.withdrawal)||withdrawal.withdrawal.attestationDigest!==decision?.attestationDigest||withdrawal.withdrawal.actorUid!==a.uid))return fail("Immutable withdrawal invalid.");
+  authors.push({publicationName:a.publicationName,contribution:a.contribution,status:withdrawal?"Withdrawn":decision?.attestation.decision||"Missing",attestationDigest:decision?.attestationDigest||null,withdrawalDigest:obj(withdrawal)?withdrawal.withdrawalDigest:null,personalConflict:withdrawal?null:decision?.attestation.personalConflict||null});
+ }
+ return {status:"Current researcher-reported declarations; no official verification",declarationDigest:r.declarationDigest,authors,declarations:r.declaration.declarations,allAuthorsAttested:authors.every(a=>a.status==="Reviewed"),officialEthicsVerified:false,publicationReady:false};
+}

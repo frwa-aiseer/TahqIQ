@@ -785,6 +785,8 @@ it("R10b recursively resolves reviewed qualitative Methods/Findings through six-
  await revokeQualitative(f.ctx,{id:q.receipt.id,rationale:"Synthetic correction"});expect((await inspectSynthesisDraft(f.ctx,{draftId:abstractId})).current).toBe(false);await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
 });
 
+import {exportReviewFormats,reviewZip,crc32,escapeReviewLatex} from "../server/governedReviewFormats";
+import JSZip from "jszip";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "../server/governedDeclarationsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "../server/governedSpecialistReviewRoutes";
 it("R11a independently attributed scoped specialist review, exact provenance, owner response and re-review of genuinely changed package",async()=>{
@@ -831,6 +833,24 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await expect(inspectDeclarations(reviewer,{})).rejects.toThrow(/author role/);
  await attestDeclarations(f.ctx,attest);expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
  await attestDeclarations(coauthor,attest);expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:true,publicationReady:false});
+ const exportInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest};
+ const binary=await exportReviewFormats(f.ctx,exportInput);expect(binary.publicationReady).toBe(false);
+ const zipFile=binary.files.find(x=>x.filename.endsWith(".zip"))!,zip=await JSZip.loadAsync(Buffer.from(zipFile.contentBase64,"base64"),{checkCRC32:true});
+ expect(Object.keys(zip.files).sort()).toEqual(binary.files.filter(x=>!x.filename.endsWith(".zip")).map(x=>x.filename).sort());
+ const index=JSON.parse(await zip.file("archive-manifest-REVIEW-ONLY.json")!.async("string"));
+ for(const info of index.files){const bytes=await zip.file(info.filename)!.async("nodebuffer");expect(bytes.length).toBe(info.size);expect(createHash("sha256").update(bytes).digest("hex")).toBe(info.sha256);}
+ const gov=JSON.parse(await zip.file("governance-REVIEW-ONLY.json")!.async("string"));
+ expect(gov.declarations.allAuthorsAttested).toBe(true);expect(gov.specialist.reviews[0].overall).toBe("Hold");expect(JSON.stringify(gov)).not.toContain("Specific synthetic section critique");
+ expect(JSON.stringify(gov)).not.toContain("coauthor@example.invalid");
+ const doc=await JSZip.loadAsync(await zip.file("manuscript-REVIEW-ONLY.docx")!.async("nodebuffer"),{checkCRC32:true});
+ const xml=await doc.file("word/document.xml")!.async("string");expect(xml).toContain("REVIEW ONLY");expect(xml).toContain("10.1234/example");expect(xml).not.toContain("score,group");
+ expect(await zip.file("references-REVIEW-ONLY.bib")!.async("string")).toContain("10.1234/example");
+ expect(await zip.file("manuscript-REVIEW-ONLY.tex")!.async("string")).toContain("\\bibliography{references-REVIEW-ONLY}");
+ await expect(exportReviewFormats(coauthor,exportInput)).rejects.toThrow(/owner/);
+ await expect(exportReviewFormats(f.ctx,{...exportInput,packageDigest:"f".repeat(64)})).rejects.toThrow(/current|Current/);
+ const packagePath=[...f.store.docs.keys()].find(k=>k.endsWith("/publicationPackages/"+newPkg.package.id))!;
+ const original=f.store.docs.get(packagePath)!;f.store.docs.set(packagePath,{...original,package:{...(original.package as object),markdown:"Client tampered manuscript"}});
+ await expect(exportReviewFormats(f.ctx,exportInput)).rejects.toThrow(/corrupted/);f.store.docs.set(packagePath,original);
  await withdrawDeclarations(coauthor,{declarationDigest:declaration.declarationDigest,rationale:"Withdraw synthetic personal attestation.",confirmedWithdrawal:true});
  expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
  const revised=await saveDeclarations(f.ctx,{...authorInput,priorDigest:declaration.declarationDigest});
@@ -845,4 +865,7 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw synthetic analysis"});await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow();
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
  expect(await inspectDeclarations(f.ctx,{})).toMatchObject({status:"stale",publicationReady:false});
+ await expect(exportReviewFormats(f.ctx,exportInput)).rejects.toThrow();
 });
+
+it("review format ZIP rejects unsafe names and duplicates; CRC known vector and LaTeX escaping",()=>{expect(crc32(Buffer.from("123456789"))).toBe(0xcbf43926);const f={filename:"../unsafe.txt",mime:"text/plain",bytes:Buffer.from("x")};expect(()=>reviewZip([f])).toThrow(/Unsafe/);const safe={...f,filename:"safe.txt"};expect(()=>reviewZip([safe,safe])).toThrow(/duplicate/);expect(escapeReviewLatex("\\input{evil}%")).toBe("\\textbackslash{}input\\{evil\\}\\%");});

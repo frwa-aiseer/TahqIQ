@@ -120,3 +120,16 @@ export async function respondSpecialistReview(c:Context,b:unknown){
  const response={assignmentId:a.id,projectId:c.projectId,ownerUid:c.actor.uid,ownerEmail:c.actor.email!,reviewDigest:r.reviewDigest,responses,issuesClosed:false,publicationReady:false,requiresNewCurrentPackageAndReviewerReReview:true,respondedAt:new Date().toISOString()};
  const record={response,responseDigest:digest(response),immutable:true};t.create(path(c,a.id)+"/decisions/response",record);return {status:"responded",...record};});
 }
+
+// Export statuses only; no reviewer identities, confidential comments or owner response details.
+export async function resolveSpecialistExportSummary(c:Context,t:WorkflowTransaction,packageId:string,packageDigest:string){
+ const p=await project(c,t,"Owner"),reviewers=(p.memberList||[]).filter(m=>m.role==="Reviewer"&&p.members?.[m.uid]==="Reviewer");
+ if(reviewers.length>20)return fail("Too many reviewer scopes for bounded export.");
+ const reviews=[];
+ for(const m of reviewers){const h=await t.get(head(c,m.uid));if(!h)continue;if(!obj(h)||typeof h.assignmentId!=="string")return fail("Reviewer assignment head invalid.");
+  const {a,latest}=await load(c,t,h.assignmentId,"Owner",false);if(!latest||a.packageId!==packageId||a.packageDigest!==packageDigest)continue;
+  await resolve(c,t,a);const r=await readReview(c,t,a),response=await readResponse(c,t,a,r);
+  const review=r&&obj(r.review)?r.review:null;reviews.push({assignmentDigest:digest(a),reviewDigest:r?.reviewDigest||null,overall:review?.overall||"Review missing",unresolved:Array.isArray(review?.unresolved)?review.unresolved:[...categories],checks:review&&Array.isArray(review.checks)?review.checks.map((q:Obj)=>({category:q.category,decision:q.decision,sectionId:q.sectionId,sectionTextSha256:q.sectionTextSha256,provenanceDigest:q.provenanceDigest})):[],ownerResponseRecorded:!!response,issuesClosed:false});
+ }
+ return {status:reviews.length?"Current scoped human reviewer status; not independent external peer-review certification":"Hold — no current scoped separate specialist review",reviews,publicationReady:false};
+}
