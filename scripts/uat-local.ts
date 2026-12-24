@@ -142,9 +142,17 @@ try{
  const distinct=new Set(authorRecords.map(r=>r.attestation.actorUid));if(distinct.size!==2)throw Error("Expected distinct actual author accounts.");
  for(const r of authorRecords){const a=r.attestation;if(r.immutable!==true||r.attestationDigest!==digestWorkflowPayload(a)||!a.authorProfileDigest||!a.manuscriptSha256||!a.reviewedAt||a.publicationReady!==false)throw Error("Exact author attestation provenance missing.");}
  console.log("Actual independent Admin checks verified all three personal author attestations, author-profile and manuscript hashes and distinct account identities.");
- must("uat-owner-project",["ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","EXPORT_RECORDED"]);
+ for(const [pid,applicability] of [["uat-owner-project","Required"],["uat-review-project","Not applicable"]]){
+  const path="workflowOrchestrationProjects/"+digestWorkflowPayload(pid)+"/ethicsScopeRegister/current";
+  const head=(await db.doc(path).get()).data();if(!head?.receiptDigest)throw Error("Missing exact ethics head.");
+  const stored=(await db.doc(path+"/versions/"+head.receiptDigest).get()).data();
+  const e=stored?.receipt;if(!stored||stored.immutable!==true||stored.receiptDigest!==digestWorkflowPayload(e)||e.projectId!==pid||e.applicability!==applicability||e.officialEthicsVerified!==false||e.publicationReady!==false||!e.manuscriptSha256||!e.packageDigest||!e.actorUid)throw Error("Invalid immutable ethics scope binding.");
+  const w=(await db.doc(path+"/versions/"+head.receiptDigest+"/withdrawal/current").get()).data();if(applicability==="Required"&&(!w||w.withdrawalDigest!==digestWorkflowPayload(w.withdrawal)||w.withdrawal.receiptDigest!==head.receiptDigest))throw Error("Expected exact required ethics withdrawal.");
+ }
+ console.log("Actual independent Admin checks verified required and not-applicable ethics receipts, package hashes and attributable withdrawal; no official approval.");
+ must("uat-owner-project",["ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","ETHICS_SCOPE_RECORDED","ETHICS_SCOPE_WITHDRAWN","EXPORT_RECORDED"]);
  must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
- must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);
+ must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ETHICS_SCOPE_RECORDED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);
  if(!genericDispositions.has("AI_ARTIFACT_DISPOSITIONED"))throw Error("Missing actual generic AI disposition audit.");
  const qThemeDecisions=await db.collection("projects/uat-other-project/aiGatewayDispositions").get();const themeDisposition=qThemeDecisions.docs.map(d=>d.data()).find(d=>d.record?.domain==="qualitative-theme");if(!themeDisposition||themeDisposition.immutable!==true||themeDisposition.record.scientificApproval!==false||themeDisposition.receiptDigest!==digestWorkflowPayload(themeDisposition.record))throw Error("Actual exact immutable theme ledger disposition missing.");
  console.log("Actual immutable synthetic theme proposal disposition independently verified, no scientific approval.");

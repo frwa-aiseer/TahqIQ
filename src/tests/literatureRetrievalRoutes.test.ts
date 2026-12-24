@@ -1,3 +1,4 @@
+import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "../server/governedEthicsRoutes";
 import {reviewComparisonVisuals} from "../server/governedResultVisuals";
 import { validateClaimEvidenceGraph } from "../lib/claimEvidenceGraph";
 import { jsPDF } from "jspdf";
@@ -862,6 +863,11 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const personal=await attestDeclarations(f.ctx,attest);expect(personal.attestation).toMatchObject({actorUid:"owner",manuscriptSha256:declaration.declaration.manuscriptSha256,authorProfileDigest:digest(declaration.declaration.authors[0]),identityBasis:"Verified Firebase account; personal reported review only"});expect(await inspectDeclarations(coauthor,{})).toMatchObject({allAuthorsAttested:false,publicationReady:false});
  await attestDeclarations(coauthor,attest);expect(await inspectDeclarations(f.ctx,{})).toMatchObject({allAuthorsAttested:true,publicationReady:false});
  const exportInput={packageId:newPkg.package.id,packageDigest:newPkg.packageDigest};
+ const eb={...exportInput,priorDigest:null,applicability:"Required",scope:"Primary human participants or identifiable records",rationale:"Synthetic test of required ethics; no official clearance.",committeeName:"Synthetic reported committee",institution:"Synthetic reported institution",approvalId:null,approvalDate:null,consentStatus:"Unknown",waiverStatus:"Unknown",waiverReference:null,registrationId:null,protocolId:null,privacyRationale:"Synthetic fixture only; no real participant material.",confirmedExactPackage:true,confirmedReportedOnly:true,confirmedNoPrimaryOrIdentifiableData:false};
+ await expect(saveEthicsScope(f.ctx,{...eb,applicability:"Not applicable",scope:"Public secondary literature only",consentStatus:"Not applicable",waiverStatus:"Not applicable",confirmedNoPrimaryOrIdentifiableData:true})).rejects.toThrow(/Not applicable requires/);
+ const ev=await saveEthicsScope(f.ctx,eb);expect(ev.receipt).toMatchObject({officialEthicsVerified:false,approvalId:null,publicationReady:false});
+ expect((await inspectSubmissionPreflight(f.ctx,exportInput)).gates.find(g=>g.category==="applicable-ethics")).toMatchObject({state:"Blocked"});
+ await withdrawEthicsScope(f.ctx,{receiptDigest:ev.receiptDigest,rationale:"Reported required scope withdrawn.",confirmedWithdrawal:true});expect(await inspectEthicsScope(f.ctx,{})).toMatchObject({status:"withdrawn"});
  const pf=await inspectSubmissionPreflight(f.ctx,exportInput);expect(pf.packageCurrent).toBe(true);expect(pf.gates.find(g=>g.category==="citation-validity")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Current review evidence");expect(pf.gates.find(g=>g.category==="author-reviewer-signoff")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="applicable-ethics")?.state).toBe("Blocked");expect(pf.gates.find(g=>g.category==="demo-contamination")?.state).toBe("Blocked");expect(pf.publicationReady).toBe(false);
 
  const binary=await exportReviewFormats(f.ctx,exportInput);expect(binary.publicationReady).toBe(false);

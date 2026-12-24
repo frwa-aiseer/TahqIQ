@@ -1,4 +1,5 @@
-import {createPublicationPackage,reviewPublicationPackage,exportPublicationPackage,inspectPublicationPackage} from "../server/governedPublicationRoutes";
+import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "../server/governedEthicsRoutes";
+import {createPublicationPackage,reviewPublicationPackage,exportPublicationPackage,inspectPublicationPackage,inspectSubmissionPreflight,denySubmissionExport} from "../server/governedPublicationRoutes";
 import {exportReviewFormats} from "../server/governedReviewFormats";
 import {inspectSystematicReporting} from "../server/governedSystematicReportingRoutes";
 import {inspectSystematicGap,saveSystematicGap} from "../server/governedSystematicGapRoutes";
@@ -141,13 +142,26 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  expect(pkg.package.manifest.selectedSections.map(x=>x.title)).toEqual(["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]);
  expect(JSON.stringify(pkg.package.manifest)).not.toContain(bytes.toString());expect(pkg.package.markdown).toContain("Systematic review reporting audit");
  await reviewPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest,confirmedExactPackage:true,confirmedNotReady:true,decision:"Reviewed",rationale:"Exact systematic review-only package",...revision()});
+ const ec={...f.ctx,actor:{...f.ctx.actor,emailVerified:true}},ep={packageId:pkg.package.id,packageDigest:pkg.packageDigest};
+ const eb={...ep,priorDigest:null,applicability:"Not applicable",scope:"Public secondary literature only",rationale:"Exact synthetic secondary reports only; no primary participants.",committeeName:null,institution:null,approvalId:null,approvalDate:null,consentStatus:"Not applicable",waiverStatus:"Not applicable",waiverReference:null,registrationId:null,protocolId:null,privacyRationale:"No participant or individual records; bounded synthetic published reports.",confirmedExactPackage:true,confirmedReportedOnly:true,confirmedNoPrimaryOrIdentifiableData:true};
+ await expect(saveEthicsScope({...f.reviewer,actor:{...f.reviewer.actor,emailVerified:true}},eb)).rejects.toThrow(/owner/);
+ await expect(saveEthicsScope(f.ctx,eb)).rejects.toThrow(/Verified authenticated/);
+ await expect(saveEthicsScope(ec,{...eb,officialEthicsVerified:true})).rejects.toThrow(/Exact reviewed package/);
+ await expect(saveEthicsScope(ec,{...eb,confirmedNoPrimaryOrIdentifiableData:false})).rejects.toThrow(/Not applicable requires/);
+ await expect(saveEthicsScope(ec,{...eb,approvalDate:"2026-02-31"})).rejects.toThrow(/invalid dates/);
+ const ethicsRecord=await saveEthicsScope(ec,eb);expect(ethicsRecord.receipt).toMatchObject({officialEthicsVerified:false,publicationReady:false,manuscriptSha256:pkg.package.manuscriptSha256,applicability:"Not applicable"});
+ const checkEthics=async()=> (await inspectSubmissionPreflight(f.ctx,ep)).gates.find(g=>g.category==="applicable-ethics");
+ expect(await checkEthics()).toMatchObject({state:"Current review evidence"});await expect(denySubmissionExport(f.ctx,ep)).rejects.toThrow(/disabled/);
+ await expect(saveEthicsScope(ec,eb)).rejects.toThrow(/head changed/);
+ await withdrawEthicsScope(ec,{receiptDigest:ethicsRecord.receiptDigest,rationale:"Withdraw synthetic scope for regression.",confirmedWithdrawal:true});expect(await checkEthics()).toMatchObject({state:"Blocked"});
+ const ev2=await saveEthicsScope(ec,{...eb,priorDigest:ethicsRecord.receiptDigest});expect(await checkEthics()).toMatchObject({state:"Current review evidence"});expect(ev2.receiptDigest).not.toBe(ethicsRecord.receiptDigest);
  const exp=await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(exp.publicationReady).toBe(false);expect(exp.files).toHaveLength(2);
  await expect(exportPublicationPackage(f.reviewer,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/owner/);
  const formats=await exportReviewFormats(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(formats.publicationReady).toBe(false);expect(formats.files.map(f=>f.filename)).toContain("manuscript-package-REVIEW-ONLY.zip");
  const gov=JSON.parse(Buffer.from(formats.files.find(f=>f.filename==="governance-REVIEW-ONLY.json")!.contentBase64,"base64").toString());expect(gov.citationMapping.every((x:any)=>!!x.sourceScope)).toBe(true);
  await saveSystematicGap(f.ctx,{...gi,decision:"Not established",claimIds:[],parentId:gr.id,rationale:"Revised explicit conservative gap judgement"});
  expect((await inspectSynthesisDraft(f.ctx,{draftId:synthIds[2]})).current).toBe(false);
- expect((await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).current).toBe(false);
+ expect((await inspectPublicationPackage(f.ctx,{packageId:pkg.package.id})).current).toBe(false);expect(await inspectEthicsScope(ec,{})).toMatchObject({status:"stale",publicationReady:false});expect(await checkEthics()).toMatchObject({state:"Blocked"});
  await expect(exportReviewFormats(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
  // New version of same approved source is not included by the existing review.
  const d2=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v2",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
@@ -158,4 +172,4 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  expect((await inspectGovernedClaim(f.ctx,{proposalId:claim.proposal.proposalId})).currentStatus).toMatch(/Hold/);
  await expect(proposeGovernedClaim(f.ctx,claimInput)).rejects.toThrow(/revoked/);
  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw search"});await expect(inspectSystematicReview(f.reviewer,{id:r.id})).rejects.toThrow(/revoked/);
-});
+},30000);

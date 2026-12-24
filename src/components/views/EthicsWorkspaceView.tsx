@@ -1,50 +1,45 @@
-import React from "react";
-import { ProjectState } from "../../types";
-import { ShieldCheck, CheckCircle2, Lock, AlertTriangle } from "lucide-react";
-
-interface EthicsWorkspaceViewProps {
-  ethicsInfo: ProjectState["ethicsInfo"];
-}
-
-export const EthicsWorkspaceView: React.FC<EthicsWorkspaceViewProps> = ({ ethicsInfo }) => {
-  return (
-    <div className="space-y-6">
-      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center space-x-2 text-[#0B5D4B] text-xs font-mono uppercase tracking-wider mb-1">
-          <ShieldCheck className="w-4 h-4" />
-          <span>Stage 8 • Ethics, Consent & Research Governance</span>
-        </div>
-        <h2 className="font-serif font-bold text-xl text-[#102A43]">
-          Ethical Approval & Participant Protection Workspace
-        </h2>
-        <p className="text-xs text-slate-600 mt-1">
-          Historical researcher-entered fields, not independently verified. For the current reviewed manuscript use Author declarations & personal review in Publication.
-        </p>
-      </div>
-
-      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4 text-xs">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-[#F8F5EC] p-3.5 rounded-lg border border-slate-200">
-            <span className="text-slate-500 font-semibold block">Committee Approval Reference</span>
-            <p className="font-mono font-bold text-[#0B5D4B] mt-1">{ethicsInfo.approvalNumber || "Missing — researcher input required"}</p>
-          </div>
-          <div className="bg-[#F8F5EC] p-3.5 rounded-lg border border-slate-200">
-            <span className="text-slate-500 font-semibold block">Trial Registration ID</span>
-            <p className="font-mono font-bold text-[#102A43] mt-1">{ethicsInfo.trialRegistrationNumber || "Not applicable / not available"}</p>
-          </div>
-          <div className="bg-[#F8F5EC] p-3.5 rounded-lg border border-slate-200">
-            <span className="text-slate-500 font-semibold block">Informed Consent Status</span>
-            <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded mt-1 inline-block">
-              {ethicsInfo.consentObtained ? "Researcher-reported; unverified" : "Missing — researcher input required"}
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-lg text-amber-900 flex items-center space-x-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>Notice: Non-negotiable Integrity Rule — TehqIQ never generates invented ethics approval numbers or trial registration IDs.</span>
-        </div>
-      </div>
-    </div>
-  );
+import React,{useState} from "react";
+import type {ProjectState} from "../../types";
+import {ShieldCheck,AlertTriangle} from "lucide-react";
+import {ETHICS_APPLICABILITY,ETHICS_CONSENT,ETHICS_SCOPES,ETHICS_WAIVER} from "../../lib/ethicsScope";
+import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
+import {readOperationResponse,safeOperationMessage} from "../../lib/operationState";
+import {OperationFeedback} from "../OperationFeedback";
+interface Props {ethicsInfo:ProjectState["ethicsInfo"];projectId?:string;projectType?:string;owner?:boolean;saved?:boolean;}
+const field="block w-full border rounded-lg p-2 text-sm",btn="rounded-lg bg-slate-900 text-white px-4 py-2 disabled:opacity-40";
+const reportedFields=[["committeeName","Committee name"],["institution","Institution"],["approvalId","Approval ID"],["approvalDate","Approval date"],["waiverReference","Waiver reference"],["registrationId","Registration ID"],["protocolId","Protocol ID"]] as const;
+export const EthicsWorkspaceView:React.FC<Props>=({ethicsInfo,projectId,projectType,owner,saved})=>{
+ const [packageId,setPackageId]=useState(""),[pkgDigest,setPkgDigest]=useState(""),[prior,setPrior]=useState<string|null>(null),[applicability,setApplicability]=useState(""),[scope,setScope]=useState(""),[rationale,setRationale]=useState(""),[privacy,setPrivacy]=useState(""),[consent,setConsent]=useState(""),[waiver,setWaiver]=useState(""),[meta,setMeta]=useState<Record<string,string>>({}),[confirmed,setConfirmed]=useState(false),[noPrimary,setNoPrimary]=useState(false),[data,setData]=useState<any>(null),[withdrawReason,setWithdrawReason]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ async function api(name:string,body:object){if(!projectId||!owner)throw Error("Authenticated owner required.");const res=await authenticatedProjectFetch("/api/projects/"+encodeURIComponent(projectId)+"/publication/"+name,projectId,{method:"POST",body:JSON.stringify(body)});return readOperationResponse(res,{expected:({"inspect":["ok"],"ethics-inspect":["ok","none","stale","withdrawn"],"ethics-save":["saved"],"ethics-withdraw":["withdrawn"]} as Record<string,string[]>)[name]});}
+ async function inspect(){const d=await api("ethics-inspect",{});setPrior(d.receiptDigest||null);setData(d);return d;}
+ async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){setError(safeOperationMessage(e,"Ethics scope blocked safely."));}finally{setBusy(false);}}
+ const secondary=projectType==="Systematic review"&&!ethicsInfo.approvalRequired;
+ return <section aria-label="Ethics scope workspace" className="space-y-4 bg-white p-4 rounded-xl border border-slate-200">
+ <header><div className="flex items-center gap-2 text-xs font-semibold text-teal-800"><ShieldCheck size={16}/>Ethics, consent and research governance</div><h2 className="font-bold text-lg">Ethical applicability & participant protection</h2><p className="text-sm text-slate-600">Record owner-reported scope, not official clearance. No AI or application can approve ethics. {projectType&&<>Study type: {projectType}. </>}{secondary?"A secondary public report review may support a documented Not applicable scope when no primary human/animal or identifiable records are used.":"Whether ethics is required depends on actual study and data; no automatic exemption."}</p></header>
+ <details><summary className="text-sm font-semibold">Historical project ethics fields (unverified)</summary><div className="grid md:grid-cols-3 gap-2 text-sm"><p>Approval required: {ethicsInfo.approvalRequired?"Reported required":"Not established"}</p><p>Committee approval reference: {ethicsInfo.approvalNumber||"Not recorded"}</p><p>Registration: {ethicsInfo.trialRegistrationNumber||"Not recorded"}</p><p>Consent: {ethicsInfo.consentObtained?"Researcher-reported; unverified":"Not recorded"}</p></div></details>
+ {!projectId?<p className="text-sm text-amber-800">Historical/demo display only. No approval is generated.</p>:!owner?<p className="text-sm">Only the project's authenticated owner may report or withdraw ethics scope.</p>:<>
+ <p className="text-sm text-slate-600">Complete the six-section reviewed manuscript first, then bind this assessment to its exact package. Review-only files can still show Hold; final submission remains disabled. Use public information only, no participant records or private documents.</p>
+ <button className={btn} disabled={busy} onClick={()=>run(async()=>{await inspect();setNotice("Current ethics scope inspected.");})}>Inspect current ethics scope</button>
+ <div className="grid gap-3">
+ <label>Exact reviewed package ID for ethics<input className={field} value={packageId} onChange={e=>{setPackageId(e.target.value);setPkgDigest("");setConfirmed(false);}}/></label>
+ <button className={btn} disabled={busy||!saved||!packageId} onClick={()=>run(async()=>{const p=await api("inspect",{packageId:packageId.trim()});if(!p.current||p.review?.decision!=="Reviewed")throw Error("Current separately reviewed package required.");setPkgDigest(p.packageDigest);setConfirmed(false);await inspect();setNotice("Exact reviewed manuscript loaded for ethics assessment.");})}>Load reviewed package for ethics</button>
+ {pkgDigest&&<>
+ <label>Ethics applicability<select className={field} value={applicability} onChange={e=>{setApplicability(e.target.value);setNoPrimary(false);}}><option value="">Select explicitly</option>{ETHICS_APPLICABILITY.map(x=><option key={x} value={x} disabled={x==="Not applicable"&&!secondary}>{x}</option>)}</select></label>
+ <label>Actual study and data scope<select className={field} value={scope} onChange={e=>setScope(e.target.value)}><option value="">Select scope</option>{ETHICS_SCOPES.map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+ <label>Applicability rationale<textarea className={field} value={rationale} onChange={e=>setRationale(e.target.value)}/></label>
+ <div className="grid sm:grid-cols-2 gap-2">{reportedFields.map(([key,label])=><label key={key}>{label} (reported, optional)<input className={field} type={key==="approvalDate"?"date":"text"} value={meta[key]||""} onChange={e=>setMeta(o=>({...o,[key]:e.target.value}))}/></label>)}</div>
+ <label>Consent status<select className={field} value={consent} onChange={e=>setConsent(e.target.value)}><option value="">Select explicitly</option>{ETHICS_CONSENT.map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+ <label>Waiver status<select className={field} value={waiver} onChange={e=>setWaiver(e.target.value)}><option value="">Select explicitly</option>{ETHICS_WAIVER.map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+ <label>Privacy considerations<textarea className={field} value={privacy} onChange={e=>setPrivacy(e.target.value)}/></label>
+ {applicability==="Not applicable"&&<label className="flex gap-2"><input type="checkbox" checked={noPrimary} onChange={e=>setNoPrimary(e.target.checked)}/>I confirm this exact secondary public report scope has no primary human/animal participants or identifiable individual-level records.</label>}
+ <label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>I personally confirm the exact reviewed manuscript, reported-only scope and no private participant information. This is not official approval.</label>
+ <button className={btn} disabled={busy||!saved||!confirmed||!applicability||!scope||!consent||!waiver||rationale.trim().length<12||privacy.trim().length<12||(applicability==="Not applicable"&&!noPrimary)} onClick={()=>run(async()=>{await api("ethics-save",{packageId:packageId.trim(),packageDigest:pkgDigest,priorDigest:prior,applicability,scope,rationale,privacyRationale:privacy,consentStatus:consent,waiverStatus:waiver,...Object.fromEntries(reportedFields.map(([key])=>[key,meta[key]?.trim()||null])),confirmedExactPackage:true,confirmedReportedOnly:true,confirmedNoPrimaryOrIdentifiableData:applicability==="Not applicable"&&noPrimary});await inspect();setConfirmed(false);setNotice("Owner-reported ethics scope saved; no official approval.");})}>Record reported ethics scope</button>
+ </>}
+ </div>
+ {data?.status==="ok"&&<article className="rounded-lg border p-3 text-sm space-y-2"><p className="font-semibold">Current reported ethics scope: {data.receipt.applicability}</p><p>Official ethics verified: No. {data.receipt.applicability==="Not applicable"?"Bounded secondary report assessment only.":"Required/unknown scope remains Hold."}</p><p>Recorded: {data.receipt.createdAt}</p><details><summary>Exact reported ethics metadata (owner only)</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(data.receipt,null,2)}</pre></details><label>Ethics withdrawal rationale<textarea className={field} value={withdrawReason} onChange={e=>setWithdrawReason(e.target.value)}/></label><button className={btn} disabled={busy||withdrawReason.trim().length<12} onClick={()=>run(async()=>{await api("ethics-withdraw",{receiptDigest:data.receiptDigest,rationale:withdrawReason,confirmedWithdrawal:true});await inspect();setNotice("Reported ethics scope withdrawn; final release remains Hold.");})}>Withdraw reported ethics scope</button></article>}
+ {data?.status==="stale"&&<p role="status">Prior ethics scope stale; bind a new current reviewed package.</p>}{data?.status==="withdrawn"&&<p role="status">Prior ethics scope withdrawn; final release remains Hold.</p>}
+ </>}
+ <div className="bg-amber-50 p-2 rounded text-amber-900 text-xs flex gap-2"><AlertTriangle size={16}/>No invented approval, trial registration or consent; official evidence remains separate.</div>
+ <OperationFeedback busy={busy} error={error} notice={notice} state={data?.status==="ok"?"Needs Review":data?.status==="withdrawn"||data?.status==="stale"?"Needs Review":"Pending"}/>
+ </section>;
 };

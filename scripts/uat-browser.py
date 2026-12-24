@@ -1096,6 +1096,24 @@ with sync_playwright() as pw:
         api(a,OWNER,"publication/formats",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"selectedArtifactIds":["reviewresults-"+"f"*48]},403)
 
         qp0=api(a,OWNER,"publication/inspect",{"packageId":package_id});quant_body={"packageId":package_id,"packageDigest":qp0["packageDigest"]}
+        eth=a.get_by_role("region",name="Ethics scope workspace");expect(eth).to_be_visible(timeout=30000)
+        eth.get_by_label("Exact reviewed package ID for ethics").fill(package_id);eth.get_by_role("button",name="Load reviewed package for ethics").click()
+        expect(eth.get_by_label("Ethics applicability")).to_be_visible(timeout=30000);assert eth.get_by_label("Ethics applicability").locator("option[value='Not applicable']").evaluate("e=>e.disabled===true")
+        eth.get_by_label("Ethics applicability").select_option("Required");eth.get_by_label("Actual study and data scope").select_option("Primary human participants or identifiable records")
+        eth.get_by_label("Applicability rationale").fill("Synthetic test of reported required scope; no actual participant records.")
+        eth.get_by_label("Committee name (reported, optional)").fill("Synthetic reported committee")
+        eth.get_by_label("Institution (reported, optional)").fill("Synthetic reported institution")
+        eth.get_by_label("Consent status").select_option("Unknown");eth.get_by_label("Waiver status").select_option("Unknown")
+        eth.get_by_label("Privacy considerations").fill("Synthetic fixture only; no identifiable information or actual approval.")
+        eth.get_by_label("I personally confirm the exact reviewed manuscript",exact=False).check();eth.get_by_role("button",name="Record reported ethics scope").click()
+        expect(eth.get_by_text("Current reported ethics scope: Required",exact=True)).to_be_visible(timeout=30000)
+        er=api(a,OWNER,"publication/ethics-inspect",{});assert er["receipt"]["approvalId"] is None and er["receipt"]["officialEthicsVerified"] is False and er["receipt"]["packageId"]==package_id
+        api(b,OWNER,"publication/ethics-inspect",{},403)
+        erbody={"packageId":package_id,"packageDigest":quant_body["packageDigest"],"priorDigest":er["receiptDigest"],"applicability":"Required","scope":"Primary human participants or identifiable records","rationale":"Synthetic required scope only.","committeeName":None,"institution":None,"approvalId":"synthetic-reference","approvalDate":"2099-01-01","consentStatus":"Unknown","waiverStatus":"Unknown","waiverReference":None,"registrationId":None,"protocolId":None,"privacyRationale":"Synthetic fixture no personal data.","confirmedExactPackage":True,"confirmedReportedOnly":True,"confirmedNoPrimaryOrIdentifiableData":False}
+        api(a,OWNER,"publication/ethics-save",erbody,400);api(a,OWNER,"publication/ethics-save",{**erbody,"approvalDate":None,"officialEthicsVerified":True},400)
+        check_preflight(a,OWNER,quant_body,"actual required ethics reported with missing approval remains blocked",{"applicable-ethics":"Blocked"})
+        eth.get_by_label("Ethics withdrawal rationale").fill("Withdraw synthetic reported ethics scope for regression.");eth.get_by_role("button",name="Withdraw reported ethics scope").click();expect(eth.get_by_text("Prior ethics scope withdrawn; final release remains Hold.")).to_be_visible(timeout=30000)
+        check("actual required ethics workspace immutable report, missing/invalid/forged approval and withdrawal blocked",True)
         pre=pub.get_by_role("region",name="Submission preflight checklist");pre.get_by_role("button",name="Check submission preflight").click()
         expect(pre.get_by_text("Publication on Hold — no final file authorized.")).to_be_visible(timeout=60000)
         expect(pre.get_by_text("Applicable ethics and consent",exact=True)).to_be_visible()
@@ -1708,6 +1726,17 @@ with sync_playwright() as pw:
         spub.get_by_role("button",name="Record package review").click();expect(spub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=60000)
         sp=api(a,REVIEW,"publication/inspect",{"packageId":spkgid});spkgdigest=sp["packageDigest"]
         check("actual systematic full package includes exact reporting and gap audit",sp["current"] and sp["package"]["manifest"]["systematicReview"]["gap"]["decision"]=="Evidence-limited gap" and sp["package"]["manifest"]["publicationReady"] is False)
+        se=a.get_by_role("region",name="Ethics scope workspace");se.get_by_label("Exact reviewed package ID for ethics").fill(spkgid);se.get_by_role("button",name="Load reviewed package for ethics").click();expect(se.get_by_label("Ethics applicability")).to_be_visible(timeout=30000)
+        se.get_by_label("Ethics applicability").select_option("Not applicable");se.get_by_label("Actual study and data scope").select_option("Public secondary literature only")
+        se.get_by_label("Applicability rationale").fill("Exact synthetic secondary report review only; no primary human/animal participants or individual records.")
+        se.get_by_label("Consent status").select_option("Not applicable");se.get_by_label("Waiver status").select_option("Not applicable")
+        se.get_by_label("Privacy considerations").fill("Only synthetic public report-level evidence, no identifiable records.")
+        se.get_by_label("I personally confirm the exact reviewed manuscript",exact=False).check();expect(se.get_by_role("button",name="Record reported ethics scope")).to_be_disabled()
+        se.get_by_label("I confirm this exact secondary public report scope",exact=False).check();se.get_by_role("button",name="Record reported ethics scope").click();expect(se.get_by_text("Current reported ethics scope: Not applicable",exact=True)).to_be_visible(timeout=30000)
+        ser=api(a,REVIEW,"publication/ethics-inspect",{});assert ser["receipt"]["officialEthicsVerified"] is False and ser["receipt"]["manuscriptSha256"]==sp["package"]["manuscriptSha256"]
+        check_preflight(a,REVIEW,{"packageId":spkgid,"packageDigest":spkgdigest},"actual reviewed secondary report study has explicit not-applicable ethics scope without independent ethics blocker; final release still Hold",{"applicable-ethics":"Current review evidence","author-reviewer-signoff":"Blocked"})
+        api(b,REVIEW,"publication/ethics-inspect",{},403);api(b,REVIEW,"publication/ethics-withdraw",{"receiptDigest":ser["receiptDigest"],"rationale":"Unauthorized synthetic reviewer withdrawal.","confirmedWithdrawal":True},403)
+
         own=a.get_by_role("region",name="Specialist review and owner response");expect(own).to_be_visible(timeout=30000)
         own.get_by_label("Exact reviewed package ID").fill(spkgid);own.get_by_label("Existing Reviewer",exact=True).select_option("uat-other-synthetic")
         own.get_by_label("I authorize this existing Reviewer",exact=False).check();own.get_by_label("Scoped assignment rationale").fill("Exact Public synthetic review-only systematic manuscript scoped to existing reviewer.")
@@ -1750,6 +1779,7 @@ with sync_playwright() as pw:
         api(b,REVIEW,"publication/progress",{},403)
 
         api(a,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
+        check("actual revoked source invalidates ethics scope bound to exact package",api(a,REVIEW,"publication/ethics-inspect",{})["status"]=="stale")
         check_preflight(a,REVIEW,{"packageId":spkgid,"packageDigest":spkgdigest},"actual revoked literature receipt independently blocks final export",{"citation-validity":"Blocked","analysis-approval":"Blocked"})
 
         api(b,REVIEW,"publication/specialist-reviewer-inspect",{"assignmentId":said},403)

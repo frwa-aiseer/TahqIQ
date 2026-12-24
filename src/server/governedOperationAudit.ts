@@ -46,6 +46,8 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],
  "publication/specialist-reviewer-submit":["SPECIALIST_REVIEW_RECORDED","SpecialistReview"],
  "publication/specialist-respond":["SPECIALIST_RESPONSE_RECORDED","SpecialistReview"],
+ "publication/ethics-save":["ETHICS_SCOPE_RECORDED","EthicsScope"],
+ "publication/ethics-withdraw":["ETHICS_SCOPE_WITHDRAWN","EthicsScope"],
  "publication/declarations-save":["AUTHOR_ETHICS_DECLARATIONS_RECORDED","DeclarationProfile"],
  "publication/declarations-attest":["AUTHOR_SIGNED_OFF_REVIEW_ONLY","AuthorAttestation"],
  "publication/declarations-withdraw":["AUTHOR_ATTESTATION_WITHDRAWN","AuthorAttestation"],
@@ -76,7 +78,7 @@ function extractReceiptFacts(v:unknown,rationales:Set<string>,ids:Set<string>,de
   }
   // Only known immutable decision wrappers, never raw scientific payload, corpus,
   // prompts, model responses or arbitrary client data.
-  if(["review","approval","receipt","disposition","declaration","record","job","attestation","transition"].includes(key))extractReceiptFacts(val,rationales,ids,depth+1);
+  if(["review","approval","receipt","disposition","declaration","record","job","attestation","withdrawal","transition"].includes(key))extractReceiptFacts(val,rationales,ids,depth+1);
  }
 }
 export type AuditMutation={path:string;before:unknown;after:unknown;operation:"create"|"set"};
@@ -85,7 +87,7 @@ export function buildGovernedAuditEvent(scope:AuditScope,mutations:AuditMutation
  mutations.forEach(m=>{extractReceiptFacts(m.after,rationales,ids);ids.add(m.path.split("/").at(-1)!);});
  if(scope.exportRead&&readResult){extractReceiptFacts(readResult,rationales,ids);for(const r of validatedReads){extractReceiptFacts(r.value,rationales,ids);ids.add(r.path.split("/").at(-1)!);}}
  const entities=mutations.map(m=>({receiptPath:m.path,operation:m.operation,before:summary(m.before,digest),after:summary(m.after,digest)}));
- const logicalKeys:Record<string,string[]>={ProjectMember:["targetUid"],Claim:["claimId","id"],Source:["sourceId","id"],EvidencePassage:["evidenceId","id"],AnalysisInput:["analysisId","id"],AnalysisOutput:["analysisId","id"],ResultsDraft:["draftId","id"],ReviewPackage:["packageId","id"],ReviewExportJob:["exportId","id"],AuthorAttestation:["authorUid","id"],AiArtifact:["artifactId","proposalId","id"]};
+ const logicalKeys:Record<string,string[]>={ProjectMember:["targetUid"],Claim:["claimId","id"],Source:["sourceId","id"],EvidencePassage:["evidenceId","id"],AnalysisInput:["analysisId","id"],AnalysisOutput:["analysisId","id"],ResultsDraft:["draftId","id"],ReviewPackage:["packageId","id"],ReviewExportJob:["exportId","id"],AuthorAttestation:["authorUid","id"],EthicsScope:["receiptDigest","packageId"],AiArtifact:["artifactId","proposalId","id"]};
  const candidates=mutations.flatMap(m=>obj(m.after)?[m.after,...["approval","review","record","job","disposition","receipt","attestation"].flatMap(k=>obj(m.after)&&obj(m.after[k])?[m.after[k] as Record<string,unknown>]:[])]:[]);
  const logical=(logicalKeys[scope.entityType]??["draftId","proposalId","reviewId","id"]).flatMap(k=>candidates.flatMap(c=>typeof c[k]==="string"&&c[k]!==scope.projectId?[c[k] as string]:[]))[0];
  const entityId=scope.entityId??logical??mutations[0]?.path.split("/").at(-1)??id;

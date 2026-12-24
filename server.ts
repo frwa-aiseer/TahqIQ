@@ -11,6 +11,7 @@ import {previewSystematicDraft,createSystematicDraft,inspectSystematicDraft,revi
 import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "./src/server/governedSystematicReviewRoutes";
 import {exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,previewReviewCitationStyle} from "./src/server/governedReviewFormats";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "./src/server/governedDeclarationsRoutes";
+import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "./src/server/governedEthicsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "./src/server/governedSpecialistReviewRoutes";
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
 import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,suggestQualitativeTheme,disposeQualitativeTheme,approveQualitativeQuote,revokeQualitativeQuote,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
@@ -573,6 +574,13 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   app.post("/api/projects/:projectId/publication/visual-review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewComparisonVisuals));
   app.post("/api/projects/:projectId/publication/format-options",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(listReviewExportOptions));
   app.post("/api/projects/:projectId/publication/export-job-inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectReviewExportJob));
+  for(const [name,action] of Object.entries({"ethics-save":saveEthicsScope,"ethics-inspect":inspectEthicsScope,"ethics-withdraw":withdrawEthicsScope})){
+    app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],32*1024,true,true),async(request,res)=>{
+      const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+      try{const firestore=(auth.projectRef as any).firestore;res.json(await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role,emailVerified:auth.actor.emailVerified},store:workflowStoreFor(firestore,auth,request)},request.body));}
+      catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed ethics scope failed safely."});}
+    });
+  }
   app.post("/api/projects/:projectId/publication/declarations-save",protectedProjectRoute(["Owner"],64*1024,true,true),literatureRoute(saveDeclarations));
   for(const [name,action] of Object.entries({"declarations-inspect":inspectDeclarations,"declarations-attest":attestDeclarations,"declarations-withdraw":withdrawDeclarations})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner","Co-author","Corresponding Author"],64*1024,true,true),literatureRoute(action));
