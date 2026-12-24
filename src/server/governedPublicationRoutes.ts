@@ -1,3 +1,4 @@
+import {isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
 import {deriveNumericEvidence,literatureNumericSpans,resultNumericSpans,reportedNumericSpan,downstreamNumericSpans,transitiveNumericSpans,systematicNumericSpans,type ReviewedNumericLedger,type NumericExcerptBlock} from "./governedNumericEvidence";
 import {resolvePersistedApprovedResearchQuestion} from "./openRouterInputClassifier";
 import {resolvePublicationSystematicDraft} from "./governedSystematicDraftRoutes";
@@ -152,6 +153,8 @@ export async function inspectResearchProgress(ctx:Context,body:unknown){
  });
 }
 type Selection={sectionId:string;kind:"Literature"|"Results"|"Methods"|"Discussion"|"Conclusion"|"Abstract";draftId:string;draftDigest:string};
+/** A distinct Literature Review is an optional supplement; it must never substitute for the Introduction in a complete canonical package. Existing non-optional section aliases are preserved. */
+export function hasCanonicalSixReviewSections(sections:readonly {kind:string;title:string}[]){return sections.length===6&&["Abstract","Literature","Methods","Results","Discussion","Conclusion"].every(k=>sections.filter(s=>s.kind===k).length===1)&&!sections.some(s=>s.kind==="Literature"&&isDistinctLiteratureReview(s.title));}
 type Blocker={key:string;status:"Hold"|"Needs review";detail:string;action:string};
 type SafeSection={sectionId:string;title:string;order:number;kind:Selection["kind"];draftId:string;draftDigest:string;reviewDigest:string;textSha256:string;wordCount:number;citations:unknown[];evidenceLinks:unknown[];limitations:string[];numericEvidence:ReturnType<typeof deriveNumericEvidence>};
 function md(s:string){
@@ -228,7 +231,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
  }
 
  const systematic=p.projectType==="Systematic review";
- if(systematic&&(selections.length!==6||["Abstract","Literature","Methods","Results","Discussion","Conclusion"].some(k=>selections.filter(s=>s.kind===k).length!==1)))return fail("Systematic review package requires all six current canonical reviewed sections.");
+ if(systematic&&!hasCanonicalSixReviewSections(selections.map(s=>({kind:s.kind,title:p.sections.find(x=>x.id===s.sectionId)?.title||""}))))return fail("Systematic review package requires all six current canonical reviewed sections.");
  const formatCitations=(refs:any[])=>refs.map(c=>"- "+md((c.sourceScope?"Source scope "+c.sourceScope+" ":"")+"["+c.label+"]")+" "+md(c.authors.join(", "))+" ("+(c.year??"year unavailable")+"). "+md(c.title)+". "+md(c.venue)+". DOI: "+md(c.doi)).join("\n");
 
  for(const selection of ordered){
@@ -381,8 +384,7 @@ export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTra
  const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
  if(p.dataSensitivity!=="Public"||digest(pkg)!==expectedDigest||review?.decision!=="Reviewed")return fail("Current separately Reviewed Public review package required.");
  await validatePackageCurrent(ctx,tx,p,pkg,now(),exactReviewText);
- const required=["Abstract","Literature","Methods","Results","Discussion","Conclusion"];
- if(required.some(k=>pkg.manifest.selectedSections.filter(s=>s.kind===k).length!==1))return fail("Full six canonical current reviewed sections required; declarations/outlet/ethics gaps remain visible.");
+ if(!hasCanonicalSixReviewSections(pkg.manifest.selectedSections))return fail("Full six canonical current reviewed sections required; declarations/outlet/ethics gaps remain visible.");
  return {id:pkg.id,packageDigest:digest(pkg),reviewDigest:digest(review),manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256};
 }
 

@@ -41,6 +41,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "manuscript/qualitative-review":["ARTIFACT_REVIEWED","QualitativeDraft"],
  "manuscript/systematic-review":["ARTIFACT_REVIEWED","SystematicDraft"],
  "manuscript/synthesis-review":["ARTIFACT_REVIEWED","SynthesisDraft"],
+ "manuscript/literature-review-withdraw":["OPTIONAL_LITERATURE_REVIEW_WITHDRAWN","LiteratureDraft"],
  "manuscript/export-draft":["EXPORT_RECORDED","LiteratureDraft",true],
  "publication/review":["PACKAGE_REVIEWED","ReviewPackage"],
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],

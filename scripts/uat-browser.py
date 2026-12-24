@@ -1,5 +1,5 @@
 """Real Chromium + two synthetic Firebase-emulator users. No external browser network."""
-import base64, hashlib, json, os, pathlib, time, re
+import base64, hashlib, json, os, pathlib, time, re, zipfile
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
 OUT=pathlib.Path(os.environ.get("TEHQIQ_UAT_OUTPUT","/tmp/ilmora-uat-local"))
@@ -802,6 +802,10 @@ with sync_playwright() as pw:
         gooddec=api(a,OWNER,base+"/claim-decide",{"proposalId":good["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Exact whole numeric source statement",**version(a)})
         numclaim=gooddec["disposition"]["claimId"]
         check("actual identical token wrong unit/context denied; exact literal synthetic statement approved",bool(numclaim))
+        lrprop=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-distinct-lit-review-claim","claimText":"Irrigation improves crop yield in the experimental field.","claimType":"Background fact","manuscriptSection":"Literature Review","rationale":"Synthetic source wording for distinct optional review only.","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Exact synthetic fixture direct support"},{"evidenceId":numid,"relationship":"Contextual","rationale":"Separate contextual fixture passage"}],**version(a)})
+        lrc=api(a,OWNER,base+"/claim-decide",{"proposalId":lrprop["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separately reviewed exact optional literature claim and context.",**version(a)})
+        lrclaim=lrc["disposition"]["claimId"];assert lrclaim!=claim and lrclaim!=numclaim
+
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         gap=a.get_by_role("region",name="Empirical gap and question review");gap.get_by_role("button",name="Load current reviewed empirical evidence").click()
         expect(gap.get_by_label("Empirical reviewed question")).to_be_visible(timeout=30000)
@@ -819,6 +823,15 @@ with sync_playwright() as pw:
         historical_ld=api(a,OWNER,"manuscript/inspect",{"draftId":oldld["draft"]["id"]})
         api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
         check("actual concurrent stale manuscript parent denied, immutable old reviewed draft historical",historical_ld["current"] is False and historical_ld["draftDigest"]==oldld["draftDigest"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"])
+        lrpanel=a.get_by_role("region",name="Governed manuscript drafting");lrpanel.get_by_role("button",name="Start separate draft").click()
+        lrpanel.get_by_label("Manuscript section").select_option("optional-literature-review-v1");expect(lrpanel.get_by_text("Separate Literature Review:",exact=False)).to_be_visible(timeout=30000)
+        api(a,OWNER,"manuscript/draft",{"draftKey":"uat-forged-intro-as-review","sectionId":"optional-literature-review-v1","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)},403)
+        expect(lrpanel.get_by_text(claim,exact=True)).to_have_count(0);lrpanel.get_by_text(lrclaim,exact=True).locator("xpath=..").get_by_role("checkbox").check();lrpanel.get_by_label("I selected exact approved claims",exact=False).check();lrpanel.get_by_role("button",name="Assemble exact draft").click();expect(lrpanel.get_by_text("Exact literature claim draft saved.",exact=False)).to_be_visible(timeout=30000)
+        lrid=lrpanel.get_by_label("Recover draft ID").input_value();lr=api(a,OWNER,"manuscript/inspect",{"draftId":lrid});assert lr["current"] and lr["draft"]["sectionId"]=="optional-literature-review-v1" and lr["review"] is None and lr["draft"]["claimIds"]==[lrclaim];api(b,OWNER,"manuscript/inspect",{"draftId":lrid},403);api(a,OWNER,"manuscript/export-draft",{"draftId":lrid,"draftDigest":lr["draftDigest"]},403)
+        lrpanel.get_by_label("I independently reviewed the exact draft",exact=False).check();lrpanel.get_by_label("Review rationale",exact=True).fill("Reviewed distinct synthetic Literature Review claim and provenance, not scientific approval.");lrpanel.get_by_role("button",name="Record independent review").click();expect(lrpanel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
+        lr=api(a,OWNER,"manuscript/inspect",{"draftId":lrid});assert lr["review"]["decision"]=="Reviewed" and lr["draft"]["spans"][0]["contextEvidence"] and lr["draft"]["spans"][0]["directEvidence"]
+        assert all(x["sectionId"]!="optional-literature-review-v1" for x in api(a,OWNER,"publication/sections",{})["sections"])
+        check("actual distinct optional Literature Review claim and mounted separately reviewed writer; Introduction claim reuse denied, canonical section list unchanged",True)
         # Exact primary empirical fixture is uploaded through the mounted picker, not a synthetic fallback.
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         stats=a.get_by_role("region",name="Governed statistics");csv="score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B";stats.get_by_label("Persisted analysis plan").select_option("plan-uat")
@@ -1150,6 +1163,15 @@ with sync_playwright() as pw:
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         verify_all_direct_formats(a,pub,"quantitative")
+        pub.get_by_role("button",name="Check optional reviewed artifacts").click();optional_label="Separately owner-reviewed Literature Review (JSON supplement)";expect(pub.get_by_label(optional_label)).to_be_visible(timeout=30000)
+        lropts=api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]});lr_option=next(x for x in lropts["options"] if x["label"]==optional_label);pub.get_by_label(optional_label).check()
+        with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"quantitative-literature-review.zip"));
+        with zipfile.ZipFile(OUT/"quantitative-literature-review.zip") as archive:
+            assert archive.testzip() is None;ix=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"));bs=archive.read("literature-review-REVIEW-ONLY.json");obj=json.loads(bs);core=json.loads(archive.read("manifest-REVIEW-ONLY.json"));assert len(core["selectedSections"])==6 and core["manuscriptSha256"]==first_index["sourceManuscriptSha256"] and ix["selectedArtifactIds"]==[lr_option["id"]] and ix["selectedArtifactBindings"][0]==obj["binding"] and obj["binding"]["draftId"]==lrid and obj["binding"]["textSha256"]==hashlib.sha256(obj["text"].encode()).hexdigest() and obj["citations"] and obj["spans"][0]["claimId"]==lrclaim and "exactPassage" not in bs.decode() and hashlib.sha256(bs).hexdigest()==next(x["sha256"] for x in ix["files"] if x["filename"]=="literature-review-REVIEW-ONLY.json")
+        pub.get_by_label(optional_label).uncheck();lrpanel=a.get_by_role("region",name="Governed manuscript drafting");lrpanel.get_by_label("Recover draft ID").fill(lrid);lrpanel.get_by_role("button",name="Inspect saved draft").click();expect(lrpanel.get_by_role("button",name="Withdraw Literature Review")).to_be_visible(timeout=30000);lrpanel.get_by_label("Withdraw this exact optional Literature Review",exact=False).check();lrpanel.get_by_label("Literature Review withdrawal rationale").fill("Withdraw exact optional review artifact from future archives.");lrpanel.get_by_role("button",name="Withdraw Literature Review").click();expect(lrpanel.get_by_text("Optional Literature Review withdrawn",exact=False)).to_be_visible(timeout=30000)
+        lrbody={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"selectedArtifactIds":[lr_option["id"]]};api(a,OWNER,"publication/formats",lrbody,403);api(a,OWNER,"publication/journal-compliance",lrbody,403);assert all(x["id"]!=lr_option["id"] for x in api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["options"])
+        check("actual explicitly selected distinct Literature Review ZIP supplement exact source, claim, hash and six-section compatibility; withdrawal blocks reuse",True)
         pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
         expect(pub.get_by_text("Comparison table and interval figure · Needs separate review",exact=False)).to_be_visible()
         v=api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["visual"]

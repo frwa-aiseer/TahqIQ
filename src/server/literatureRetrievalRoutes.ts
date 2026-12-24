@@ -1,3 +1,5 @@
+import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
+import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
 import {prepareAiDisposition,exactGatewayOutput,type AiDispositionRecord} from "./governedAiDisposition";
 import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
@@ -751,7 +753,8 @@ async function draftingProject(ctx:Context,tx:WorkflowTransaction){
  return project;
 }
 function draftingSection(project:ProjectState,id:string){
- const sections=(project.sections||[]).filter(s=>s.id===id);
+ const optional=optionalLiteratureReviewSection(project.sections||[]);
+ const sections=id===OPTIONAL_LITERATURE_REVIEW_ID?(optional?.id===id?[optional]:[]):(project.sections||[]).filter(s=>s.id===id);
  if(sections.length!==1||!boundedId(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return error("Exact unlocked manuscript section required.");
  const section=sections[0];
  if(/\b(results?|findings)\b/i.test(section.title))return error("Empirical Results drafting requires separately governed analysis-to-manuscript approval; not enabled here.");
@@ -831,7 +834,14 @@ function readDraft(ctx:Context,raw:unknown,id:string):DraftDocument{
  if(d.id!==id||d.projectId!==ctx.projectId||d.actorUid!==ctx.actor.uid||d.actorEmail!==ctx.actor.email||d.algorithmVersion!==draftVersion||d.state!=="Draft only")return error("Exact draft scope or version invalid.","UNAUTHORIZED_SCOPE");
  return d;
 }
+const optionalWithdrawalPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/optionalLiteratureReviewWithdrawals/${id}`;
+async function readOptionalWithdrawal(ctx:Context,tx:WorkflowTransaction,d:DraftDocument){
+ if(!isDistinctLiteratureReview(d.sectionTitle))return null;
+ const raw=await tx.get(optionalWithdrawalPath(ctx,d.id));if(raw===null)return null;
+ const review=await getDraftReview(ctx,tx,d);if(!obj(raw)||raw.immutable!==true||!obj(raw.withdrawal)||raw.withdrawalDigest!==digest(raw.withdrawal)||raw.withdrawal.draftId!==d.id||raw.withdrawal.draftDigest!==digest(d)||!review||review.decision!=="Reviewed"||raw.withdrawal.reviewDigest!==digest(review)||raw.withdrawal.projectId!==ctx.projectId||raw.withdrawal.actorUid!==ctx.actor.uid||raw.withdrawal.actorEmail!==ctx.actor.email||raw.withdrawal.publicationReady!==false||raw.withdrawal.decision!=="Withdrawn")return error("Optional literature review withdrawal integrity invalid.");return raw.withdrawal;
+}
 async function verifyDraftCurrent(ctx:Context,tx:WorkflowTransaction,project:ProjectState,d:DraftDocument,timestamp:string){
+ if(await readOptionalWithdrawal(ctx,tx,d))return error("Optional Literature Review was withdrawn; create a separately reviewed revision.");
  const head=await readPublicationDraftHead(ctx,tx,d.sectionId);if(head?.kind!=="Literature"||head.draftId!==d.id||head.draftDigest!==digest(d))return error("Draft superseded; select latest reviewed version.");
  const next=await assembleDraft(ctx,tx,project,d.sectionId,d.claimIds,timestamp);
  const recorded={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,claimIds:d.claimIds,spans:d.spans,citations:d.citations,text:d.text,limitations:d.limitations};
@@ -866,7 +876,7 @@ export async function inspectGovernedDraft(ctx:Context,body:unknown,now=()=>new 
  if(!exact(body,["draftId"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId))return error("Exact draft ID required.","INVALID_OPERATION_REQUEST");
  const id=body.draftId as string;return requireStore(ctx).transaction(async tx=>{
  const project=await draftingProject(ctx,tx),d=readDraft(ctx,await tx.get(draftPath(ctx,id)),id),review=await getDraftReview(ctx,tx,d);
- try{await verifyDraftCurrent(ctx,tx,project,d,now());return {status:"ok",current:true,draft:d,draftDigest:digest(d),review};}catch{return {status:"ok",current:false,draft:{id:d.id,sectionId:d.sectionId,sectionTitle:d.sectionTitle,parentDraftId:d.parentDraftId,claimIds:d.claimIds,state:"Draft only"},draftDigest:digest(d),review,reason:"Draft evidence, registry or section no longer current. Review/hold or revise; export blocked."};}
+ try{await verifyDraftCurrent(ctx,tx,project,d,now());return {status:"ok",current:true,draft:d,draftDigest:digest(d),review};}catch{const withdrawn=!!await readOptionalWithdrawal(ctx,tx,d);return {status:"ok",current:false,draft:{id:d.id,sectionId:d.sectionId,sectionTitle:d.sectionTitle,parentDraftId:d.parentDraftId,claimIds:d.claimIds,state:"Draft only"},draftDigest:digest(d),review,...(withdrawn?{withdrawn:true}:{}),reason:withdrawn?"Optional Literature Review withdrawn; create a separate reviewed revision.":"Draft evidence, registry or section no longer current. Review/hold or revise; export blocked."};}
  });
 }
 export async function reviewGovernedDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
@@ -900,7 +910,7 @@ export async function critiqueGovernedDraft(ctx:Context,body:unknown,now=()=>new
   if(body.draftDigest!==digest(d))return error("Draft digest mismatch.");
   let current=true;try{await verifyDraftCurrent(ctx,tx,p,d,now());}catch{current=false;}
   const unselected=(p.claims||[]).filter(c=>sectionName(c.manuscriptSection)===sectionName(d.sectionTitle)&&!d.claimIds.includes(c.id)).length;
-  const checks=structuralDraftChecks("Literature",{sectionId:d.sectionId,text:current?d.text:"",limitations:d.limitations,current,provenanceCount:current?d.spans.length:0,unselectedClaims:unselected},p.sections||[]);
+  const checks=structuralDraftChecks("Literature",{sectionId:d.sectionId,text:current?d.text:"",limitations:d.limitations,current,provenanceCount:current?d.spans.length:0,unselectedClaims:unselected},d.sectionId===OPTIONAL_LITERATURE_REVIEW_ID?[...(p.sections||[]),draftingSection(p,d.sectionId)]:p.sections||[]);
   return persistStructuralCritique(tx,root(ctx.projectId)+"/manuscriptCritiques",{projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,draftId:d.id,draftDigest:digest(d),kind:"Literature",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity!.revision,checks},now());
  });
 }
@@ -912,6 +922,26 @@ export async function resolvePublicationLiteratureDraft(ctx:Context,tx:WorkflowT
  if(digest(d)!==expectedDigest||review?.decision!=="Reviewed"||head?.kind!=="Literature"||head.draftId!==d.id||head.draftDigest!==expectedDigest)return error("Current latest reviewed literature draft required; create a new reviewed revision if no latest pointer exists.");
  await verifyDraftCurrent(ctx,tx,p,d,timestamp);
  return {draft:d,draftDigest:expectedDigest,reviewDigest:digest(review),head};
+}
+
+/** Explicit owner withdrawal never rewrites the original Reviewed receipt. */
+export async function withdrawOptionalLiteratureReview(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
+ if(!exact(body,["draftId","draftDigest","confirmedWithdraw","rationale"])||typeof body.draftId!=="string"||!draftPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!SHA256.test(body.draftDigest)||body.confirmedWithdraw!==true||!text(body.rationale))return error("Exact optional literature review withdrawal confirmation required.","INVALID_OPERATION_REQUEST");
+ return requireStore(ctx).transaction(async tx=>{await draftingProject(ctx,tx);const d=readDraft(ctx,await tx.get(draftPath(ctx,body.draftId as string)),body.draftId as string),review=await getDraftReview(ctx,tx,d);if(!isDistinctLiteratureReview(d.sectionTitle)||body.draftDigest!==digest(d)||review?.decision!=="Reviewed")return error("Only an exact separately Reviewed Literature Review draft can be withdrawn.");const old=await readOptionalWithdrawal(ctx,tx,d);if(old){if(old.rationale!==String(body.rationale).trim())return error("Immutable withdrawal conflict.","OPERATION_IDENTITY_CONFLICT");return {status:"withdrawn",withdrawal:old,withdrawalDigest:digest(old),replayed:true};}const withdrawal={projectId:ctx.projectId,draftId:d.id,draftDigest:digest(d),reviewDigest:digest(review),actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,rationale:String(body.rationale).trim(),decision:"Withdrawn",withdrawnAt:now(),publicationReady:false,immutable:true};const withdrawalDigest=digest(withdrawal);tx.create(optionalWithdrawalPath(ctx,d.id),{withdrawal,withdrawalDigest,immutable:true});return {status:"withdrawn",withdrawal,withdrawalDigest,replayed:false};});
+}
+/** Current, separately owner-reviewed optional Literature Review supplement. No original source passages or raw documents.
+ * It is not one of the six canonical manuscript sections and has not received package-level specialist review. */
+export async function currentOptionalLiteratureSupplement(ctx:Context,tx:WorkflowTransaction,pkg:{id:string;packageDigest:string;manifest:{selectedSections:{sectionId:string}[]}},timestamp=new Date().toISOString()){
+ const project=await draftingProject(ctx,tx),section=optionalLiteratureReviewSection(project.sections||[]);if(!section||pkg.manifest.selectedSections.some(s=>s.sectionId===section.id))return null;
+ const head=await readPublicationDraftHead(ctx,tx,section.id);if(!head||head.kind!=="Literature")return null;
+ try{
+  const r=await resolvePublicationLiteratureDraft(ctx,tx,head.draftId,head.draftDigest,timestamp),d=r.draft;if(d.sectionId!==section.id||!isDistinctLiteratureReview(d.sectionTitle))return null;
+  const safe=(e:EvidenceBinding)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentId:e.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:e.chunkId,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest,...(e.systematicProof?{systematicProof:e.systematicProof}:{})});
+  const spans=d.spans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,claimId:s.claimId,claimDigest:s.claimDigest,claimProposalId:s.claimProposalId,citationLabels:s.citationLabels,directEvidence:s.directEvidence.map(safe),contextEvidence:s.contextEvidence.map(c=>({relationship:c.relationship,binding:safe(c.binding)}))}));
+  const numericEvidence=deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)});
+  const binding={projectId:ctx.projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,sectionId:d.sectionId,draftId:d.id,draftDigest:r.draftDigest,reviewDigest:r.reviewDigest,textSha256:createHash("sha256").update(d.text,"utf8").digest("hex"),citationDigest:digest(d.citations),evidenceDigest:digest(spans),numericEvidenceDigest:digest(numericEvidence)},id="reviewliterature-"+digest(binding).slice(0,48);
+  return {id,filename:"literature-review-REVIEW-ONLY.json",label:"Separately owner-reviewed Literature Review (JSON supplement)",binding,text:d.text,citations:d.citations,spans,numericEvidence,limitations:[...d.limitations,"Optional owner-reviewed supplement, not part of the canonical six-section manuscript or specialist-reviewed package; no independent synthesis, scientific or publication approval."]};
+ }catch(e){if(e instanceof WorkflowOrchestrationError&&["PREREQUISITES_BLOCKED","OPERATION_IDENTITY_CONFLICT"].includes(e.code))return null;throw e;}
 }
 
 /** Read-only authoritative review input; callers must independently authorize current owner/reviewer scope.
