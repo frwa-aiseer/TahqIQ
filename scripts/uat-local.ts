@@ -93,7 +93,7 @@ try{
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
  if(process.env.TEHQIQ_UAT_CONCURRENCY_ONLY==="1"){if(modelCalls||retrievalCalls||registryCalls||suggestionCalls||genericCalls)throw Error("Focused concurrency test called a provider.");console.log("Focused concurrency-only: zero fixture or real provider calls.");}
  else {
- if(modelCalls!==5||retrievalCalls!==4||registryCalls!==4||suggestionCalls!==2||genericCalls!==4)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls}`);
+ if(modelCalls!==6||retrievalCalls!==5||registryCalls!==5||suggestionCalls!==2||genericCalls!==4)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls}`);
  const files=await db.collection("projects/uat-owner-project/privateFiles").get();
  if(files.size!==1)throw Error("Expected one real private file receipt.");
  const f=files.docs[0].data(),audit=await db.collection("projects/uat-owner-project/privateFileAudits").get();
@@ -134,6 +134,9 @@ try{
   }
  }
  const must=(project:string,required:string[])=>{const actual=auditActions.get(project);for(const action of required)if(!actual?.has(action))throw Error("Missing actual audit action "+project+" "+action);};
+ const created=(await db.collection("projects").get()).docs.filter(d=>d.data().title==="UAT browser-created synthetic project");if(created.length!==1)throw Error("Exact browser-created empirical project not found.");
+ must(created[0].id,["SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","EMPIRICAL_GAP_QUESTION_REVIEWED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
+ console.log("Actual SAME browser-created project independent audit covers literature, gap, inputs, computation, manuscript, author, specialist and export.");
  must("uat-owner-project",["ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","EXPORT_RECORDED"]);
  must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
  must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);

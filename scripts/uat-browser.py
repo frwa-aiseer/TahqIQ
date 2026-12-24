@@ -1869,7 +1869,7 @@ with sync_playwright() as pw:
         # The same genuinely browser-created project gains its first approved question and exact linked plan.
         b.goto(BASE+"/#step-3",wait_until="domcontentloaded")
         b.get_by_role("button",name="Add research question").click()
-        b.get_by_placeholder("Write the question your study will answer...").fill("What is the synthetic group score difference?")
+        b.get_by_placeholder("Write the question your study will answer...").fill("What is the synthetic irrigation group score difference?")
         for criterion in ["Feasible","Interesting","Novel","Ethical","Relevant"]:
             b.get_by_label(criterion+" FINER score").fill("4")
         b.get_by_role("button",name="Approve as researcher",exact=True).click()
@@ -1896,6 +1896,136 @@ with sync_playwright() as pw:
         st.get_by_label("I reviewed exact numeric results",exact=False).check();st.get_by_label("Independent review rationale").fill("Exact computation independently checked for synthetic fixture.");st.get_by_role("button",name="Record review").click();expect(st.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
         check("actual blank-created project owner question, exact linked draft plan, uploaded input approval, local result and review",True)
         api(a,newid,"analysis/inspect",{"id":anid},403)
+        # Continue the exact same new blank project, never an admin-seeded research project.
+        b.goto(BASE+"/#step-2",wait_until="domcontentloaded");search=b.get_by_role("region",name="Governed literature workflow")
+        search.get_by_text("Owner data-classification controls",exact=True).click()
+        search.get_by_label("Saved question to classify").select_option(qid)
+        search.get_by_label("I reviewed this exact question",exact=False).check()
+        search.get_by_role("button",name="Mark question Public").click()
+        qnew=next(q for q in await_saved_project(b,newid,lambda p:any(q["id"]==qid and q.get("dataSensitivity")=="Public" for q in p["researchQuestions"]))["researchQuestions"] if q["id"]==qid)
+        pnew=api(b,newid,base+"/propose",{"researchQuestionId":qid,"expectedQuestionText":qnew["question"],"expectedApprovalDate":qnew["approvalDate"],"providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-blank-literature","confirmedPublicModelProcessing":True})
+        nop=pnew["orchestration"]["operationId"]
+        api(b,newid,base+"/approve",{"proposalOperationId":nop,"proposalId":pnew["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Exact synthetic public irrigation search plan reviewed."})
+        nr=api(b,newid,base,{"proposalOperationId":nop});ns=nr["result"]["records"][0]["sourceId"]
+        assert nr["status"]=="Completed" and len(nr["result"]["records"])==1
+        api(b,newid,base+"/review",{"proposalOperationId":nop,"selectedSourceIds":[ns],"rationale":"Exact synthetic fixture source candidate reviewed."})
+        api(b,newid,base+"/import",{"proposalOperationId":nop,"confirmedImport":True,**version(b,newid)})
+        # Actual screening and document picker on the new project.
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        screen=b.get_by_role("region",name="Literature Screening Workbench")
+        screen.get_by_placeholder("Criterion description").fill("Synthetic irrigation topic relevance")
+        screen.get_by_placeholder("Terms, comma separated").fill("irrigation")
+        screen.get_by_role("button",name="Approve & add").click();expect(screen.get_by_text("Criterion explicitly approved",exact=False)).to_be_visible(timeout=30000)
+        screen.get_by_role("button",name="Run suggestion").click();expect(screen.get_by_text("No researcher decision was made",exact=False)).to_be_visible(timeout=30000)
+        screen.get_by_label("Decision rationale for UAT synthetic irrigation fixture").fill("Exact fixture title included for bounded review only.")
+        screen.get_by_role("button",name="Record Included").click()
+        await_saved_project(b,newid,lambda p:any(x.get("sourceId")==ns and x.get("researcherDecision",{}).get("decision")=="Included" for x in p.get("literatureScreening",[])))
+        b.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);b.get_by_role("button",name="Check saved workflow",exact=True).click()
+        nev=b.get_by_role("region",name="Governed text evidence");expect(nev).to_be_visible(timeout=30000)
+        ndoc=b"Irrigation improves crop yield in the experimental field."
+        nev.get_by_label("Imported source").select_option(ns)
+        nev.get_by_label("Lawful text file").set_input_files({"name":"blank-project-lawful-fixture.txt","mimeType":"text/plain","buffer":ndoc})
+        nev.get_by_label("Rights basis").fill("Local synthetic document expressly created for this test.")
+        nev.get_by_label("I have the right to store",exact=False).check();nev.get_by_label("I confirm this exact file matches",exact=False).check()
+        nev.get_by_role("button",name="Index lawful document").click();expect(nev.get_by_text("Indexed 1 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
+        ndid=nev.get_by_label("Indexed document IDs",exact=False).input_value()
+        nev.get_by_label("Evidence query",exact=True).fill("irrigation crop yield");nev.get_by_role("button",name="Search indexed evidence (lexical)",exact=True).click();expect(nev.get_by_text(ndoc.decode(),exact=True)).to_be_visible(timeout=30000)
+        ncard=nev.locator("article").filter(has_text=ndoc.decode())
+        ncard.get_by_label("Relevance rationale for",exact=False).fill("Synthetic exact passage reviewed for topic relevance.");ncard.get_by_role("button",name="Relevant",exact=True).click()
+        expect(ncard.get_by_text("Relevance recorded: Relevant (unverified evidence).")).to_be_visible(timeout=30000)
+        nev.get_by_label("I authorize sending the exact public DOI",exact=False).check();nev.get_by_role("button",name="Check exact DOI registry").click();expect(nev.get_by_text("Registry outcome: Match",exact=True)).to_be_visible(timeout=30000)
+        nev.get_by_label("I reviewed the exact returned bibliographic identity",exact=False).check();nev.get_by_label("Source approval rationale").fill("Exact synthetic fixture registry identity reviewed.");nev.get_by_role("button",name="Approve verified source metadata").click()
+        expect(nev.get_by_text("Source metadata verified by exact registry",exact=False)).to_be_visible(timeout=30000)
+        ncard.get_by_label("I checked the exact passage",exact=False).check();ncard.get_by_label("Passage approval rationale").fill("Exact synthetic source passage and hash reviewed.");ncard.get_by_role("button",name="Approve exact passage evidence").click()
+        expect(ncard.get_by_text("Researcher Verified:",exact=False)).to_be_visible(timeout=30000)
+        nh=api(b,newid,base+"/evidence-query",{"proposalOperationId":nop,"documentIds":[ndid],"query":"irrigation crop yield","limit":5})["results"][0];neid=nh["evidenceId"]
+        assert nh["documentHash"]==hashlib.sha256(ndoc).hexdigest() and nh["verification"]=="Researcher Verified"
+        ncp=api(b,newid,base+"/claim-propose",{"proposalKey":"uat-new-claim","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact source topic claim.","evidenceLinks":[{"evidenceId":neid,"relationship":"Supports","rationale":"Exact approved source passage"}],**version(b,newid)})
+        ncd=api(b,newid,base+"/claim-decide",{"proposalId":ncp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic source topic claim separately reviewed.",**version(b,newid)})
+        nclaim=ncd["disposition"]["claimId"]
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        ng=b.get_by_role("region",name="Empirical gap and question review");ng.get_by_role("button",name="Load current reviewed empirical evidence").click();expect(ng.get_by_label("Empirical reviewed question")).to_be_visible(timeout=30000)
+        ng.get_by_label("Empirical reviewed question").select_option(qid);ng.get_by_label("Select empirical evidence "+neid).check()
+        ng.get_by_label("I reviewed the selected evidence",exact=False).check();ng.get_by_label("I reaffirm the exact current approved question",exact=False).check();ng.get_by_label("Gap assessment rationale").fill("Bounded synthetic source does not establish novelty; exact irrigation question reaffirmed.");ng.get_by_role("button",name="Record empirical gap and question review").click();expect(ng.get_by_text("Current reviewed decision: Not established.",exact=False)).to_be_visible(timeout=30000)
+        ngap=api(b,newid,"empirical/gap-inspect",{})["current"]["receipt"]["id"]
+        check("actual newly created project fixture search, source import, title screening, exact verified passage and gap/question review",True)
+        # Explicitly review new manual methodology AFTER literature/gap. Earlier generic AI planning is not treated as scientific evidence.
+        b.goto(BASE+"/#step-5",wait_until="domcontentloaded");nm=b.get_by_test_id("methodology-workspace")
+        nm.get_by_role("button",name="Enter existing methodology",exact=False).click()
+        nm.get_by_label("Design",exact=True).fill("Synthetic planned independent irrigation score comparison.")
+        nm.get_by_label("Population or data source",exact=True).fill("Explicit synthetic supplied CSV fixture; not real observations.")
+        nm.get_by_label("Analysis plan",exact=True).fill("Independent groups Welch comparison planned; actual governed computation separately recorded.")
+        nm.get_by_role("button",name="Approve as researcher",exact=True).click()
+        await_saved_project(b,newid,lambda p:p.get("methodologyWorkspace",{}).get("reviewState")=="Researcher Approved" and p["methodologyWorkspace"].get("sourceMode")=="Researcher Entered")
+        # Re-upload actual unchanged bytes after the gap/methodology review as a separate exact receipt.
+        b.goto(BASE+"/#step-6",wait_until="domcontentloaded");st=b.get_by_role("region",name="Governed statistics")
+        st.get_by_label("Persisted analysis plan").select_option(plannew["id"])
+        st.get_by_label("CSV file").set_input_files({"name":"blank-empirical-after-gap.csv","mimeType":"text/csv","buffer":rawcsv.encode()});st.get_by_label("Data origin").select_option("Synthetic");st.get_by_label("I confirm lawful use",exact=False).check();st.get_by_label("Dataset origin, measurement units and assumptions").fill("Explicit synthetic supplied irrigation score units; no generated observations.");st.get_by_role("button",name="Save exact inputs").click();expect(st.get_by_text("Immutable input receipt")).to_be_visible(timeout=30000)
+        runid=st.get_by_label("Recover saved analysis ID").input_value();nap=api(b,newid,"analysis/inspect",{"id":runid})["proposal"];assert nap["datasetHash"]==hashlib.sha256(rawcsv.encode()).hexdigest() and nap["rowCount"]==6 and nap["plan"]["researchQuestionId"]==qid
+        st.get_by_label("I reviewed exact saved dataset",exact=False).check();st.get_by_label("I assessed",exact=False).check();st.get_by_label("Approval rationale").fill("Exact supplied six-row dataset and linked plan reviewed after protocol.");st.get_by_role("button",name="Approve exact inputs").click();expect(st.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000)
+        st.get_by_role("button",name="Execute local test").click();expect(st.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
+        nar=api(b,newid,"analysis/execute",{"id":runid});assert nar["result"]["rawObservationCount"]==6 and nar["result"]["datasetHash"]==nap["datasetHash"] and nar["result"]["dataKind"]=="Synthetic" and abs(nar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9 and nar["result"]["assumptionChecks"][-1]["met"]
+        st.get_by_label("I reviewed exact numeric results",exact=False).check();st.get_by_label("Independent review rationale").fill("Exact local synthetic result and quality checks reviewed.");st.get_by_role("button",name="Record review").click();expect(st.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
+        nw=api(b,newid,"analysis/result-wording",{"analysisId":runid})
+        nwa=api(b,newid,"analysis/result-approve",{"analysisId":runid,"wordingDigest":nw["wordingDigest"],"resultHash":nar["resultHash"],"confirmedExactWording":True,"confirmedOriginAndLimits":True,"rationale":"Exact synthetic origin, numeric results and limits reviewed."})
+        ui_literature(b,newid,"UAT browser-created synthetic project",[nclaim]);ui_results(b,newid,nwa["approval"]["approvalId"])
+        b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        nmv=b.get_by_role("region",name="Governed Methods drafting");nmv.get_by_label("Methods section").select_option("sec-3");nmv.get_by_label("Saved approved research question").select_option(qid);nmv.get_by_label("Reviewed analysis receipt ID").fill(runid)
+        nmv.get_by_role("button",name="Preview exact Methods inputs").click();expect(nmv.get_by_text("Synthetic input only",exact=False).first).to_be_visible(timeout=30000)
+        nmv.get_by_label("I personally confirm the exact saved",exact=False).check();nmv.get_by_label("I confirm protocol facts",exact=False).check();nmv.get_by_label("Methods confirmation rationale").fill("Exact planned protocol and synthetic computation verified.");nmv.get_by_role("button",name="Create Methods draft").click();expect(nmv.get_by_label("I separately reviewed the exact Methods",exact=False)).to_be_visible(timeout=30000)
+        nmv.get_by_label("I separately reviewed the exact Methods",exact=False).check();nmv.get_by_label("Methods review rationale").fill("Exact protocol and result sourcing reviewed.");nmv.get_by_role("button",name="Record Methods review").click();expect(nmv.get_by_text("Disposition: Reviewed.",exact=False)).to_be_visible(timeout=30000)
+        nd=b.get_by_role("region",name="Governed downstream drafting")
+        for kind,deps in [("Discussion",["Introduction","Methods","Results"]),("Conclusion",["Discussion","Results"]),("Abstract",["Introduction","Methods","Results","Discussion","Conclusion"])]:
+            nd.get_by_label("Downstream section",exact=True).select_option(kind);nd.get_by_role("button",name="Load current reviewed source sections").click()
+            for dep in deps:
+                sel=nd.get_by_label("Select reviewed "+dep+" excerpt",exact=True);expect(sel).to_be_visible(timeout=30000)
+                opts=sel.locator("option").all();chosen=next((o.get_attribute("value") for o in opts[1:] if (dep=="Introduction" or (dep=="Methods" and o.inner_text().startswith("Method:")) or (dep in ["Results","Discussion","Conclusion"] and "local Welch independent-samples comparison" in o.inner_text()))),opts[1].get_attribute("value"));sel.select_option(chosen)
+            nd.get_by_role("button",name="Preview exact downstream wording").click();expect(nd.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False)).to_be_visible(timeout=30000)
+            nd.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False).check();nd.get_by_label("I adopt the exact displayed author interpretation boundary",exact=False).check();nd.get_by_label("Downstream wording rationale").fill("Synthetic bounded wording only; no new result or causal claim.");nd.get_by_role("button",name="Create downstream draft").click();expect(nd.get_by_label("I separately reviewed exact downstream wording",exact=False)).to_be_visible(timeout=30000)
+            nd.get_by_label("I separately reviewed exact downstream wording",exact=False).check();nd.get_by_label("Downstream review rationale").fill("Exact dependency wording and limits reviewed.");nd.get_by_role("button",name="Record downstream review").click();expect(nd.get_by_text("Disposition: Reviewed.",exact=False)).to_be_visible(timeout=30000);nd.get_by_role("button",name="Prepare next section or explicit revision").click()
+        npub=b.get_by_role("region",name="Governed publication package");npub.get_by_role("button",name="Load latest section drafts").click();expect(npub.get_by_label("Introduction",exact=True)).to_be_enabled(timeout=30000)
+        for title in ["Abstract","Introduction","Methods","Results","Discussion","Conclusion"]:npub.get_by_label(title,exact=True).check()
+        npub.get_by_label("I selected the exact latest reviewed drafts",exact=False).check();npub.get_by_role("button",name="Assemble review package").click();expect(npub.get_by_text("Incomplete review package — not for submission",exact=True)).to_be_visible(timeout=30000)
+        npkgid=npub.get_by_label("Recover review package ID").input_value();npub.get_by_label("I reviewed the exact package",exact=False).check();npub.get_by_label("I acknowledge this package is NOT",exact=False).check();npub.get_by_label("Full package review rationale").fill("Exact six synthetic sections reviewed, final submission blocked.");npub.get_by_role("button",name="Record package review").click();expect(npub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        npi=api(b,newid,"publication/inspect",{"packageId":npkgid});nb={"packageId":npkgid,"packageDigest":npi["packageDigest"]}
+        assert npi["current"] and len(npi["package"]["selections"])==6 and ngap in json.dumps(npi["package"]["manifest"])
+        # One actual author separately attests, and a different authenticated reviewer records independent Hold.
+        api(b,newid,"membership/role",{"email":"uat-specialist@example.invalid","role":"Reviewer","expectedVersion":version(b,newid)["expectedVersion"],"rationale":"Exact scoped synthetic review-only project reviewer."})
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        ndec=b.get_by_role("region",name="Governed author declarations");ndec.get_by_label("Exact reviewed package ID").fill(npkgid);ndec.get_by_role("button",name="Load exact package references").click();expect(ndec.get_by_label("Ethics reviewed section reference")).to_be_visible(timeout=30000);ndec.get_by_label("Ethics reviewed section reference").select_option(index=1)
+        ndec.get_by_label("uat-other@example.invalid",exact=False).first.check();ndec.get_by_label("Publication name for uat-other@example.invalid").fill("Synthetic independent author");ndec.get_by_label("Contribution for uat-other@example.invalid").fill("Synthetic fixture design and interpretation; author reported only.")
+        for category in ["Conflicts","Funding","Data availability","AI disclosure","Ethics","Consent"]:
+            ndec.get_by_label(category+" status").select_option("Unknown");ndec.get_by_label(category+" rationale").fill("Synthetic fixture only; no official certification.")
+        ndec.get_by_label("I confirm this exact Public draft",exact=False).check();ndec.get_by_role("button",name="Save reported declarations").click();expect(ndec.get_by_text("Immutable declaration version saved",exact=False)).to_be_visible(timeout=30000)
+        attest_ui(ndec);expect(ndec.get_by_text("All listed authors reviewed: Yes.",exact=False)).to_be_visible(timeout=30000)
+        assign=api(b,newid,"publication/specialist-assign",{**nb,"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Exact synthetic reviewed package only; no private material."})
+        nx=browser.new_context(viewport={"width":1400,"height":1000});nx.route("**/*",route_guard);np=nx.new_page();signin(np,"uat-specialist@example.invalid","UAT browser-created synthetic project");np.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+        rv=np.get_by_role("region",name="Independent manuscript reviewer");rv.get_by_role("button",name="Load assigned manuscript").click();expect(rv.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
+        for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
+            rv.get_by_label(category+" section reference").select_option(sid);rv.get_by_label(category+" disposition").select_option(decision);rv.get_by_label(category+" critique").fill("Synthetic bounded section assessment; no official or independent scientific certification.")
+        rv.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();rv.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check();rv.get_by_role("button",name="Record specialist critique").click();expect(rv.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000);nx.close()
+        nrev=api(b,newid,"publication/specialist-owner-inspect",{"assignmentId":assign["assignment"]["id"]});assert nrev["current"] and not nrev["readiness"]["publicationReady"] and nrev["review"]["review"]["overall"]=="Hold"
+        report,gates=check_preflight(b,newid,nb,"actual newly created empirical package source/analysis exact, ethics/reviewer/synthetic contamination Hold",{"citation-validity":"Current review evidence","analysis-approval":"Current review evidence","applicable-ethics":"Blocked","author-reviewer-signoff":"Blocked","demo-contamination":"Blocked"})
+        api(a,newid,"publication/formats",nb,403)
+        npub=b.get_by_role("region",name="Governed publication package");npub.get_by_label("Recover review package ID").fill(npkgid);npub.get_by_role("button",name="Inspect package").click();expect(npub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        with b.expect_download(timeout=60000) as dl:npub.get_by_role("button",name="Download review ZIP package").click()
+        dl.value.save_as(str(OUT/"blank-empirical-review.zip"))
+        import zipfile,io,xml.etree.ElementTree as ET
+        with zipfile.ZipFile(OUT/"blank-empirical-review.zip") as z:
+            assert z.testzip() is None
+            idx=json.loads(z.read("archive-manifest-REVIEW-ONLY.json"));mf=json.loads(z.read("manifest-REVIEW-ONLY.json"));go=json.loads(z.read("governance-REVIEW-ONLY.json"))
+            assert idx["packageId"]==npkgid and idx["packageDigest"]==nb["packageDigest"] and mf["projectId"]==newid and len(mf["selectedSections"])==6 and not idx["publicationReady"] and not mf["publicationReady"]
+            for f in idx["files"]:assert hashlib.sha256(z.read(f["filename"])).hexdigest()==f["sha256"] and len(z.read(f["filename"]))==f["size"]
+            assert go["declarations"]["allAuthorsAttested"] and go["specialist"]["reviews"][0]["overall"]=="Hold"
+            with zipfile.ZipFile(io.BytesIO(z.read("manuscript-REVIEW-ONLY.docx"))) as dz:
+                assert dz.testzip() is None
+                dt=" ".join(n.text or "" for n in ET.fromstring(dz.read("word/document.xml")).iter() if n.tag.endswith("}t"))
+                assert "REVIEW ONLY" in dt and "10.1234/uat-fixture" in dt and "score,group" not in dt
+            bib=z.read("references-REVIEW-ONLY.bib").decode();tex=z.read("manuscript-REVIEW-ONLY.tex").decode()
+            assert "10.1234/uat-fixture" in bib and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
+            assert "score,group" not in json.dumps(mf) and "exactPassage" not in json.dumps(mf) and ngap in json.dumps(mf) and "Synthetic input fixture only" in z.read("manuscript-REVIEW-ONLY.md").decode()
+        check("actual SAME blank-created empirical project full six-section reviewed manuscript with fixture citation/numeric provenance, author attestation, independent reviewer Hold, valid DOCX/BibTeX/LaTeX/ZIP hashes and no fallback",True)
+
         b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         manual=b.get_by_role("region",name="Manual discovery search")
         manual.get_by_label("Search context").fill("Synthetic failed provider coverage")
