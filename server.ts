@@ -34,13 +34,15 @@ import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
 import { getAuth as getAdminAuth } from "firebase-admin/auth";
 import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
-import { createTrustedAuditEvent, validateTrustedAuditRequest } from "./src/server/trustedAudit";
-import type { ProjectRole, TrustedAuditEntityType } from "./src/types";
+import {governedAuditScope} from "./src/server/governedOperationAudit";
+import {updateGovernedMembership} from "./src/server/governedMembership";
+import type { ProjectRole } from "./src/types";
 import type { ProjectState } from "./src/types";
 import { applyTrustedTransition, validateTrustedTransitionRequest } from "./src/server/trustedTransitions";
 import {
   ALL_PROJECT_ROLES,
   AuthenticatedProjectRequest,
+  AuthenticatedProjectContext,
   createAuthenticatedProjectMiddleware,
   createInMemoryRateLimitHook,
   PROJECT_WRITER_ROLES,
@@ -70,7 +72,7 @@ import { PrivacyAwareTaskRouter, readAiPrivacyMode, readLocalProviderLocation, t
 import { AiBudgetGuard, InMemoryAiBudgetStore, parseAiBudgetPolicy, parseAiPricingConfiguration, validateAiBudgetPolicy } from "./src/server/aiBudgetGuard";
 import { DurableOpenRouterSpendGate, FirestoreAtomicSpendStore, parseOpenRouterSpendPolicy } from "./src/server/openRouterSpendGate";
 import { executeSearchStrategyServerRoute, SearchStrategyRouteValidationError } from "./src/server/openRouterInputClassifier";
-import { DurableWorkflowExecutor, FirestoreAtomicWorkflowStore, WorkflowOrchestrationError } from "./src/server/durableWorkflowOrchestrator";
+import { DurableWorkflowExecutor, FirestoreAtomicWorkflowStore, WorkflowOrchestrationError,digestWorkflowPayload } from "./src/server/durableWorkflowOrchestrator";
 import {
   handleCancelWorkflowRun,
   handleGetWorkflowRunStatus,
@@ -106,7 +108,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -221,34 +223,9 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     return res.status(400).json({ status: "failed", error: "Request validation failed.", errors });
   }
 
-  function getAuditedEntity(project: Record<string, any>, entityType: TrustedAuditEntityType, entityId: string): Record<string, any> | null {
-    const collectionByType: Partial<Record<TrustedAuditEntityType, string>> = {
-      ManuscriptSection: "sections", Dataset: "datasets", AnalysisOutput: "analysisOutputs", AiArtifact: "aiLedger",
-      Source: "sources", Claim: "claims", Author: "authors", ExportJob: "exportHistory",
-    };
-    if (entityType === "ProjectMember") return project.members?.[entityId] ? { uid: entityId, role: project.members[entityId] } : null;
-    if (entityType === "Ethics") return entityId === "ethics" || entityId === project.id ? project.ethicsInfo || {} : null;
-    const collectionName = collectionByType[entityType];
-    return collectionName && Array.isArray(project[collectionName])
-      ? project[collectionName].find((item: any) => item?.id === entityId) || null
-      : null;
+  function workflowStoreFor(firestore:any,auth:AuthenticatedProjectContext,req:express.Request){
+    return firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore,governedAuditScope(auth.projectId,{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},req.path,req.body)):undefined;
   }
-
-  function actionMatchesEntity(action: string, entity: Record<string, any>): boolean {
-    if (action === "ARTIFACT_APPROVED") return entity.state === "Approved" || entity.state === "Locked";
-    if (action === "DATASET_APPROVED") return entity.state === "Approved for Analysis" || entity.state === "Locked";
-    if (action === "ANALYSIS_APPROVED") return entity.state === "Approved for Manuscript" || entity.state === "Locked";
-    if (action === "AI_ARTIFACT_DISPOSITIONED") return ["Accepted", "Modified", "Rejected"].includes(entity.researcherDecision);
-    if (action === "AUTHOR_SIGNED_OFF") return entity.finalApproval === true;
-    return true;
-  }
-
-  function priorStateSnapshot(entity: Record<string, any>): Record<string, unknown> | null {
-    const history = Array.isArray(entity.stateHistory) ? entity.stateHistory : [];
-    const last = history[history.length - 1];
-    return last && typeof last.fromState === "string" ? { state: last.fromState, transitionId: last.id || null } : null;
-  }
-
   // API Routes
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", app: "TehqIQ", version: "2.4.0" });
@@ -275,92 +252,23 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     try{const {db,bucket}=privateFileServices();const result=await readLegacyProjectFile((request as AuthenticatedProjectRequest).projectAuth!,request.params.fileId,db,bucket);res.set("Cache-Control","no-store").set("X-Content-Type-Options","nosniff").json({receipt:result.receipt,contentBase64:result.bytes.toString("base64")});}catch(e){privateFileFailure(res,e);}
   });
 
-  // Trusted, append-only privileged audit path. Actor and timestamp are never accepted from the client.
-  app.post("/api/projects/:projectId/audit-events", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024, true), async (request, res) => {
-    const req = request as AuthenticatedProjectRequest;
-    try {
-      const auth = req.projectAuth!;
-      const projectId = auth.projectId;
-      const projectRef = auth.projectRef as any;
-      const project = auth.project as Record<string, any>;
-
-      const validation = validateTrustedAuditRequest(req.body, auth.role);
-      if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
-      if (["AUTHOR_SIGNED_OFF","ETHICS_STATUS_CHANGED"].includes(validation.request.action)) return res.status(409).json({status:"failed",error:"Legacy author/ethics audit claims blocked; use exact governed personal attestations and declarations."});
-      const auditedEntity = getAuditedEntity(project, validation.request.entityType, validation.request.entityId);
-      if (!auditedEntity) {
-        return res.status(400).json({ status: "failed", error: "Audited entity does not exist in the project." });
-      }
-      if (!actionMatchesEntity(validation.request.action, auditedEntity)) {
-        return res.status(409).json({ status: "failed", error: "Current entity state does not support the requested audit action." });
-      }
-      if (JSON.stringify(auditedEntity).length > 50_000) return res.status(413).json({ status: "failed", error: "Audited entity snapshot exceeds the size limit." });
-
-      const eventRef = projectRef.collection("auditEvents").doc();
-      const event = createTrustedAuditEvent(
-        projectId,
-        { uid: auth.actor.uid, email: auth.actor.email! },
-        validation.request,
-        priorStateSnapshot(auditedEntity),
-        auditedEntity,
-        new Date().toISOString(),
-        eventRef.id
-      );
-      await eventRef.create(event);
-      return res.status(201).json({ status: "recorded", event });
-    } catch (error: any) {
-      console.error("Trusted audit append error:", error);
-      const unavailable = String(error?.message || "").includes("Not Configured");
-      return res.status(unavailable ? 503 : 500).json({ status: "failed", error: unavailable ? error.message : "Trusted audit append failed." });
-    }
+  // Legacy client assertions are not historical evidence. Only a committed actual
+  // governed operation can create a new trusted event.
+  app.post("/api/projects/:projectId/audit-events", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024, true),(_req,res)=>res.status(409).json({status:"failed",error:"Legacy self-reported privileged audit append disabled; use current governed operations."}));
+  app.post("/api/projects/:projectId/transitions", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024, true),(_req,res)=>res.status(409).json({status:"failed",error:"Legacy privileged transitions disabled; use current governed operation and separate human review."}));
+  app.post("/api/projects/:projectId/membership/role",protectedProjectRoute(["Owner"],8*1024,true),async(request,res)=>{
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    try{const {adminAuth,adminDb}=getTrustedFirebaseAdmin(),store=workflowStoreFor(adminDb,auth,request);if(!store)return res.status(503).json({status:"failed",error:"Durable membership audit unavailable."});res.json(await updateGovernedMembership(auth,request.body,adminAuth,store));}
+    catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Membership change failed safely."});}
   });
-
-  // Privileged project state is changed only inside this Admin SDK transaction.
-  app.post("/api/projects/:projectId/transitions", protectedProjectRoute(PROJECT_WRITER_ROLES, 64 * 1024, true), async (request, res) => {
-    const req = request as AuthenticatedProjectRequest;
-    try {
-      const auth = req.projectAuth!;
-      const validation = validateTrustedTransitionRequest(req.body, auth.role);
-      if (!validation.valid || !validation.request) return res.status(400).json({ status: "failed", errors: validation.errors });
-      if (["SOURCE_VERIFIED","CLAIM_VERIFIED","SUBMISSION_READY","DATASET_APPROVED","ANALYSIS_APPROVED_FOR_MANUSCRIPT","MANUSCRIPT_LOCKED","ETHICS_APPROVED","AUTHOR_SIGNED_OFF"].includes(validation.request.transitionType)) return res.status(409).json({status:"failed",error:"Use governed source, claim, analysis or author declarations review. Legacy client flags cannot authorize privileged transitions or submission."});
-      const projectRef = auth.projectRef as any;
-      const transitionRef = projectRef.collection("stateTransitions").doc();
-      const { adminDb } = getTrustedFirebaseAdmin();
-      const result = await adminDb.runTransaction(async (transaction: any) => {
-        const snapshot = await transaction.get(projectRef);
-        if (!snapshot.exists) throw new Error("Project not found.");
-        const applied = applyTrustedTransition(
-          snapshot.data() as ProjectState,
-          validation.request!,
-          { uid: auth.actor.uid, email: auth.actor.email!, role: auth.role },
-          new Date().toISOString(),
-          transitionRef.id
-        );
-        transaction.update(projectRef, {
-          sources: applied.project.sources,
-          claims: applied.project.claims,
-          datasets: applied.project.datasets,
-          analysisOutputs: applied.project.analysisOutputs,
-          figures: applied.project.figures,
-          tables: applied.project.tables,
-          sections: applied.project.sections,
-          ethicsInfo: applied.project.ethicsInfo,
-          authors: applied.project.authors,
-          submissionState: applied.project.submissionState || "Draft",
-          trustedTransitionIntegrity: applied.project.trustedTransitionIntegrity,
-          updatedAt: applied.project.updatedAt,
-        });
-        transaction.create(transitionRef, applied.record);
-        return applied;
-      });
-      return res.status(201).json({ status: "transitioned", project: result.project, transition: result.record });
-    } catch (error: any) {
-      console.error("Trusted transition error:", error);
-      const message = String(error?.message || "");
-      const conflict = /revision conflict|digest mismatch|already locked/i.test(message);
-      const unavailable = message.includes("Not Configured");
-      return res.status(unavailable ? 503 : conflict ? 409 : 400).json({ status: "failed", error: unavailable ? message : message || "Trusted transition failed." });
-    }
+  app.get("/api/projects/:projectId/trusted-audit",protectedProjectRoute(["Owner"],2048,true),async(request,res)=>{
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    try{const {adminDb}=getTrustedFirebaseAdmin();const result=await adminDb.runTransaction(async tx=>{
+      const p=await tx.get(adminDb.doc("projects/"+auth.projectId));if(!p.exists||p.data()?.ownerUid!==auth.actor.uid||p.data()?.members?.[auth.actor.uid]!=="Owner")throw Error("Current owner required.");
+      const docs=await tx.get(adminDb.collection("projects/"+auth.projectId+"/trustedOperationAudits").orderBy("timestamp","desc").limit(100));
+      const events=docs.docs.map(d=>{const {eventDigest,...event}=d.data();if(event.id!==d.id||event.projectId!==auth.projectId||event.immutable!==true||event.trustedServerCreated!==true||digestWorkflowPayload(event)!==eventDigest)throw Error("Invalid audit receipt.");return {...event,eventDigest};});
+      return {status:"ok",projectId:auth.projectId,events,scope:"Latest up to 100 committed governed-operation events. Historical completeness and scientific truth not established.",historicalComplete:false};
+    });res.json(result);}catch{return res.status(503).json({status:"failed",error:"Current trusted audit history unavailable; no success inferred."});}
   });
 
   // Legacy arbitrary client-context model routes are deny-only. Use saved Public project proposal receipts.
@@ -370,7 +278,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   app.post("/api/gemini/methodology-proposal", protectedProjectRoute(PROJECT_WRITER_ROLES, 512 * 1024),(_req,res)=>res.status(409).json({status:"failed",error:"Use exact saved local methodology proposal and separate human adoption workflow."}));
   for(const name of ["generate","inspect","decide"]){
     app.post("/api/projects/:projectId/ai-proposals/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
-      const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:db?.runTransaction?new FirestoreAtomicWorkflowStore(db):undefined};
+      const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};
       try{const result=name==="generate"?await generateGenericProposal(ctx,req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)):name==="inspect"?await inspectGenericProposal(ctx,req.body):await decideGenericProposal(ctx,req.body);res.json(result);}
       catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local proposal operation failed safely; no fallback."});}
     });
@@ -535,7 +443,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     const auth = req.projectAuth!;
     try {
       const firestore = (auth.projectRef as any).firestore;
-      const result = await action({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body);
+      const result = await action({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: workflowStoreFor(firestore,auth,req) }, req.body);
       res.status(result.status === "Failed" ? 502 : 200).json(result);
     } catch (error) {
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
@@ -547,7 +455,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     const auth = req.projectAuth!;
     try {
       const firestore = (auth.projectRef as any).firestore;
-      const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.body, verify => fixtures?fixtures.searchGateway(req,verify):getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
+      const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: workflowStoreFor(firestore,auth,req) }, req.body, verify => fixtures?fixtures.searchGateway(req,verify):getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
       res.json(result);
     } catch (error) {
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
@@ -584,7 +492,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     const auth = req.projectAuth!;
     try {
       const firestore = (auth.projectRef as any).firestore;
-      const result = await inspectPersistedLiteratureWorkflow({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: firestore?.runTransaction ? new FirestoreAtomicWorkflowStore(firestore) : undefined }, req.params.operationId);
+      const result = await inspectPersistedLiteratureWorkflow({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: workflowStoreFor(firestore,auth,req) }, req.params.operationId);
       res.json(result);
     } catch (error) {
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
@@ -602,7 +510,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       const auth=(request as AuthenticatedProjectRequest).projectAuth!;
       try{
         const firestore=(auth.projectRef as any).firestore;
-        const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);
+        const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(firestore,auth,request)},request.body);
         res.json(result);
       }catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed local analysis failed safely."});}
     });
@@ -616,7 +524,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   }
   app.post("/api/projects/:projectId/qualitative/suggest",protectedProjectRoute(["Owner"],32*1024,true),async(request,res)=>{
     const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!;
-    try{const firestore=(auth.projectRef as any).firestore;const gateway=fixtures?.qualitativeGateway?await fixtures.qualitativeGateway(req):undefined;const result=await suggestQualitative({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body,gateway);res.json(result);}
+    try{const firestore=(auth.projectRef as any).firestore;const gateway=fixtures?.qualitativeGateway?await fixtures.qualitativeGateway(req):undefined;const result=await suggestQualitative({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(firestore,auth,request)},request.body,gateway);res.json(result);}
     catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Optional local qualitative suggestion failed safely."});}
   });
   for(const [name,action] of Object.entries({"systematic-preview":previewSystematicDraft,"systematic-draft":createSystematicDraft,"systematic-inspect":inspectSystematicDraft,"systematic-review":reviewSystematicDraft}))app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(action));
@@ -647,7 +555,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   for(const [name,action] of Object.entries({"outlet-save":savePublicationOutlet,"outlet-inspect":inspectPublicationOutlet,sections:listPublicationSections,progress:inspectResearchProgress,package:createPublicationPackage,inspect:inspectPublicationPackage,review:reviewPublicationPackage,export:exportPublicationPackage,"submission-preflight":inspectSubmissionPreflight,"submission-export":denySubmissionExport})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
       const auth=(request as AuthenticatedProjectRequest).projectAuth!;
-      try{const firestore=(auth.projectRef as any).firestore;const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:firestore?.runTransaction?new FirestoreAtomicWorkflowStore(firestore):undefined},request.body);res.json(result);}
+      try{const firestore=(auth.projectRef as any).firestore;const result=await action({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(firestore,auth,request)},request.body);res.json(result);}
       catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Governed publication review failed safely."});}
     });
   }

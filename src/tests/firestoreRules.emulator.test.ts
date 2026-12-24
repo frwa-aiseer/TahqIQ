@@ -99,9 +99,9 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     await assertFails(updateDoc(doc(firestore, "projects/project-a"), { ownerUid: "coauthor-a" }));
   });
 
-  it("allows the Owner to make a valid member-role change without transferring ownership", async () => {
+  it("denies even Owner direct member-role changes; trusted server required", async () => {
     const firestore = environment.authenticatedContext("owner-a").firestore();
-    await assertSucceeds(updateDoc(doc(firestore, "projects/project-a"), {
+    await assertFails(updateDoc(doc(firestore, "projects/project-a"), {
       version:2, "members.viewer-a": "Reviewer",
       memberList: [
         { uid: "owner-a", role: "Owner" },
@@ -109,6 +109,19 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
         { uid: "viewer-a", role: "Reviewer" },
       ],
     }));
+  });
+
+  it("denies owner and outsider forging trusted operation history or initial extra members",async()=>{
+    const owner=environment.authenticatedContext("owner-a").firestore();
+    const outsider=environment.authenticatedContext("owner-b").firestore();
+    const ref=doc(owner,"projects/project-a/trustedOperationAudits/forged");
+    await assertFails(setDoc(ref,{actor:{uid:"owner-a"},trustedServerCreated:true,immutable:true,action:"AUTHOR_SIGNED_OFF"}));
+    await assertFails(setDoc(doc(outsider,"projects/project-a/trustedOperationAudits/forged"),{trustedServerCreated:true}));
+    await assertFails(setDoc(doc(owner,"projects/project-with-forged-member"),{...project("owner-a",{"owner-a":"Owner","owner-b":"Co-author"}),version:1}));
+    await environment.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),"projects/project-a/trustedOperationAudits/server-fixture"),{immutable:true,action:"ROLE_CHANGED"}));
+    await assertFails(getDoc(doc(owner,"projects/project-a/trustedOperationAudits/server-fixture")));
+    await assertFails(updateDoc(doc(owner,"projects/project-a/trustedOperationAudits/server-fixture"),{action:"FORGED"}));
+    await assertFails(deleteDoc(doc(owner,"projects/project-a/trustedOperationAudits/server-fixture")));
   });
 
   it("rejects unversioned, stale and skipped revisions and collaborator privilege changes",async()=>{

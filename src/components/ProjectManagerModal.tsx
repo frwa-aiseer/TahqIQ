@@ -57,6 +57,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   // New Member state
   const [memberEmail, setMemberEmail] = useState("");
+  const [memberReason,setMemberReason]=useState("");
   const [memberRole, setMemberRole] = useState<ProjectRole>("Co-author");
 
   const loadProjects = async () => {
@@ -145,17 +146,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!memberEmail.trim() || !user) return;
-    const dummyUid = `uid-${memberEmail.replace(/[^a-zA-Z0-9]/g, "")}`;
-    const changed=await updateMemberRoleInFirestore(
-      currentProject.id,
-      dummyUid,
-      memberEmail,
-      memberRole,
-      user.uid,
-      user.email || ""
-    );
-    if(!changed){setSaveError("Membership change was not saved.");return;}setSaveError("");
-    setMemberEmail("");
+    if(memberReason.trim().length<8){setSaveError("Enter a role-change rationale.");return;}
+    const changed=await updateMemberRoleInFirestore(currentProject.id,memberEmail.trim(),memberRole,currentProject.version||1,memberReason.trim());
+    if(!changed){setSaveError("Membership change was not saved. Use an existing verified account and refresh the current project.");return;}setSaveError("");
+    setMemberEmail("");setMemberReason("");
+    const latest=await getProjectById(currentProject.id,true);if(latest)onSelectProject(latest);else setSaveError("Role saved, but current version readback unavailable. Refresh project.");
     loadProjects();
   };
 
@@ -445,17 +440,19 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               </div>
 
               <form onSubmit={handleAddMember} className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-3">
-                <h3 className="font-semibold text-stone-900 text-xs">Invite Team Member & Assign Role</h3>
+                <h3 className="font-semibold text-stone-900 text-xs">Grant role to existing verified account</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <input
                     type="email"
                     required
                     value={memberEmail}
                     onChange={(e) => setMemberEmail(e.target.value)}
+                    aria-label="Existing verified account email"
                     placeholder="coauthor@university.edu"
                     className="col-span-2 bg-white border border-stone-200 rounded-lg px-3 py-2 text-xs text-stone-900"
                   />
                   <select
+                    aria-label="Project member role"
                     value={memberRole}
                     onChange={(e) => setMemberRole(e.target.value as ProjectRole)}
                     className="bg-white border border-stone-200 rounded-lg px-2 py-2 text-xs text-stone-900"
@@ -468,11 +465,12 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                     <option value="Viewer">Viewer</option>
                   </select>
                 </div>
+                <label className="block">Role-change rationale<textarea aria-label="Role-change rationale" required minLength={8} value={memberReason} onChange={e=>setMemberReason(e.target.value)} className="w-full rounded-lg border p-2" /></label><p>Existing verified account only. No invitation email is sent.</p>
                 <button
                   type="submit"
                   className="bg-[#053B2E] hover:bg-[#053B2E]/90 text-white font-medium text-xs px-4 py-2 rounded-lg transition"
                 >
-                  Invite & Assign Role
+                  Grant verified account role
                 </button>
               </form>
             </div>

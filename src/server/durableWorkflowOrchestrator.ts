@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import {buildGovernedAuditEvent,type AuditScope,type AuditMutation} from "./governedOperationAudit";
 import type { Firestore } from "firebase-admin/firestore";
 import type { ProjectRole, ProjectState } from "../types";
 import type { AgentId } from "./agentRegistry";
@@ -25,23 +26,43 @@ export interface AtomicWorkflowStore {
 
 /** Server-only Admin SDK transaction adapter. Client reads/writes are denied in firestore.rules. */
 export class FirestoreAtomicWorkflowStore implements AtomicWorkflowStore {
-  constructor(private readonly firestore: Firestore) {}
+  constructor(private readonly firestore: Firestore,private readonly audit?:AuditScope) {}
   transaction<T>(work: (tx: WorkflowTransaction) => Promise<T>): Promise<T> {
-    return this.firestore.runTransaction(async (transaction) =>
-      work({
-        get: async (path) => {
-          const snapshot = await transaction.get(this.firestore.doc(path));
-          return snapshot.exists ? snapshot.data() : null;
-        },
+    const scope=this.audit,eventId=randomUUID(),timestamp=new Date().toISOString();
+    return this.firestore.runTransaction(async (transaction) => {
+      const pending:Array<{path:string,value:Record<string,unknown>,operation:"create"|"set"}>=[];
+      const reads=new Map<string,unknown|null>();
+      const get=async(path:string)=>{
+        if(reads.has(path))return reads.get(path)??null;
+        const snapshot=await transaction.get(this.firestore.doc(path)),value=snapshot.exists?snapshot.data():null;reads.set(path,value);return value;
+      };
+      const result=await work({
+        get: scope?get:async path=>{const snapshot=await transaction.get(this.firestore.doc(path));return snapshot.exists?snapshot.data():null;},
         list: async(path,limit)=>{const snapshot=await transaction.get(this.firestore.collection(path).limit(limit));return snapshot.docs.map(d=>({id:d.id,data:d.data()}));},
-        create: (path, value) => {
-          transaction.create(this.firestore.doc(path), value);
-        },
-        set: (path, value) => {
-          transaction.set(this.firestore.doc(path), value);
-        },
-      }),
-    );
+        create: (path,value)=>{if(scope)pending.push({path,value,operation:"create"});else transaction.create(this.firestore.doc(path),value);},
+        set: (path,value)=>{if(scope)pending.push({path,value,operation:"set"});else transaction.set(this.firestore.doc(path),value);},
+      });
+      if(!scope)return result;
+      const exportRead=scope.exportRead&&["draft-export","review-package-export"].includes(String((result as any)?.status));
+      if(!pending.length&&!exportRead)return result;
+      if(pending.length>100||new Set(pending.map(p=>p.path)).size!==pending.length)throw new WorkflowOrchestrationError("Bounded distinct audited mutations required.","PREREQUISITES_BLOCKED");
+      const projectPath="projects/"+scope.projectId,workflowPath="workflowOrchestrationProjects/"+digestWorkflowPayload(scope.projectId)+"/";
+      const project=await get(projectPath) as any;
+      if(!project||project.id!==scope.projectId||(project.ownerUid===scope.actorUid?"Owner":project.members?.[scope.actorUid])!==scope.actorRole)throw new WorkflowOrchestrationError("Current audited actor role changed.","UNAUTHORIZED_SCOPE");
+      const mutations:AuditMutation[]=[];
+      // Reads are deliberately completed before any Firestore writes. An audit
+      // append failure aborts the entire original operation; no post-hoc logging.
+      for(const p of pending){
+        if(p.path!==projectPath&&!p.path.startsWith(projectPath+"/")&&!p.path.startsWith(workflowPath))throw new WorkflowOrchestrationError("Cross-project audited write denied.","UNAUTHORIZED_SCOPE");
+        const before=p.operation==="create"?null:await get(p.path);
+        mutations.push({path:p.path,before,after:p.value,operation:p.operation});
+      }
+      const validatedReads=exportRead&&scope.entityId?[...reads].filter(([path,value])=>value!==null&&path.endsWith("/"+scope.entityId)).map(([path,value])=>({path,value})):[];
+      const event=buildGovernedAuditEvent(scope,mutations,exportRead?result:null,digestWorkflowPayload,eventId,timestamp,validatedReads);
+      for(const p of pending){const ref=this.firestore.doc(p.path);if(p.operation==="create")transaction.create(ref,p.value);else transaction.set(ref,p.value);}
+      transaction.create(this.firestore.doc(projectPath+"/trustedOperationAudits/"+eventId),event);
+      return result;
+    });
   }
 }
 

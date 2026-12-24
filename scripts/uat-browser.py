@@ -714,19 +714,36 @@ with sync_playwright() as pw:
         check("actual two projects same ID resolves exact scoped bytes and existing Reviewer retains legitimate access; outsider denied",b.evaluate(scoped_legacy,OTHER)=={"ok":True,"text":"Other project synthetic legacy fixture"} and a.evaluate(scoped_legacy,OTHER)=={"ok":True,"text":"Other project synthetic legacy fixture"} and a.evaluate(scoped_legacy,OWNER)=={"ok":True,"text":"Legacy synthetic fixture"} and not b.evaluate(scoped_legacy,OWNER)["ok"])
         check("actual existing Reviewer can read scoped legacy bytes, not another project",b.evaluate(scoped_legacy,REVIEW)=={"ok":True,"text":"Reviewer scoped synthetic legacy fixture"} and not b.evaluate(scoped_legacy,OWNER)["ok"])
 
-        # Fixture-only Admin emulator grants existing B coauthor scope after earlier outsider tests.
-        # This is not a production invite or role change; exact role and identity verified by server.
+        # Actual existing verified account role grant; no fixture Admin membership bypass.
         from urllib.request import Request, urlopen
         from urllib.parse import urlencode
         project_url="http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/"+OWNER
         admin={"Authorization":"Bearer owner"}
-        with urlopen(Request(project_url,headers=admin),timeout=10) as raw: fields=json.load(raw)["fields"]
-        fields["members"]["mapValue"]["fields"]["uat-other-synthetic"]={"stringValue":"Co-author"}
-        fields["memberList"]["arrayValue"]["values"].append({"mapValue":{"fields":{k:{"stringValue":v} for k,v in {"uid":"uat-other-synthetic","email":"uat-other@example.invalid","displayName":"UAT Other Synthetic","role":"Co-author","joinedAt":"2026-01-01T00:00:00Z"}.items()}}})
-        with urlopen(Request(project_url+"?"+urlencode([("updateMask.fieldPaths","members"),("updateMask.fieldPaths","memberList")]),headers={**admin,"Content-Type":"application/json"},data=json.dumps({"fields":{"members":fields["members"],"memberList":fields["memberList"]}}).encode(),method="PATCH"),timeout=10) as r: assert r.status==200
-        check("actual authorized coauthor legacy bytes via server, private owner-only remains denied",b.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True} and not b.evaluate(read_js,fid)["ok"])
-        # Recover real package ID from previous actual browser workflow.
+        role_body={"email":"uat-other@example.invalid","role":"Co-author","expectedVersion":version(a)["expectedVersion"],"rationale":"Synthetic existing registered coauthor authorized to participate in review."}
+        api(b,OWNER,"membership/role",role_body,403)
+        api(a,OWNER,"membership/role",{**role_body,"email":"nonexistent@example.invalid"},403)
+        api(a,OWNER,"membership/role",{**role_body,"uid":"invented"},400)
+        api(a,OWNER,"audit-events",{"action":"ROLE_CHANGED","entityType":"ProjectMember","entityId":"uat-other-synthetic","rationale":"Forged history request","evidenceIds":[]},409)
+        # Actual mounted Project Team form; recover current project before submitting.
         package_id=pub.get_by_label("Recover review package ID").input_value()
+        a.reload(wait_until="domcontentloaded");a.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+        open_project(a,"UAT Owner Synthetic Research")
+        a.get_by_role("button",name="My Projects",exact=True).click()
+        a.get_by_role("button",name="Project Team",exact=True).click()
+        a.get_by_label("Existing verified account email").fill(role_body["email"])
+        a.get_by_label("Project member role").select_option("Co-author")
+        a.get_by_label("Role-change rationale").fill(role_body["rationale"])
+        a.get_by_role("button",name="Grant verified account role").click()
+        saved=await_saved_project(a,OWNER,lambda p:p["members"].get("uat-other-synthetic")=="Co-author")
+        assert saved["version"]==role_body["expectedVersion"]+1
+        expect(a.get_by_text("uat-other@example.invalid",exact=True)).to_be_visible(timeout=20000)
+        a.get_by_role("button",name="Close modal",exact=True).click()
+        audit=api(a,OWNER,"trusted-audit")
+        assert audit["historicalComplete"] is False and any(e["action"]=="ROLE_CHANGED" and e["actor"]["uid"]=="uat-owner-synthetic" and e["entityId"]=="uat-other-synthetic" and e["rationale"]==role_body["rationale"] and e["before"] and e["after"] for e in audit["events"])
+        api(b,OWNER,"trusted-audit",None,403)
+        check("actual mounted verified membership update atomic version and trusted audit; legacy/forged/outsider denied",True)
+        check("actual authorized coauthor legacy bytes via server, private owner-only remains denied",b.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True} and not b.evaluate(read_js,fid)["ok"])
+        # Recover real package ID captured before membership UI.
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
         a.reload(wait_until="domcontentloaded");a.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
         open_project(a,"UAT Owner Synthetic Research")
@@ -1228,6 +1245,12 @@ with sync_playwright() as pw:
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)
         check("actual revoked package blocks scoped independent reviewer access",True)
+        owner_audit=api(a,OWNER,"trusted-audit")
+        actions={e["action"] for e in owner_audit["events"]}
+        assert {"ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","EXPORT_RECORDED"}.issubset(actions),actions
+        assert any(e["action"]=="AUTHOR_SIGNED_OFF_REVIEW_ONLY" and e["actor"]["uid"]=="uat-other-synthetic" for e in owner_audit["events"])
+        assert all(e["trustedServerCreated"] and e["immutable"] and e["projectId"]==OWNER and e["eventDigest"] and e["actor"]["uid"] and e["timestamp"] and e["rationale"] for e in owner_audit["events"])
+        check("actual owner role/source/claim/dataset/result/author/export committed audit events with attributable distinct actor",True)
         # Actual systematic review: two provider fixture, immutable dedup cohort, two authenticated reviewers.
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(a,"UAT Systematic Synthetic Review")
         proposal=api(a,REVIEW,base+"/propose",{"researchQuestionId":"rq-review","expectedQuestionText":"What is the synthetic review screening process?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref","OpenAlex"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-systematic-001","confirmedPublicModelProcessing":True})

@@ -1,3 +1,4 @@
+import {digestWorkflowPayload} from "../src/server/durableWorkflowOrchestrator";
 import {hashPrivilegedState} from "../src/server/trustedTransitions";
 import {parseCsvTextToDataset} from "../src/lib/datasetIngestion";
 import {boundAgentRuntime} from "../src/server/agentRuntimeRegistry";
@@ -112,6 +113,22 @@ try{
  console.log("Synthetic historical bearer lifecycle before/after metadata removal:",before.status,after.status,"; original bytes/generation preserved. Actual target Firebase bucket remains unverified.");
 
 
+ const auditActions=new Map<string,Set<string>>();let auditCount=0;const genericDispositions=new Set<string>();
+ for(const projectDoc of (await db.collection("projects").get()).docs){
+  const events=await projectDoc.ref.collection("trustedOperationAudits").get(),actions=new Set<string>();auditActions.set(projectDoc.id,actions);
+  for(const doc of events.docs){const {eventDigest,...event}=doc.data();
+   if(eventDigest!==digestWorkflowPayload(event)||event.id!==doc.id||event.projectId!==projectDoc.id||!event.actor?.uid||!event.actor?.email||!event.actor?.role||!event.timestamp||!event.rationale||!event.entityId||!event.immutable||!event.trustedServerCreated||event.publicationReady!==false||!Array.isArray(event.before)||!Array.isArray(event.after)||!event.after.length||!Array.isArray(event.evidenceIds))throw Error("Invalid immutable operation audit: "+projectDoc.id+" "+doc.id);
+   if(event.before.some((x:any)=>!x.receiptPath||x.state!==null&&!x.state?.digest)||event.after.some((x:any)=>!x.receiptPath||!x.state?.digest))throw Error("Missing exact before/after audit binding.");
+   if(event.generationOnly&&(!event.exportResultDigest||event.after.at(-1)?.state?.digest!==event.exportResultDigest))throw Error("Missing exact standalone export generation binding.");
+   actions.add(event.action);auditCount++;if(event.route==="ai-proposals/decide")genericDispositions.add(event.action);
+  }
+ }
+ const must=(project:string,required:string[])=>{const actual=auditActions.get(project);for(const action of required)if(!actual?.has(action))throw Error("Missing actual audit action "+project+" "+action);};
+ must("uat-owner-project",["ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","EXPORT_RECORDED"]);
+ must("uat-other-project",["QUALITATIVE_INPUT_APPROVED","QUALITATIVE_REVIEWED","QUALITATIVE_INPUT_REVOKED","AI_ARTIFACT_DISPOSITIONED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
+ must("uat-review-project",["SYSTEMATIC_COHORT_CREATED","SYSTEMATIC_TITLE_SCREENED","SYSTEMATIC_FULLTEXT_PREPARED","SYSTEMATIC_FULLTEXT_SCREENED","SYSTEMATIC_GAP_REVIEWED","ARTIFACT_REVIEWED","EXPORT_RECORDED"]);
+ if(!genericDispositions.has("AI_ARTIFACT_DISPOSITIONED"))throw Error("Missing actual generic AI disposition audit.");
+ console.log("Actual persisted operation audit events:",auditCount,"; verified all three research-family and generic AI action categories, receipt digests, actors and scope.");
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}; no real provider requests.`);
  }
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>localFixture.close(()=>resolve()));await db.terminate();await deleteApp(app);}

@@ -73,12 +73,19 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         request.resource.data.ownerUid == request.auth.uid &&
         hasValidOwnerMembership(request.resource.data) &&
+        request.resource.data.members.keys().hasOnly([request.auth.uid]) &&
+        request.resource.data.memberList is list &&
+        request.resource.data.memberList.size() == 1 &&
+        request.resource.data.memberList[0].uid == request.auth.uid &&
+        request.resource.data.memberList[0].role == 'Owner' &&
         request.resource.data.get('trustedTransitionIntegrity', null) == null &&
         request.resource.data.get('submissionState', 'Draft') != 'Submission Ready' &&
         request.resource.data.get('isDemoProject', false) == false;
       
       allow update: if canWriteProject(resource.data) &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.members == resource.data.members &&
+        request.resource.data.memberList == resource.data.memberList &&
         hasValidOwnerMembership(request.resource.data) &&
         request.resource.data.get('isDemoProject', false) == resource.data.get('isDemoProject', false) &&
         request.resource.data.get('version', 0) is int &&
@@ -124,6 +131,8 @@ service cloud.firestore {
         allow create, update, delete: if false;
       }
       
+      match /trustedOperationAudits/{eventId} { allow read, write: if false; }
+      match /membershipChanges/{eventId} { allow read, write: if false; }
       match /privateFiles/{fileId} { allow read, write: if false; }
       match /privateFileAudits/{auditId} { allow read, write: if false; }
       match /legacyFileAudits/{auditId} { allow read, write: if false; }

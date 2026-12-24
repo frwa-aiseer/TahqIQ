@@ -1,4 +1,5 @@
 import { getFirebaseServices } from "./firebase";
+import {authenticatedProjectFetch} from "./authenticatedFetch";
 import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc, runTransaction } from "firebase/firestore";
 import { ProjectState, ProjectRole, ProjectMember, ProjectVersionSnapshot } from "../types";
 import { createEmptyProject, isDemoRecord } from "../data/demoProject";
@@ -264,13 +265,8 @@ export async function deleteProjectInFirestore(projectId:string,softDelete:boole
  if(!softDelete)return false; // Preserve history; trash only.
  return mutateProjectMetadata(projectId,uid,email,"Moved to trash",p=>{if(p.ownerUid!==uid)throw Error("Owner required.");return {isDeleted:true};});
 }
-export async function updateMemberRoleInFirestore(projectId:string,targetUid:string,targetEmail:string,newRole:ProjectRole,executorUid:string,executorEmail:string):Promise<boolean>{
- return mutateProjectMetadata(projectId,executorUid,executorEmail,"Membership role updated",p=>{
-  if(p.ownerUid!==executorUid||targetUid===p.ownerUid||newRole==="Owner")throw Error("Owner-only nonowner role update required.");
-  const members={...p.members,[targetUid]:newRole},memberList=(p.memberList||[]).map(m=>m.uid===targetUid?{...m,role:newRole}:m);
-  if(!memberList.some(m=>m.uid===targetUid))memberList.push({uid:targetUid,email:targetEmail,role:newRole,joinedAt:new Date().toISOString()});
-  return {members,memberList};
- });
+export async function updateMemberRoleInFirestore(projectId:string,targetEmail:string,newRole:ProjectRole,expectedVersion:number,rationale:string):Promise<boolean>{
+ try{const response=await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/membership/role`,projectId,{method:"POST",body:JSON.stringify({email:targetEmail,role:newRole,expectedVersion,rationale})});const d=await response.json();return response.ok&&["changed","unchanged"].includes(d.status);}catch{return false;}
 }
 
 export async function createVersionSnapshot(
