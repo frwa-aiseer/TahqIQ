@@ -88,11 +88,11 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
     },
     figure: {
       when: "When preparing data visualizers, forest plots, or summary charts for the Results section.",
-      how: "Click to open Data Lab (Step 6) to select chart types, configure variables, and generate SVG/PNG figures.",
+      how: "Click to open Data Lab (Step 6) to inspect supported methods and required reviewed inputs.",
     },
     export: {
       when: "When completing your paper or sharing drafts for peer and ethics compliance review.",
-      how: "Click to open Export Centre (Step 10) to compile formatted manuscripts with full evidence audit trails.",
+      how: "Click to open Export Centre (Step 10) to inspect reviewed packages and available download formats.",
     },
   };
 
@@ -116,7 +116,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       case 2:
         return {
           key: "citation",
-          label: "Add Citation to Library",
+          label: "Open literature library",
           icon: BookOpen,
           tooltip: actionTooltips.citation,
           handler: handleAddCitation,
@@ -141,11 +141,11 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       case 8:
         return {
           key: "writing",
-          label: "Draft Section with Citations",
+          label: "Open drafting controls",
           icon: FileText,
           tooltip: {
             when: "When drafting Introduction, Methods, Discussion, or Revisions.",
-            how: "Click to open Writing Studio with live AI assistance and citation autocompletion.",
+            how: "Click to open Writing Studio to inspect evidence-linked drafting and approval controls.",
           },
           handler: () => {
             setIsOpen(false);
@@ -157,7 +157,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       case 6:
         return {
           key: "figure",
-          label: "Generate Analysis Figure",
+          label: "Open analysis workspace",
           icon: BarChart2,
           tooltip: actionTooltips.figure,
           handler: handleGenerateFigure,
@@ -180,7 +180,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       case 10:
         return {
           key: "export",
-          label: "Export Manuscript PDF",
+          label: "Open review and downloads",
           icon: FileDown,
           tooltip: actionTooltips.export,
           handler: handleExportPdf,
@@ -188,7 +188,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       default:
         return {
           key: "citation",
-          label: "Add Citation",
+          label: "Open literature",
           icon: PlusCircle,
           tooltip: actionTooltips.citation,
           handler: handleAddCitation,
@@ -199,7 +199,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
   const contextAction = getContextualAction();
 
   return (
-    <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end space-y-2 font-sans select-none">
+    <div className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 z-40 flex flex-col items-end space-y-2 font-sans select-none">
       {/* Action Notification Toast */}
       {actionToast && (
         <div className="bg-[#053B2E] text-white px-4 py-2.5 rounded-xl shadow-lg border border-emerald-800 text-xs font-medium flex items-center space-x-2 animate-in fade-in slide-in-from-bottom-2 duration-200 max-w-xs">
@@ -223,7 +223,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
 
           {/* Primary Required Quick Actions */}
           <div className="space-y-1">
-            {/* 1. Add Citation */}
+            {/* 1. Open literature */}
             <div
               className="relative group"
               onMouseEnter={() => setHoveredTooltipKey("citation")}
@@ -240,7 +240,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
               >
                 <div className="flex items-center space-x-2">
                   <PlusCircle className="w-4 h-4 text-[#053B2E]" />
-                  <span>Add Citation</span>
+                  <span>Open literature</span>
                 </div>
                 <div className="flex items-center space-x-1">
                   <span className="text-[10px] text-stone-400">Step 2</span>
@@ -250,7 +250,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
 
               {/* Floating Tooltip Box */}
               {hoveredTooltipKey === "citation" && (
-                <div className="absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
+                <div className="hidden lg:block absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
                   <div className="font-semibold text-emerald-300 mb-0.5">When to use:</div>
                   <div className="text-stone-300 mb-1.5">{actionTooltips.citation.when}</div>
                   <div className="font-semibold text-emerald-300 mb-0.5">How to use:</div>
@@ -260,7 +260,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
               )}
             </div>
 
-            {/* 2. Generate Figure */}
+            {/* 2. Open analysis */}
             <div
               className="relative group"
               onMouseEnter={() => setHoveredTooltipKey("figure")}
@@ -277,7 +277,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
               >
                 <div className="flex items-center space-x-2">
                   <BarChart2 className="w-4 h-4 text-[#053B2E]" />
-                  <span>Generate Figure</span>
+                  <span>Open analysis</span>
                 </div>
                 <div className="flex items-center space-x-1">
                   <span className="text-[10px] text-stone-400">Step 6</span>
@@ -287,7 +287,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
 
               {/* Floating Tooltip Box */}
               {hoveredTooltipKey === "figure" && (
-                <div className="absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
+                <div className="hidden lg:block absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
                   <div className="font-semibold text-emerald-300 mb-0.5">When to use:</div>
                   <div className="text-stone-300 mb-1.5">{actionTooltips.figure.when}</div>
                   <div className="font-semibold text-emerald-300 mb-0.5">How to use:</div>
@@ -297,7 +297,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
               )}
             </div>
 
-            {/* 3. Export PDF */}
+            {/* 3. Open review and downloads */}
             <div
               className="relative group"
               onMouseEnter={() => setHoveredTooltipKey("export")}
@@ -314,7 +314,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
               >
                 <div className="flex items-center space-x-2">
                   <FileDown className="w-4 h-4 text-[#053B2E]" />
-                  <span>Export PDF</span>
+                  <span>Open review and downloads</span>
                 </div>
                 <div className="flex items-center space-x-1">
                   <span className="text-[10px] text-stone-400">Step 10</span>
@@ -324,7 +324,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
 
               {/* Floating Tooltip Box */}
               {hoveredTooltipKey === "export" && (
-                <div className="absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
+                <div className="hidden lg:block absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
                   <div className="font-semibold text-emerald-300 mb-0.5">When to use:</div>
                   <div className="text-stone-300 mb-1.5">{actionTooltips.export.when}</div>
                   <div className="font-semibold text-emerald-300 mb-0.5">How to use:</div>
@@ -361,7 +361,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
 
                 {/* Floating Tooltip Box */}
                 {hoveredTooltipKey === contextAction.key && (
-                  <div className="absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
+                  <div className="hidden lg:block absolute right-full top-0 mr-3 w-64 bg-stone-900 text-stone-100 p-2.5 rounded-xl shadow-xl text-[11px] leading-relaxed z-50 pointer-events-none animate-in fade-in slide-in-from-right-1 duration-150">
                     <div className="font-semibold text-emerald-300 mb-0.5">When to use:</div>
                     <div className="text-stone-300 mb-1.5">{contextAction.tooltip.when}</div>
                     <div className="font-semibold text-emerald-300 mb-0.5">How to use:</div>

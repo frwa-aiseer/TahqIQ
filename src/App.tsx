@@ -1,3 +1,4 @@
+import { WorkspaceGuide } from "./components/WorkspaceGuide";
 import {GovernedSystematicReportingView} from "./components/views/GovernedSystematicReportingView";
 import {GovernedSystematicDraftView} from "./components/views/GovernedSystematicDraftView";
 import {GovernedDeclarationsView} from "./components/views/GovernedDeclarationsView";
@@ -334,6 +335,7 @@ function MainAppContent() {
             )}
           </div>
 
+          <WorkspaceGuide step={activeStep} projectType={project.projectType} onNavigate={handleSelectStep} />
           {/* Active Step Content Panel */}
           <div className="space-y-6">
             {activeStep === 1 && (

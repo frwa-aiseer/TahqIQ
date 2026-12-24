@@ -32,3 +32,11 @@
   button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #0d9488; outline-offset: 3px; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
 }
+
+/* Long scientific identifiers and native form controls must not enlarge the workspace on phones. */
+#research-workspace :where(section, article, fieldset, label, input, select, textarea, pre) { min-width: 0; max-width: 100%; }
+#research-workspace :where(p, h2, h3, h4, label, code, pre, td) { overflow-wrap: anywhere; }
+#research-workspace pre { white-space: pre-wrap; }
+@media (max-width: 639px) {
+  #research-workspace :where(input:not([type=checkbox]):not([type=radio]), textarea, select) { max-width:100%; }
+}
