@@ -784,3 +784,48 @@ it("R10b recursively resolves reviewed qualitative Methods/Findings through six-
  await reviewPublicationPackage(f.ctx,packageDecision(pkg));expect((await exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).publicationReady).toBe(false);
  await revokeQualitative(f.ctx,{id:q.receipt.id,rationale:"Synthetic correction"});expect((await inspectSynthesisDraft(f.ctx,{draftId:abstractId})).current).toBe(false);await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
 });
+
+import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "../server/governedSpecialistReviewRoutes";
+it("R11a independently attributed scoped specialist review, exact provenance, owner response and re-review of genuinely changed package",async()=>{
+ const f=await publicationFixture(true,true),p=f.store.docs.get("projects/p1")!;
+ (p.members as Record<string,string>).reviewer="Reviewer";p.memberList=[{uid:"owner",email:"owner@example.org",role:"Owner"},{uid:"reviewer",email:"reviewer@example.invalid",role:"Reviewer"}];
+ const reviewer={...f.ctx,actor:{uid:"reviewer",email:"reviewer@example.invalid",role:"Reviewer" as const}},outsider={...f.ctx,actor:{uid:"other",email:"other@example.invalid",role:"Reviewer" as const}};
+ const incomplete=await f.createPackage();await reviewPublicationPackage(f.ctx,packageDecision(incomplete));
+ const base={reviewerUid:"reviewer",previousAssignmentId:null,confirmedScopedPublicDisclosure:true,rationale:"Exact Public synthetic package scoped to existing reviewer."};
+ await expect(assignSpecialistReview(f.ctx,{...base,packageId:incomplete.package.id,packageDigest:incomplete.packageDigest})).rejects.toThrow(/six canonical/);
+ const picked=[...f.packageRequest.selections];
+ for(const kind of ["Discussion","Conclusion","Abstract"]){const i=await listSynthesisInputs(f.ctx,{kind}),selections=i.dependencies.map(x=>({sectionId:x.sectionId,excerptIndex:x.excerpts[0].index,excerptDigest:x.excerpts[0].digest})),preview=await previewSynthesis(f.ctx,{kind,selections}),d=await createSynthesisDraft(f.ctx,{kind,selections,inputDigest:preview.inputDigest,authorChoice:preview.authorChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:"Exact synthetic selected text.",draftKey:"specialist-"+kind,parentDraftId:null,expectedVersion:6,expectedRevision:5});await reviewSynthesisDraft(f.ctx,draftDecision(d));picked.push({sectionId:d.draft.sectionId,kind,draftId:d.draft.id,draftDigest:d.draftDigest});}
+ const pkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,packageKey:"specialist-full-six"});await reviewPublicationPackage(f.ctx,packageDecision(pkg));
+ const request={...base,packageId:pkg.package.id,packageDigest:pkg.packageDigest};
+ await expect(assignSpecialistReview(f.ctx,{...request,reviewerUid:"owner"})).rejects.toThrow(/Reviewer/);await expect(assignSpecialistReview(f.ctx,{...request,confirmedScopedPublicDisclosure:false})).rejects.toThrow();
+ expect((await inspectSpecialistReviewer(reviewer,{assignmentId:null})).status).toBe("none");
+ const a=await assignSpecialistReview(f.ctx,request);expect((await assignSpecialistReview(f.ctx,request)).replayed).toBe(true);
+ await expect(inspectSpecialistReviewer(outsider,{assignmentId:a.assignment.id})).rejects.toThrow(/Reviewer/);await expect(inspectSpecialistReviewer(f.ctx,{assignmentId:a.assignment.id})).rejects.toThrow(/Reviewer/);
+ const scoped=await inspectSpecialistReviewer(reviewer,{assignmentId:null});expect(scoped).toMatchObject({status:"ok",assignment:{id:a.assignment.id},publicationReady:false});
+ expect(JSON.stringify(scoped)).not.toContain("score,group");expect(JSON.stringify(scoped)).not.toContain("exactPassage");
+ const ref=(scoped as any).sectionRefs[0],checks=["Originality","Evidence","Methods","Analysis","Limitations","Compliance"].map(category=>({category,sectionId:ref.sectionId,sectionTextSha256:ref.textSha256,provenanceDigest:ref.provenanceDigests[0],decision:category==="Originality"||category==="Compliance"?"Hold":category==="Methods"?"Revise":"Pass",comment:"Specific synthetic section critique, scoped internal structural assessment."}));
+ const body={assignmentId:a.assignment.id,packageDigest:pkg.packageDigest,checks,confirmedIndependentHumanReview:true,confirmedNotPublicationReady:true};
+ await expect(submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],decision:"Pass"},...checks.slice(1)]})).rejects.toThrow(/not verified/);
+ await expect(submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],provenanceDigest:"forged"},...checks.slice(1)]})).rejects.toThrow(/provenance/);
+ const result=await submitSpecialistReview(reviewer,body);expect(result.review).toMatchObject({reviewerUid:"reviewer",overall:"Hold",publicationReady:false,unresolved:["Originality","Methods","Compliance"]});
+ await expect(submitSpecialistReview(reviewer,body)).rejects.toThrow(/already exists/);
+ const inspect=await inspectSpecialistOwner(f.ctx,{assignmentId:a.assignment.id});expect(inspect.readiness.publicationReady).toBe(false);
+ await expect(assignSpecialistReview(f.ctx,{...request,previousAssignmentId:a.assignment.id})).rejects.toThrow(/owner response/);
+ await expect(respondSpecialistReview(f.ctx,{assignmentId:a.assignment.id,reviewDigest:result.reviewDigest,responses:[],confirmedNoAutoClosure:true})).rejects.toThrow(/every unresolved/);
+ const responses=result.review.unresolved.map(category=>({category,action:"Will revise",comment:"Synthetic reviewer issue acknowledged; no closure yet."}));
+ const response=await respondSpecialistReview(f.ctx,{assignmentId:a.assignment.id,reviewDigest:result.reviewDigest,responses,confirmedNoAutoClosure:true});expect(response.response.issuesClosed).toBe(false);
+ await expect(assignSpecialistReview(f.ctx,{...request,previousAssignmentId:a.assignment.id})).rejects.toThrow(/genuinely changed/);
+ const profile=await savePublicationOutlet(f.ctx,{...outletInput,publisher:"Revised fixture publisher"}),newPkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,profileId:profile.profile.id,packageKey:"specialist-new-package"});await reviewPublicationPackage(f.ctx,packageDecision(newPkg));
+ const next=await assignSpecialistReview(f.ctx,{...request,packageId:newPkg.package.id,packageDigest:newPkg.packageDigest,previousAssignmentId:a.assignment.id});
+ await expect(inspectSpecialistReviewer(reviewer,{assignmentId:a.assignment.id})).rejects.toThrow(/superseded/);
+ expect(await inspectSpecialistReviewer(reviewer,{assignmentId:null})).toMatchObject({assignment:{id:next.assignment.id},previous:{assignmentId:a.assignment.id,response:{issuesClosed:false}}});
+ const reReview=await submitSpecialistReview(reviewer,{...body,assignmentId:next.assignment.id,packageDigest:newPkg.packageDigest});expect(reReview.review.overall).toBe("Hold");
+ let live=f.store.docs.get("projects/p1")!;live.dataSensitivity="Confidential";await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow(/Public/);
+ live=f.store.docs.get("projects/p1")!;live.dataSensitivity="Public";(live.members as Record<string,string>).reviewer="Viewer";
+ await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow(/Reviewer/);
+ expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
+ live=f.store.docs.get("projects/p1")!;(live.members as Record<string,string>).reviewer="Reviewer";
+
+ await revokeAnalysis(f.ctx,{id:f.analysisId!,rationale:"Withdraw synthetic analysis"});await expect(inspectSpecialistReviewer(reviewer,{assignmentId:next.assignment.id})).rejects.toThrow();
+ expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
+});

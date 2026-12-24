@@ -223,3 +223,15 @@ export async function exportPublicationPackage(ctx:Context,body:unknown,now=()=>
  return {status:"review-package-export",publicationReady:false,files:[{filename:"manuscript-REVIEW-ONLY.md",mime:"text/markdown;charset=utf-8",content:pkg.markdown,sha256:pkg.manuscriptSha256},{filename:"manifest-REVIEW-ONLY.json",mime:"application/json;charset=utf-8",content:manifestJson(pkg.manifest),sha256:pkg.manifestSha256}],reviewDigest:digest(review)};
  });
 }
+
+// Read-only internal resolver for explicitly scoped, distinct specialist Reviewer assignment.
+// No private owner review rationale, underlying raw artifacts or unrestricted project reads returned.
+export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,now=()=>new Date().toISOString()){
+ if(!packagePattern.test(id)||!shaPattern.test(expectedDigest))return fail("Exact package ID/digest required.","INVALID_OPERATION_REQUEST");
+ const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
+ if(p.dataSensitivity!=="Public"||digest(pkg)!==expectedDigest||review?.decision!=="Reviewed")return fail("Current separately Reviewed Public review package required.");
+ await validatePackageCurrent(ctx,tx,p,pkg,now());
+ const required=["Abstract","Literature","Methods","Results","Discussion","Conclusion"];
+ if(required.some(k=>pkg.manifest.selectedSections.filter(s=>s.kind===k).length!==1))return fail("Full six canonical current reviewed sections required; declarations/outlet/ethics gaps remain visible.");
+ return {id:pkg.id,packageDigest:digest(pkg),reviewDigest:digest(review),manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256};
+}
