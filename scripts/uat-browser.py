@@ -57,13 +57,27 @@ def verify_standalone_pdf(path,archive_path,mode):
         pages=verify_review_pdf(path.read_bytes(),archive,mode)
     check("actual "+mode+" standalone PDF parsed with all exact approved text, provenance, no private raw data",pages>0)
 
-def verify_review_archive(path,mode):
+def verify_review_archive(path,mode,selected=False):
     import zipfile, io, xml.etree.ElementTree as ET, subprocess, tempfile, shutil, re
     with zipfile.ZipFile(path) as archive:
         names=archive.namelist()
-        assert len(names)==len(set(names))==11 and archive.testzip() is None
+        assert len(names)==len(set(names))==(15 if selected else 14) and archive.testzip() is None
         index=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
         assert index["publicationReady"] is False
+        assert re.fullmatch(r"reviewexport-[a-f0-9]{32}",index["exportId"]) and len(index["gateSnapshot"])==5 and index["manuscriptVersion"]>=1 and index["timestamp"]
+        assert len(index["selectedArtifactIds"])==(1 if selected else 0)
+        assert ("results-provenance-REVIEW-ONLY.json" in names)==selected
+        assert not any("cover-letter" in x.lower() or x.startswith("figure") or x.startswith("table") for x in names)
+        assert index["targetOutlet"] is None or (index["targetOutlet"]["version"]==1 and index["targetOutlet"]["verifiedSource"] is False)
+        checklist=json.loads(archive.read("review-checklist-REVIEW-ONLY.json"));ai=json.loads(archive.read("ai-disclosure-REVIEW-ONLY.json"));integrity=json.loads(archive.read("integrity-report-REVIEW-ONLY.json"))
+        assert checklist["preflight"]["reportDigest"]==index["preflightReportDigest"]==integrity["reportDigest"] and checklist["preflight"]["gates"]==index["gateSnapshot"] and not checklist["publicationReady"] and not ai["publicationReady"] and not integrity["publicationReady"]
+        assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
+        if selected:
+            supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
+            assert hashlib.sha256(json.dumps(supplement["links"],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==supplement["binding"]["evidenceDigest"]
+            assert "score,group" not in json.dumps(supplement) and "exactPassage" not in json.dumps(supplement)
+        check("actual "+mode+(" selected" if selected else " default")+" archive has real preflight/AI/integrity reports and no unselected placeholders",True)
+
         assert set(names)=={x["filename"] for x in index["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
         for f in index["files"]:
             b=archive.read(f["filename"]);assert len(b)==f["size"] and hashlib.sha256(b).hexdigest()==f["sha256"]
@@ -156,6 +170,7 @@ def verify_review_archive(path,mode):
                 print("Actual local XeLaTeX compiled "+mode,flush=True)
             else:print("LaTeX structural validation only; local full TeX classes/packages unavailable",flush=True)
     check("actual "+mode+" review ZIP CRC, exact hashes, DOCX XML, BibTeX parse, LaTeX structure and governance Hold",True)
+    return index
 def verify_all_direct_formats(page,region,mode):
     import zipfile,io,xml.etree.ElementTree as ET
     with zipfile.ZipFile(OUT/f"{mode}-review-package.zip") as archive:
@@ -168,6 +183,21 @@ def verify_all_direct_formats(page,region,mode):
                     assert doc.testzip() is None and ET.tostring(ET.fromstring(doc.read("word/document.xml")))==ET.tostring(ET.fromstring(earlier.read("word/document.xml")))
             else:assert actual==expected,(mode,name)
         check("actual "+mode+" all eight standalone non-PDF files match independently parsed archive content",True)
+
+def check_export_receipt(page,project,archive_path,selected=False):
+    import zipfile
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest_bytes=archive.read("archive-manifest-REVIEW-ONLY.json");index=json.loads(manifest_bytes)
+    receipt=api(page,project,"publication/export-job-inspect",{"exportId":index["exportId"]})
+    job=receipt["job"]
+    assert receipt["historicalOnly"] and not receipt["publicationReady"] and not job["deliveryConfirmed"] and job["status"]=="Generated review-only bytes"
+    assert job["archive"]["sha256"]==hashlib.sha256(pathlib.Path(archive_path).read_bytes()).hexdigest() and job["archive"]["size"]==pathlib.Path(archive_path).stat().st_size
+    assert job["archiveManifest"]["sha256"]==hashlib.sha256(manifest_bytes).hexdigest() and job["archiveManifest"]["size"]==len(manifest_bytes)
+    assert all(job[k]==v for k,v in index.items()) and job["projectId"]==project and len(job["selectedArtifactIds"])==(1 if selected else 0)
+    assert hashlib.sha256(json.dumps(job,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==receipt["jobDigest"]
+    assert "contentBase64" not in json.dumps(receipt) and "score,group" not in json.dumps(receipt)
+    check("actual immutable generated review archive receipt exact manifest and ZIP SHA/size",True)
+    return index,receipt
 
 def check_preflight(page,project,body,label,expected):
     report=api(page,project,"publication/submission-preflight",body)
@@ -546,9 +576,26 @@ with sync_playwright() as pw:
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-review-package.zip"))
         verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
+        first_index,first_receipt=check_export_receipt(a,OWNER,OUT/"quantitative-review-package.zip")
+        expect(pub.get_by_label("Recover export job ID")).to_have_value(first_index["exportId"])
+        pub.get_by_role("button",name="Inspect generated archive receipt").click();expect(pub.get_by_text(first_receipt["jobDigest"],exact=False)).to_be_visible(timeout=30000)
+        api(b,OWNER,"publication/export-job-inspect",{"exportId":first_index["exportId"]},403)
+        job_path="workflowOrchestrationProjects/"+hashlib.sha256(json.dumps(OWNER,separators=(",",":")).encode()).hexdigest()+"/reviewExportJobs/"+first_index["exportId"]
+        job_client=a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await getFirebaseServices().auth.currentUser.getIdToken()}});return r.status;}""",job_path)
+        check("actual export-job metadata is server-only even for owner SDK/REST",job_client==403)
+
         with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         verify_all_direct_formats(a,pub,"quantitative")
+        pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
+        expect(pub.get_by_text("Figures:",exact=False)).to_be_visible()
+        pub.get_by_label("Reviewed Results provenance (JSON supplement)").check()
+        with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
+        item.value.save_as(str(OUT/"quantitative-selected-package.zip"));selected_index=verify_review_archive(OUT/"quantitative-selected-package.zip","quantitative",selected=True)
+        selected_job,_=check_export_receipt(a,OWNER,OUT/"quantitative-selected-package.zip",selected=True);selected_artifact=selected_index["selectedArtifactIds"][0]
+        assert selected_job["exportId"]!=first_index["exportId"]
+        api(a,OWNER,"publication/formats",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"selectedArtifactIds":["reviewresults-"+"f"*48]},403)
+
         qp0=api(a,OWNER,"publication/inspect",{"packageId":package_id});quant_body={"packageId":package_id,"packageDigest":qp0["packageDigest"]}
         pre=pub.get_by_role("region",name="Submission preflight checklist");pre.get_by_role("button",name="Check submission preflight").click()
         expect(pre.get_by_text("Publication on Hold — no final file authorized.")).to_be_visible(timeout=60000)
@@ -622,6 +669,9 @@ with sync_playwright() as pw:
         # Revoke the exact original quantitative receipt only after all numerical UAT checks.
         api(a,OWNER,"analysis/revoke",{"id":an["id"],"rationale":"Synthetic original analysis withdrawn to verify final gate."})
         check_preflight(a,OWNER,quant_body,"actual revoked original analysis blocks final export independently",{"analysis-approval":"Blocked","citation-validity":"Unknown"})
+        api(a,OWNER,"publication/formats",{**quant_body,"selectedArtifactIds":[selected_artifact]},403)
+        historical=api(a,OWNER,"publication/export-job-inspect",{"exportId":selected_job["exportId"]});check("actual revoked package cannot regenerate selected supplement; historical receipt only",historical["historicalOnly"] and "files" not in historical)
+
         # Isolated admin emulator fixture marks the project as demo, then restores the exact flag.
         # This never modifies real cloud data or bypasses the actual authenticated route.
         demo_patch=project_url+"?"+urlencode([("updateMask.fieldPaths","isDemoProject")])
@@ -878,6 +928,10 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=30000) as item:qpub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"qualitative-review-package.zip"))
         verify_review_archive(OUT/"qualitative-review-package.zip","qualitative")
+        qi,_=check_export_receipt(b,OTHER,OUT/"qualitative-review-package.zip")
+        api(b,OTHER,"publication/formats",{"packageId":qi["packageId"],"packageDigest":qi["packageDigest"],"selectedArtifactIds":[selected_artifact]},403)
+        check("actual mixed-project optional artifact denied",True)
+
         with b.expect_download(timeout=60000) as item:qpub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"qualitative-review.pdf"));verify_standalone_pdf(OUT/"qualitative-review.pdf",OUT/"qualitative-review-package.zip","qualitative")
         verify_all_direct_formats(b,qpub,"qualitative")
@@ -1114,6 +1168,7 @@ with sync_playwright() as pw:
         api(b,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
         with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"systematic-review-package.zip"));verify_review_archive(OUT/"systematic-review-package.zip","systematic")
+        check_export_receipt(a,REVIEW,OUT/"systematic-review-package.zip")
         with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"systematic-review.pdf"));verify_standalone_pdf(OUT/"systematic-review.pdf",OUT/"systematic-review-package.zip","systematic")
         verify_all_direct_formats(a,spub,"systematic")

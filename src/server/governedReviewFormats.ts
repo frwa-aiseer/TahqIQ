@@ -1,16 +1,17 @@
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {Document,Packer,Paragraph,TextRun,HeadingLevel} from "docx";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
-import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
+import {resolveCurrentSpecialistPackage,inspectSubmissionPreflight} from "./governedPublicationRoutes";
 import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
 import {generateGovernedReviewPdf,ReviewPdfUnavailableError} from "./governedReviewPdf";
 import {generateReviewRIS,generateReviewCSL,generateReviewJats,bindReviewTexts,assertReviewCitations,assertReviewText} from "./governedStructuredFormats";
+import {publicationRoot} from "./publicationDraftHeads";
 import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 type Citation={label:string;sourceScope?:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
 type File={filename:string;mime:string;bytes:Buffer};
 type Snapshot={exactReviewText:Record<string,string>;package:Awaited<ReturnType<typeof resolveCurrentSpecialistPackage>>;declarations:Awaited<ReturnType<typeof resolveDeclarationExportSummary>>;specialist:Awaited<ReturnType<typeof resolveSpecialistExportSummary>>};
-const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
+const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"UNAUTHORIZED_SCOPE"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
 const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 const clean=(s:string)=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,"�");
 const sort=(v:any):any=>Array.isArray(v)?v.map(sort):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v;
@@ -75,10 +76,52 @@ export function reviewZip(files:File[]){
  }
  const cd=Buffer.concat(central),e=Buffer.alloc(22);e.writeUInt32LE(0x06054b50,0);e.writeUInt16LE(files.length,8);e.writeUInt16LE(files.length,10);e.writeUInt32LE(cd.length,12);e.writeUInt32LE(offset,16);return Buffer.concat([...locals,cd,e]);
 }
+type PackageRequest={packageId:string;packageDigest:string};
+const obj=(v:unknown):v is Record<string,any>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+const packageIdPattern=/^reviewpackage-[a-f0-9]{48}$/,shaPattern=/^[a-f0-9]{64}$/,jobPattern=/^reviewexport-[a-f0-9]{32}$/;
+function packageRequest(b:unknown,selected=false):PackageRequest&{selectedArtifactIds:string[]}{
+ if(!obj(b)||typeof b.packageId!=="string"||typeof b.packageDigest!=="string"||!packageIdPattern.test(b.packageId)||!shaPattern.test(b.packageDigest))return fail("Exact review package ID and digest required.","INVALID_OPERATION_REQUEST");
+ const keys=Object.keys(b).sort().join("|");
+ if(keys!=="packageDigest|packageId"&&!(selected&&keys==="packageDigest|packageId|selectedArtifactIds"))return fail("Only exact package identity and explicit optional selections accepted.","INVALID_OPERATION_REQUEST");
+ const ids=Object.hasOwn(b,"selectedArtifactIds")?b.selectedArtifactIds:[];
+ if(!Array.isArray(ids)||ids.length>1||ids.some(id=>typeof id!=="string"||!/^reviewresults-[a-f0-9]{48}$/.test(id)))return fail("Unknown or ambiguous selected review artifact IDs.","INVALID_OPERATION_REQUEST");
+ return {packageId:b.packageId,packageDigest:b.packageDigest,selectedArtifactIds:ids};
+}
+const storeOf=(c:Ctx)=>c.store??fail("Durable review export store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
+function cacheReads(original:WorkflowTransaction):WorkflowTransaction{
+ const cache=new Map<string,Promise<unknown|null>>();return {get:path=>{let value=cache.get(path);if(!value){value=original.get(path);cache.set(path,value);}return value;},create:()=>fail("Read-only export snapshot."),set:()=>fail("Read-only export snapshot.")};
+}
+function optionalResult(pkg:Snapshot["package"],projectId:string){
+ const results=pkg.manifest.selectedSections.filter(s=>s.kind==="Results");
+ if(results.length!==1||!results[0].evidenceLinks.length)return null;
+ const r=results[0],binding={projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,sectionId:r.sectionId,draftId:r.draftId,draftDigest:r.draftDigest,reviewDigest:r.reviewDigest,textSha256:r.textSha256,evidenceDigest:digest(r.evidenceLinks)};
+ const id="reviewresults-"+digest(binding).slice(0,48);
+ // These are the already-curated public evidence links from the exact immutable reviewed package;
+ // never copy underlying dataset, original full-text, or legacy client table/figure records.
+ return {id,label:"Reviewed Results provenance (JSON supplement)",filename:"results-provenance-REVIEW-ONLY.json",binding,links:r.evidenceLinks};
+}
+const unsupported=[{kind:"Figures",reason:"No current authoritative reviewed figure receipt export is implemented; legacy client flags do not authorize inclusion."},{kind:"Tables",reason:"No current authoritative reviewed scientific table receipt export is implemented."},{kind:"Other supplementary files",reason:"No independently reviewed Public file-export receipt is available in this workflow; private uploads are not eligible."},{kind:"Cover letter",reason:"No selected current independently reviewed factual cover-letter draft is implemented."}];
+export async function listReviewExportOptions(c:Ctx,b:unknown){const body=packageRequest(b);return storeOf(c).transaction(async t=>{const pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest),result=optionalResult(pkg,c.projectId);return {status:"review-export-options",publicationReady:false,packageId:pkg.id,packageDigest:pkg.packageDigest,options:result?[{id:result.id,label:result.label,filename:result.filename,bindingDigest:digest(result.binding)}]:[],unavailable:unsupported};});}
+async function currentExportVersion(c:Ctx,t:WorkflowTransaction,pkg:Snapshot["package"]){
+ const project=await t.get("projects/"+c.projectId),wrapper=await t.get(publicationRoot(c.projectId)+"/publicationPackages/"+pkg.id);
+ if(!obj(project)||project.ownerUid!==c.actor.uid||project.members?.[c.actor.uid]!=="Owner"||project.dataSensitivity!=="Public"||!obj(wrapper)||!obj(wrapper.package)||wrapper.packageDigest!==pkg.packageDigest||digest(wrapper.package)!==pkg.packageDigest)return fail("Exact current export scope required.");
+ const p=wrapper.package,manuscriptVersion=p.projectVersion,manuscriptRevision=p.projectRevision,currentProjectVersion=project.version||1,currentProjectRevision=project.trustedTransitionIntegrity?.revision||0;
+ if([manuscriptVersion,manuscriptRevision,currentProjectVersion,currentProjectRevision].some(n=>!Number.isSafeInteger(n)||n<0))return fail("Invalid trusted export version.");
+ let targetOutlet:{id:string;version:number;profileDigest:string;verifiedSource:false}|null=null;
+ if(pkg.manifest.outlet){const o=pkg.manifest.outlet,raw=await t.get(publicationRoot(c.projectId)+"/publicationOutletProfiles/"+o.id);if(!obj(raw)||!obj(raw.profile)||raw.profileDigest!==o.profileDigest||digest(raw.profile)!==o.profileDigest||raw.profile.version!==1||raw.profile.verifiedSource!==false)return fail("Exact current reported outlet version required.");targetOutlet={id:o.id,version:raw.profile.version,profileDigest:o.profileDigest,verifiedSource:false};}
+ return {manuscriptVersion,manuscriptRevision,currentProjectVersion,currentProjectRevision,targetOutlet};
+}
+export async function inspectReviewExportJob(c:Ctx,b:unknown){
+ if(!obj(b)||Object.keys(b).join("|")!=="exportId"||typeof b.exportId!=="string"||!jobPattern.test(b.exportId))return fail("Exact export job ID required.","INVALID_OPERATION_REQUEST");
+ return storeOf(c).transaction(async t=>{const p=await t.get("projects/"+c.projectId);if(!obj(p)||p.id!==c.projectId||p.dataSensitivity!=="Public"||c.actor.role!=="Owner"||p.ownerUid!==c.actor.uid||p.members?.[c.actor.uid]!=="Owner"||!c.actor.email)return fail("Authenticated project owner required.","UNAUTHORIZED_SCOPE");const raw=await t.get(publicationRoot(c.projectId)+"/reviewExportJobs/"+b.exportId);if(!obj(raw)||raw.immutable!==true||!obj(raw.job)||raw.jobDigest!==digest(raw.job)||raw.job.exportId!==b.exportId||raw.job.projectId!==c.projectId||raw.job.actorUid!==c.actor.uid||raw.job.publicationReady!==false)return fail("Exact historical generated export job not found or invalid.");return {status:"historical-review-export-job",historicalOnly:true,publicationReady:false,job:raw.job,jobDigest:raw.jobDigest};});
+}
 export async function exportReviewFormats(c:Ctx,b:unknown){
- if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join("|")!=="packageDigest|packageId"||!/^reviewpackage-[a-f0-9]{48}$/.test((b as any).packageId)||!/^[a-f0-9]{64}$/.test((b as any).packageDigest))return fail("Exact current review package ID and digest required.","INVALID_OPERATION_REQUEST");
- const body=b as {packageId:string;packageDigest:string},store=c.store??fail("Durable publication store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
- const read=(t:WorkflowTransaction)=>Promise.resolve().then(async()=>{const exactReviewText=new Map<string,string>(),pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest,undefined,exactReviewText);return {exactReviewText:Object.fromEntries(exactReviewText),package:pkg,declarations:await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest),specialist:await resolveSpecialistExportSummary(c,t,pkg.id,pkg.packageDigest)};});
+ const body=packageRequest(b,true),store=storeOf(c),timestamp=new Date().toISOString(),exportId="reviewexport-"+randomUUID().replace(/-/g,"");
+ const read=async(original:WorkflowTransaction)=>{const t=cacheReads(original),exactReviewText=new Map<string,string>(),pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest,undefined,exactReviewText),declarations=await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest),specialist=await resolveSpecialistExportSummary(c,t,pkg.id,pkg.packageDigest),scope=await currentExportVersion(c,t,pkg);
+  const preflight=await inspectSubmissionPreflight({...c,store:{transaction:work=>work(t)}},{packageId:pkg.id,packageDigest:pkg.packageDigest},()=>timestamp);
+  if(!preflight.packageCurrent||!preflight.packageIdentityVerified||preflight.publicationReady!==false||preflight.releaseAuthorized!==false||preflight.manifestSha256!==pkg.manifestSha256||preflight.manuscriptSha256!==pkg.manuscriptSha256||preflight.ownerReviewDigest!==pkg.reviewDigest)return fail("Current exact review-only preflight unavailable.");
+  const result=optionalResult(pkg,c.projectId);if(body.selectedArtifactIds.some(id=>id!==result?.id))return fail("Selected artifact is absent, stale or outside this exact current reviewed package.");
+  return {exactReviewText:Object.fromEntries(exactReviewText),package:pkg,declarations,specialist,scope,preflight,result:body.selectedArtifactIds.length?result:null};};
  const s=await store.transaction(read),r=references(s),md=file("manuscript-REVIEW-ONLY.md","text/markdown;charset=utf-8",s.package.markdown),manifest=file("manifest-REVIEW-ONLY.json",mime.json,json(s.package.manifest));
  if(sha(md.bytes)!==s.package.manuscriptSha256||sha(manifest.bytes)!==s.package.manifestSha256)return fail("Exact trusted source bytes hash mismatch.");
  if(!r.entries.length)return fail("No bound literature references; review bibliography cannot be exported.");
@@ -95,10 +138,21 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
  const formatValidation={pdf:pdfValidation,jats:structured.validation,docx:"Exact reviewed section text captured; paragraph breaks normalize newlines; original section SHA-256 retained; not outlet typeset.",latex:"Literal escaped reviewed section text and source labels; full TeX typesetting not verified in this environment.",bibtex:"Bound generic records with literal author names; missing date omitted.",ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
  const gov=file("governance-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageDigest:s.package.packageDigest,declarations:s.declarations,specialist:s.specialist,citationMapping:r.mapping,formatValidation,scope:"Review only; no raw inputs, reviewer comments, official compliance or final submission."}));
  const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r)),file("references-REVIEW-ONLY.ris",mime.ris,generateReviewRIS(r.entries)),file("references-CSL-REVIEW-ONLY.json",mime.json,json(generateReviewCSL(r.entries))),file("manuscript-REVIEW-ONLY.xml",mime.jats,structured.xml),...(reviewPdf?[file("manuscript-REVIEW-ONLY.pdf",mime.pdf,reviewPdf.bytes)]:[])];
+ const checklist=file("review-checklist-REVIEW-ONLY.json",mime.json,json({publicationReady:false,exportId,packageDigest:s.package.packageDigest,checkedAt:timestamp,preflight:s.preflight,selectedSectionCoverage:s.package.manifest.coverage,reportedRequirementBlockers:s.package.manifest.blockers,...(s.package.manifest.systematicReview?{systematicReporting:s.package.manifest.systematicReview.checklist}:{})}));
+ const reportedAI=s.declarations.declarations.find(d=>d.category==="AI disclosure");
+ const ai=file("ai-disclosure-REVIEW-ONLY.json",mime.json,json({publicationReady:false,exportId,packageDigest:s.package.packageDigest,declarationDigest:s.declarations.declarationDigest,authorReported:reportedAI?{state:reportedAI.state,rationale:reportedAI.rationale,sourceStatus:reportedAI.sourceStatus,sectionId:reportedAI.sectionId,sectionSha256:reportedAI.sectionSha256}:null,status:reportedAI?"Current author-reported disclosure; not independently verified":"Missing — current author disclosure required",ledgerCompleteness:"Unknown — no independently verified complete event register available in this export scope.",note:"No raw prompts, outputs, email addresses or unverified no-AI-use assertion."}));
+ const integrity=file("integrity-report-REVIEW-ONLY.json",mime.json,json({publicationReady:false,exportId,packageDigest:s.package.packageDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,ownerReviewDigest:s.package.reviewDigest,reportDigest:s.preflight.reportDigest,checkedAt:timestamp,checkedCurrentReviewPackage:s.preflight.packageCurrent,gateStates:s.preflight.gates.map(g=>({category:g.category,state:g.state,bindingDigest:g.bindingDigest})),outlet:s.preflight.outlet,formatValidation,limitations:s.preflight.limitations}));
+ files.push(checklist,ai,integrity);
+ if(s.result)files.push(file(s.result.filename,mime.json,json({publicationReady:false,scope:"Exact reviewed Results provenance only; no raw data or new scientific analysis",artifactId:s.result.id,binding:s.result.binding,links:s.result.links})));
  const info=(f:File)=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)});
- const index=file("archive-manifest-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageId:s.package.id,packageDigest:s.package.packageDigest,ownerReviewDigest:s.package.reviewDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,governanceDigest:digest({declarations:s.declarations,specialist:s.specialist}),formatValidation,files:files.map(info),note:"This manifest lists actual archive payload files, excluding itself. ZIP hash is provided separately by export response."}));
+ const omissions=[...unsupported,...(!s.result?[{kind:"Reviewed Results provenance supplement",reason:"Not explicitly selected from the current review options."}]:[]),...(!reviewPdf?[{kind:"PDF",reason:String(pdfValidation.reason||"Unavailable")}]:[])];
+ const exportManifest={schemaVersion:1,exportId,timestamp,projectId:c.projectId,actorUid:c.actor.uid,...s.scope,publicationReady:false,packageId:s.package.id,packageDigest:s.package.packageDigest,ownerReviewDigest:s.package.reviewDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,governanceDigest:digest({declarations:s.declarations,specialist:s.specialist}),preflightReportDigest:s.preflight.reportDigest,gateSnapshot:s.preflight.gates,selectedArtifactIds:body.selectedArtifactIds,selectedArtifactBindings:s.result?[s.result.binding]:[],omissions,formatValidation,files:files.map(info),note:"Actual archive payload files only; excludes this manifest itself. The immutable generation receipt binds both manifest and ZIP SHA/size. Generation is not confirmed delivery or final submission."};
+ const index=file("archive-manifest-REVIEW-ONLY.json",mime.json,json(exportManifest));
  const zip=file("manuscript-package-REVIEW-ONLY.zip",mime.zip,reviewZip([...files,index]));
- // Recheck the current exact governed source/author/reviewer snapshot after byte generation.
- if(digest(await store.transaction(read))!==digest(s))return fail("Current package or review status changed during export.");
- return {status:"review-formats-export",publicationReady:false,formatValidation,files:[...files,index,zip].map(f=>({...info(f),contentBase64:f.bytes.toString("base64")}))};
+ const job={...exportManifest,status:"Generated review-only bytes",deliveryConfirmed:false,archiveManifest:info(index),archive:info(zip),snapshotDigest:digest(s)};
+ const jobDigest=digest(job);
+ // Recheck exact current scope, author/reviewer and preflight snapshot AFTER byte generation.
+ // Persist immutable metadata only, atomically with successful recheck. Not a raw file store.
+ await store.transaction(async t=>{if(digest(await read(t))!==digest(s))return fail("Current package, selected artifacts or review status changed during export.");t.create(publicationRoot(c.projectId)+"/reviewExportJobs/"+exportId,{job,jobDigest,immutable:true});});
+ return {status:"review-formats-export",publicationReady:false,formatValidation,exportJob:{exportId,jobDigest,archiveManifest:info(index),archive:info(zip),generatedOnly:true},files:[...files,index,zip].map(f=>({...info(f),contentBase64:f.bytes.toString("base64")}))};
 }

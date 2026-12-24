@@ -803,7 +803,7 @@ it("R10b recursively resolves reviewed qualitative Methods/Findings through six-
  await revokeQualitative(f.ctx,{id:q.receipt.id,rationale:"Synthetic correction"});expect((await inspectSynthesisDraft(f.ctx,{draftId:abstractId})).current).toBe(false);await expect(exportPublicationPackage(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow();
 });
 
-import {exportReviewFormats,reviewZip,crc32,escapeReviewLatex} from "../server/governedReviewFormats";
+import {exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,reviewZip,crc32,escapeReviewLatex} from "../server/governedReviewFormats";
 import JSZip from "jszip";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "../server/governedDeclarationsRoutes";
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "../server/governedSpecialistReviewRoutes";
@@ -858,6 +858,20 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const zipFile=binary.files.find(x=>x.filename.endsWith(".zip"))!,zip=await JSZip.loadAsync(Buffer.from(zipFile.contentBase64,"base64"),{checkCRC32:true});
  expect(Object.keys(zip.files).sort()).toEqual(binary.files.filter(x=>!x.filename.endsWith(".zip")).map(x=>x.filename).sort());
  const index=JSON.parse(await zip.file("archive-manifest-REVIEW-ONLY.json")!.async("string"));
+ expect(index).toMatchObject({exportId:binary.exportJob.exportId,projectId:"p1",manuscriptVersion:newPkg.package.projectVersion,targetOutlet:{id:profile.profile.id,version:1,verifiedSource:false},selectedArtifactIds:[]});expect(index.gateSnapshot).toHaveLength(5);
+ const receipt=await inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId});expect(receipt).toMatchObject({historicalOnly:true,publicationReady:false,jobDigest:binary.exportJob.jobDigest,job:{archive:{sha256:zipFile.sha256,size:zipFile.size},deliveryConfirmed:false}});
+ expect(receipt.jobDigest).toBe(digest(receipt.job));expect(JSON.stringify(receipt)).not.toContain("contentBase64");expect(receipt.job.archiveManifest.sha256).toBe(binary.files.find(x=>x.filename==="archive-manifest-REVIEW-ONLY.json")!.sha256);
+ expect(zip.file("results-provenance-REVIEW-ONLY.json")).toBeNull();expect(zip.file("cover-letter-REVIEW-ONLY.md")).toBeNull();
+ const checklist=JSON.parse(await zip.file("review-checklist-REVIEW-ONLY.json")!.async("string"));expect(checklist.preflight.reportDigest).toBe(index.preflightReportDigest);expect(checklist.publicationReady).toBe(false);
+ const ai=JSON.parse(await zip.file("ai-disclosure-REVIEW-ONLY.json")!.async("string"));expect(ai.authorReported.state).toBe("Unknown");expect(ai.ledgerCompleteness).toContain("Unknown");
+ const integrity=JSON.parse(await zip.file("integrity-report-REVIEW-ONLY.json")!.async("string"));expect(integrity.reportDigest).toBe(index.preflightReportDigest);expect(integrity.publicationReady).toBe(false);
+ const opts=await listReviewExportOptions(f.ctx,exportInput);expect(opts.options).toHaveLength(1);expect(opts.unavailable.map(x=>x.kind)).toContain("Figures");const id=opts.options[0].id;
+ const selected=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]});const selectedZip=await JSZip.loadAsync(Buffer.from(selected.files.find(x=>x.filename.endsWith(".zip"))!.contentBase64,"base64"),{checkCRC32:true});
+ const si=JSON.parse(await selectedZip.file("archive-manifest-REVIEW-ONLY.json")!.async("string")),sr=JSON.parse(await selectedZip.file("results-provenance-REVIEW-ONLY.json")!.async("string"));expect(si.selectedArtifactIds).toEqual([id]);expect(sr.artifactId).toBe(id);expect(sr.binding.packageDigest).toBe(newPkg.packageDigest);expect(sr.binding.evidenceDigest).toBe(digest(sr.links));expect(JSON.stringify(sr)).not.toContain("score,group");expect(selected.exportJob.exportId).not.toBe(binary.exportJob.exportId);
+ const earlier=await listReviewExportOptions(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[earlier.options[0].id]})).rejects.toThrow(/outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:["reviewresults-"+"f".repeat(48)]})).rejects.toThrow(/absent|outside/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id,id]})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(inspectReviewExportJob(coauthor,{exportId:binary.exportJob.exportId})).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ const jp=[...f.store.docs.keys()].find(k=>k.endsWith("/reviewExportJobs/"+binary.exportJob.exportId))!,savedJob=f.store.docs.get(jp)!;f.store.docs.set(jp,{...savedJob,job:{...(savedJob.job as object),publicationReady:true}});await expect(inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId})).rejects.toThrow(/invalid/);f.store.docs.set(jp,savedJob);
+
  for(const info of index.files){const bytes=await zip.file(info.filename)!.async("nodebuffer");expect(bytes.length).toBe(info.size);expect(createHash("sha256").update(bytes).digest("hex")).toBe(info.sha256);}
  const gov=JSON.parse(await zip.file("governance-REVIEW-ONLY.json")!.async("string"));
  expect(gov.declarations.allAuthorsAttested).toBe(true);expect(gov.specialist.reviews[0].overall).toBe("Hold");expect(JSON.stringify(gov)).not.toContain("Specific synthetic section critique");
@@ -895,6 +909,8 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  expect((await inspectSpecialistOwner(f.ctx,{assignmentId:next.assignment.id})).current).toBe(false);
  expect(await inspectDeclarations(f.ctx,{})).toMatchObject({status:"stale",publicationReady:false});
  await expect(exportReviewFormats(f.ctx,exportInput)).rejects.toThrow();
+ await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]})).rejects.toThrow();
+ expect(await inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId})).toMatchObject({historicalOnly:true,publicationReady:false});
  const stale=await inspectSubmissionPreflight(f.ctx,exportInput);expect(stale.packageCurrent).toBe(false);expect(stale.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Blocked");expect(stale.publicationReady).toBe(false);
 });
 
