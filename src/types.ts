@@ -1233,6 +1233,7 @@ export interface AnalysisPlan {
   id: string;
   title: string;
   researchQuestionId: string;
+  researchQuestionSnapshot?: { question: string; approvalDate: string; approvedByUid: string };
   hypothesisId?: string;
   outcomeVariable: string;
   predictorVariables: string[];

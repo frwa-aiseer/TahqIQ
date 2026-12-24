@@ -3,9 +3,10 @@ import {cleanup,fireEvent,render,screen} from "@testing-library/react";
 import {afterEach,it,expect,vi} from "vitest";
 import {GovernedAnalysisView} from "../components/views/GovernedAnalysisView";
 import {authenticatedProjectFetch} from "../lib/authenticatedFetch";
-import type {AnalysisPlan} from "../types";
+import type {AnalysisPlan,ResearchQuestionItem} from "../types";
 vi.mock("../lib/authenticatedFetch",()=>({authenticatedProjectFetch:vi.fn()}));
 const mock=vi.mocked(authenticatedProjectFetch),id="analysis-"+"a".repeat(48),plan={id:"p",title:"Welch fixture",statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]} as AnalysisPlan;
+const question={id:"rq-owner",question:"What is the group difference?",isApproved:true,approvalDate:"2026-01-01T00:00:00Z",approvedByUid:"owner"} as ResearchQuestionItem;
 const proposal={id,plan,datasetHash:"a".repeat(64),planHash:"b".repeat(64),filename:"fixture.csv",rowCount:6,dataKind:"Synthetic",rationale:"Arbitrary score units"};
 const response=(data:unknown,status=200)=>({ok:status===200,status,json:async()=>data}) as Response;
 function view(actorUid="owner"){return <GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid={actorUid} saved plans={[plan]}/>;}
@@ -25,12 +26,14 @@ it("server error has no fallback result",async()=>{
 });
 it("can add an explicitly draft plan when project has no existing plans",()=>{
  const onDraftPlan=vi.fn();
- render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} questions={[question]} onDraftPlan={onDraftPlan}/>);
+ expect(screen.getByRole("button",{name:"Save draft plan"})).toBeDisabled();fireEvent.change(screen.getByLabelText("Approved research question"),{target:{value:question.id}});
  fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"New study comparison"}});fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"score"}});fireEvent.change(screen.getByLabelText("Group column"),{target:{value:"group"}});fireEvent.click(screen.getByText("Save draft plan"));
- expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",isPreregistered:false,statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]}));expect(mock).not.toHaveBeenCalled();
+ expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",isPreregistered:false,researchQuestionId:question.id,researchQuestionSnapshot:{question:question.question,approvalDate:question.approvalDate,approvedByUid:"owner"},statisticalMethod:"independent-t",outcomeVariable:"score",predictorVariables:["group"]}));expect(mock).not.toHaveBeenCalled();
 });
 it("creates a seeded bootstrap draft and blocks invalid repeat count",()=>{
- const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} questions={[question]} onDraftPlan={onDraftPlan}/>);
+ expect(screen.getByRole("button",{name:"Save draft plan"})).toBeDisabled();fireEvent.change(screen.getByLabelText("Approved research question"),{target:{value:question.id}});
  fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"Resampling fixture"}});fireEvent.change(screen.getByLabelText("Numeric outcome column"),{target:{value:"score"}});fireEvent.change(screen.getByLabelText("Group column"),{target:{value:"group"}});fireEvent.change(screen.getByLabelText("Method"),{target:{value:"bootstrap-independent-means"}});
  fireEvent.change(screen.getByLabelText("Random seed (uint32)"),{target:{value:"0"}});fireEvent.change(screen.getByLabelText("Bootstrap replicates"),{target:{value:"99"}});expect(screen.getByText("Save draft plan")).toBeDisabled();
  fireEvent.change(screen.getByLabelText("Bootstrap replicates"),{target:{value:"100"}});fireEvent.click(screen.getByText("Save draft plan"));expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({status:"Draft",statisticalMethod:"bootstrap-independent-means",bootstrapSimulation:{seed:0,replicates:100}}));expect(mock).not.toHaveBeenCalled();
@@ -42,7 +45,8 @@ it("historical simulation is visible with seed and simulated label but cannot ex
 });
 it("disables ungoverned registry plan and makes paired mapping explicit",()=>{
  const onDraftPlan=vi.fn(),unsupported={...plan,id:"unsupported",title:"Legacy regression",statisticalMethod:"cox-proportional-hazards"} as AnalysisPlan;
- render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[plan,unsupported]} onDraftPlan={onDraftPlan}/>);
+ render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[plan,unsupported]} questions={[question]} onDraftPlan={onDraftPlan}/>);
+ expect(screen.getByRole("button",{name:"Save draft plan"})).toBeDisabled();fireEvent.change(screen.getByLabelText("Approved research question"),{target:{value:question.id}});
  expect(screen.getByRole("option",{name:/Legacy regression/})).toBeDisabled();
  screen.getByText("Create a researcher-draft statistical plan").closest("details")!.open=true;
  fireEvent.change(screen.getByLabelText("Method"),{target:{value:"paired-t"}});
@@ -55,7 +59,8 @@ it("disables ungoverned registry plan and makes paired mapping explicit",()=>{
 });
 
 it("repeated-measures draft requires 3–12 explicit distinct condition columns",()=>{
- const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} questions={[question]} onDraftPlan={onDraftPlan}/>);
+ expect(screen.getByRole("button",{name:"Save draft plan"})).toBeDisabled();fireEvent.change(screen.getByLabelText("Approved research question"),{target:{value:question.id}});
  screen.getByText("Create a researcher-draft statistical plan").closest("details")!.open=true;
  fireEvent.change(screen.getByLabelText("Method"),{target:{value:"repeated-measures-anova"}});
  fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"Repeated study"}});

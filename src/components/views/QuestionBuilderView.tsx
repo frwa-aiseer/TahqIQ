@@ -4,11 +4,13 @@ import { HelpCircle, CheckCircle2, Award, Plus, Target } from "lucide-react";
 
 interface QuestionBuilderViewProps {
   questions: ResearchQuestionItem[];
+  actorUid?: string;
+  ownerUid?: string;
   onUpdateQuestions: (updated: ResearchQuestionItem[]) => void;
 }
 
 export const QuestionBuilderView: React.FC<QuestionBuilderViewProps> = ({
-  questions,
+  questions,actorUid,ownerUid,
   onUpdateQuestions,
 }) => {
   const [selectedQuestionId, setSelectedQuestionId] = useState<string>(questions[0]?.id || "");
@@ -59,11 +61,11 @@ export const QuestionBuilderView: React.FC<QuestionBuilderViewProps> = ({
     finerScore.totalScore = scoreValues.every((score) => typeof score === "number")
       ? scoreValues.reduce((total, score) => total + (score as number), 0)
       : null;
-    updateSelectedQuestion({ finerScore });
+    updateSelectedQuestion({ finerScore, isApproved:false, approvalDate:undefined, approvedByUid:undefined });
   };
 
   const handleToggleApproval = () => {
-    if (!selectedQuestion) return;
+    if (!selectedQuestion || (ownerUid&&actorUid!==ownerUid)) return;
     if (!selectedQuestion.question.trim()) {
       setNotice("Researcher input required: enter the question before approval.");
       return;
@@ -72,7 +74,7 @@ export const QuestionBuilderView: React.FC<QuestionBuilderViewProps> = ({
       setNotice("Researcher input required: score all five FINER criteria before approval.");
       return;
     }
-    updateSelectedQuestion({ isApproved: !selectedQuestion.isApproved, approvalDate: new Date().toISOString() });
+    updateSelectedQuestion({ isApproved: !selectedQuestion.isApproved, approvalDate: new Date().toISOString(), ...(actorUid?{approvedByUid:actorUid}:{}) });
     setNotice(null);
   };
 
@@ -180,6 +182,7 @@ export const QuestionBuilderView: React.FC<QuestionBuilderViewProps> = ({
               </div>
 
               <button
+                disabled={!!ownerUid&&actorUid!==ownerUid}
                 onClick={handleToggleApproval}
                 className={`text-xs font-medium px-3.5 py-1.5 rounded-lg transition flex items-center space-x-1.5 ${
                   selectedQuestion.isApproved
@@ -199,7 +202,7 @@ export const QuestionBuilderView: React.FC<QuestionBuilderViewProps> = ({
               <textarea
                 rows={3}
                 value={selectedQuestion.question}
-                onChange={(e) => updateSelectedQuestion({ question: e.target.value, isApproved: false, approvalDate: undefined })}
+                onChange={(e) => updateSelectedQuestion({ question: e.target.value, isApproved: false, approvalDate: undefined, approvedByUid:undefined })}
                 placeholder="Write the question your study will answer..."
                 className="w-full bg-stone-50/60 border border-stone-200 rounded-lg p-3 text-xs text-stone-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#053B2E] transition"
               />

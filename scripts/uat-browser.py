@@ -1736,6 +1736,7 @@ with sync_playwright() as pw:
         b.get_by_role("button",name="My Projects",exact=True).click()
         b.get_by_role("button",name="Create New Project",exact=True).click()
         b.get_by_placeholder("e.g. Neuromuscular Adaptations to High-Intensity Interval Sprinting").fill("UAT browser-created synthetic project")
+        b.locator("select").filter(has=b.locator("option[value=\"Original quantitative research\"]")).select_option("Original quantitative research")
         b.get_by_role("button",name="Create Project Workspace").click()
         b.get_by_role("button",name="Dashboard - Idea & Title").click()
         expect(b.get_by_text("UAT browser-created synthetic project",exact=True).first).to_be_visible(timeout=20000)
@@ -1865,6 +1866,36 @@ with sync_playwright() as pw:
         stale_read=api(b,newid,"ai-ledger/inspect",{});check("changed saved scope holds earlier AI adoptions as historical and rejects stale candidate",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in stale_read["rows"]))
         b.set_viewport_size({"width":1400,"height":1000})
 
+        # The same genuinely browser-created project gains its first approved question and exact linked plan.
+        b.goto(BASE+"/#step-3",wait_until="domcontentloaded")
+        b.get_by_role("button",name="Add research question").click()
+        b.get_by_placeholder("Write the question your study will answer...").fill("What is the synthetic group score difference?")
+        for criterion in ["Feasible","Interesting","Novel","Ethical","Relevant"]:
+            b.get_by_label(criterion+" FINER score").fill("4")
+        b.get_by_role("button",name="Approve as researcher",exact=True).click()
+        qproject=await_saved_project(b,newid,lambda p:any(q.get("isApproved") and q.get("approvedByUid")=="uat-other-synthetic" for q in p.get("researchQuestions",[])))
+        qnew=next(q for q in qproject["researchQuestions"] if q.get("isApproved"));qid=qnew["id"]
+        b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
+        st=b.get_by_role("region",name="Governed statistics")
+        st.get_by_text("Create a researcher-draft statistical plan",exact=True).click()
+        expect(st.get_by_role("button",name="Save draft plan")).to_be_disabled()
+        st.get_by_label("Approved research question").select_option(qid)
+        st.get_by_label("Plan title").fill("Browser-created synthetic Welch plan")
+        st.get_by_label("Numeric outcome column").fill("score");st.get_by_label("Group column").fill("group")
+        st.get_by_role("button",name="Save draft plan").click()
+        pnew=await_saved_project(b,newid,lambda p:any(x.get("title")=="Browser-created synthetic Welch plan" for x in p.get("analysisPlans",[])))
+        plannew=next(x for x in pnew["analysisPlans"] if x.get("title")=="Browser-created synthetic Welch plan")
+        assert plannew["researchQuestionId"]==qid and plannew["researchQuestionSnapshot"]=={"question":qnew["question"],"approvalDate":qnew["approvalDate"],"approvedByUid":"uat-other-synthetic"}
+        st.get_by_label("Persisted analysis plan").select_option(plannew["id"])
+        rawcsv="score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B"
+        st.get_by_label("CSV file").set_input_files({"name":"blank-project-exact.csv","mimeType":"text/csv","buffer":rawcsv.encode()});st.get_by_label("Data origin").select_option("Synthetic");st.get_by_label("I confirm lawful use",exact=False).check();st.get_by_label("Dataset origin, measurement units and assumptions").fill("Explicit synthetic supplied score units; no generated observations.")
+        st.get_by_role("button",name="Save exact inputs").click();expect(st.get_by_text("Immutable input receipt")).to_be_visible(timeout=30000)
+        anid=st.get_by_label("Recover saved analysis ID").input_value();apnew=api(b,newid,"analysis/inspect",{"id":anid})["proposal"];assert apnew["datasetHash"]==hashlib.sha256(rawcsv.encode()).hexdigest() and apnew["rowCount"]==6
+        st.get_by_label("I reviewed exact saved dataset",exact=False).check();st.get_by_label("I assessed",exact=False).check();st.get_by_label("Approval rationale").fill("Explicit approval of exact synthetic linked plan and dataset.");st.get_by_role("button",name="Approve exact inputs").click();expect(st.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000)
+        st.get_by_role("button",name="Execute local test").click();expect(st.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
+        st.get_by_label("I reviewed exact numeric results",exact=False).check();st.get_by_label("Independent review rationale").fill("Exact computation independently checked for synthetic fixture.");st.get_by_role("button",name="Record review").click();expect(st.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
+        check("actual blank-created project owner question, exact linked draft plan, uploaded input approval, local result and review",True)
+        api(a,newid,"analysis/inspect",{"id":anid},403)
         b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         manual=b.get_by_role("region",name="Manual discovery search")
         manual.get_by_label("Search context").fill("Synthetic failed provider coverage")

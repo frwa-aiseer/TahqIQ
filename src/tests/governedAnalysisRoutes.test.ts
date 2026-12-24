@@ -15,6 +15,16 @@ function fixture(){
 }
 async function approved(){const f=fixture(),p=await f.propose();const request={id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Checked values and assumptions"};await approveAnalysis(f.ctx,request);return {...f,p,request};}
 describe("Bounded governed analysis",()=>{
+ it("binds new plans to the exact owner-approved question and holds stale or forged linkage",async()=>{
+  const f=fixture(),p=f.store.docs.get("projects/p1"),q={id:"rq-current",question:"What is the group difference?",approvalDate:"2026-01-01T00:00:00Z",approvedByUid:"owner",isApproved:true};
+  p.researchQuestions=[q];Object.assign(p.analysisPlans[0],{researchQuestionId:q.id,researchQuestionSnapshot:{question:q.question,approvalDate:q.approvalDate,approvedByUid:q.approvedByUid}});
+  const receipt=await f.propose();expect(receipt.plan.researchQuestionId).toBe(q.id);
+  f.store.docs.get("projects/p1").researchQuestions[0].question="Changed question";
+  await expect(f.propose()).rejects.toThrow(/selected approved research question changed/);
+  await expect(executeAnalysis(f.ctx,{id:receipt.id})).rejects.toThrow(/changed/);
+  f.store.docs.get("projects/p1").researchQuestions[0].question=q.question;f.store.docs.get("projects/p1").researchQuestions[0].isApproved=false;
+  await expect(f.propose()).rejects.toThrow(/not owner-approved/);
+ });
  it("executes known Welch result, deterministic replay and review separately, no project mutation",async()=>{
  const f=await approved();const pre=structuredClone(f.store.docs.get("projects/p1"));
  const a=await executeAnalysis(f.ctx,{id:f.p.id});expect(a.status).toBe("completed");const r=a.result as any;
