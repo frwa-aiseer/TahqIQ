@@ -691,6 +691,9 @@ with sync_playwright() as pw:
         check("actual outsider server private read denied",not b.evaluate(read_js,fid)["ok"])
         api(b,OWNER,"private-files",{"filename":"x.txt","mimeType":"text/plain","contentBase64":"YWJj"},403)
         api(a,OWNER,"private-files",{"filename":"x.txt","mimeType":"text/plain","contentBase64":"YWJj","downloadUrl":"fixture"},400)
+        api(a,OWNER,"private-files",{"filename":"oversized.txt","mimeType":"text/plain","contentBase64":base64.b64encode(b"x"*2049).decode()},413)
+        api(a,OWNER,"private-files",{"filename":"bad.pdf","mimeType":"application/pdf","contentBase64":"YWJj"},415)
+        check("actual configured private upload cap and malformed MIME fail before storage",True)
         # Direct client metadata access and new private object paths fail even for owner.
         direct_js="""async id=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/uat-owner-project/privateFiles/'+id,{headers:{Authorization:'Bearer '+await u.getIdToken()}});return r.status;}"""
         check("private metadata is not accessible through client Firestore",a.evaluate(direct_js,fid)==403)
@@ -700,6 +703,17 @@ with sync_playwright() as pw:
         legacy_js="""async()=>{const {readVerifiedProjectFile}=await import('/src/lib/storageService.ts');try{const x=await readVerifiedProjectFile('uat-owner-project','legacy-fixture');return {ok:true,text:new TextDecoder().decode(x.bytes),legacy:x.legacyTokenReviewRequired}}catch(e){return {ok:false,error:String(e)}}}"""
         check("legacy owner file preserved with review flag",a.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True})
         check("legacy outsider access denied",not b.evaluate(legacy_js)["ok"])
+        direct_legacy="""async()=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;const headers={Authorization:'Bearer '+await u.getIdToken()};const base='http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/'+encodeURIComponent('projects/uat-owner-project/files/legacy-fixture_fixture.txt');const object=await fetch(base+'?alt=media',{headers});const meta=await fetch(base,{headers});const firestore=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/uat-owner-project/files/legacy-fixture',{headers});const wrong=await fetch(base+'?alt=media&token=wrong-synthetic-token');const known=await fetch(base+'?alt=media&token=00000000-0000-4000-8000-000000000021');return {object:object.status,meta:meta.status,firestore:firestore.status,wrong:wrong.status,known:known.status}}"""
+        for page in [a,b]:
+            probe=page.evaluate(direct_legacy)
+            assert all(probe[k] in [401,403] for k in ["object","meta","firestore","wrong"]),(probe)
+            assert probe["known"] in [200,401,403],probe
+            print("Synthetic historical bearer probe status (not live Firebase):",probe["known"],flush=True)
+        check("actual even authorized owner raw legacy object and metadata denied; wrong bearer denied, known historical token behavior measured",True)
+        scoped_legacy="""async project=>{const {readVerifiedProjectFile}=await import('/src/lib/storageService.ts');try{const x=await readVerifiedProjectFile(project,'legacy-fixture');return {ok:true,text:new TextDecoder().decode(x.bytes)}}catch(e){return {ok:false}}}"""
+        check("actual two projects same ID resolves exact scoped bytes and existing Reviewer retains legitimate access; outsider denied",b.evaluate(scoped_legacy,OTHER)=={"ok":True,"text":"Other project synthetic legacy fixture"} and a.evaluate(scoped_legacy,OTHER)=={"ok":True,"text":"Other project synthetic legacy fixture"} and a.evaluate(scoped_legacy,OWNER)=={"ok":True,"text":"Legacy synthetic fixture"} and not b.evaluate(scoped_legacy,OWNER)["ok"])
+        check("actual existing Reviewer can read scoped legacy bytes, not another project",b.evaluate(scoped_legacy,REVIEW)=={"ok":True,"text":"Reviewer scoped synthetic legacy fixture"} and not b.evaluate(scoped_legacy,OWNER)["ok"])
+
         # Fixture-only Admin emulator grants existing B coauthor scope after earlier outsider tests.
         # This is not a production invite or role change; exact role and identity verified by server.
         from urllib.request import Request, urlopen
@@ -710,6 +724,7 @@ with sync_playwright() as pw:
         fields["members"]["mapValue"]["fields"]["uat-other-synthetic"]={"stringValue":"Co-author"}
         fields["memberList"]["arrayValue"]["values"].append({"mapValue":{"fields":{k:{"stringValue":v} for k,v in {"uid":"uat-other-synthetic","email":"uat-other@example.invalid","displayName":"UAT Other Synthetic","role":"Co-author","joinedAt":"2026-01-01T00:00:00Z"}.items()}}})
         with urlopen(Request(project_url+"?"+urlencode([("updateMask.fieldPaths","members"),("updateMask.fieldPaths","memberList")]),headers={**admin,"Content-Type":"application/json"},data=json.dumps({"fields":{"members":fields["members"],"memberList":fields["memberList"]}}).encode(),method="PATCH"),timeout=10) as r: assert r.status==200
+        check("actual authorized coauthor legacy bytes via server, private owner-only remains denied",b.evaluate(legacy_js)=={"ok":True,"text":"Legacy synthetic fixture","legacy":True} and not b.evaluate(read_js,fid)["ok"])
         # Recover real package ID from previous actual browser workflow.
         package_id=pub.get_by_label("Recover review package ID").input_value()
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded")

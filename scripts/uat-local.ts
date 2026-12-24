@@ -25,6 +25,8 @@ import {PrivacyAwareTaskRouter} from "../src/server/privacyTaskRouter";
 import {createModelRouterFromEnv} from "../src/server/modelRouter";
 assertLocalEmulatorEnvironment(process.env);
 if(process.env.NODE_ENV!=="test"||process.env.VITE_TEHQIQ_LOCAL_EMULATORS!=="1"||process.env.VITE_FIREBASE_PROJECT_ID!=="demo-tehqiq")throw Error("Exact test and demo client mode required.");
+// Explicit test-only deployment size policy; production configuration is untouched.
+process.env.TEHQIQ_PRIVATE_FILE_MAX_BYTES="2048";
 const app=getApps()[0]||initializeApp({projectId:"demo-tehqiq"}),auth=getAuth(app),db=getFirestore(app);
 const owner={uid:"uat-owner-synthetic",email:"uat-owner@example.invalid",password:"Synthetic-test-password-2026",displayName:"UAT Owner",emailVerified:true};
 const other={uid:"uat-other-synthetic",email:"uat-other@example.invalid",password:"Synthetic-test-password-2026",displayName:"UAT Other",emailVerified:true};
@@ -47,8 +49,13 @@ sealed.trustedTransitionIntegrity.digest=hashPrivilegedState(sealed);
 await db.doc("projects/uat-concurrency-project").set(sealed);
 const bucket=getStorage(app).bucket("demo-tehqiq.appspot.com");
 const legacyBytes=Buffer.from("Legacy synthetic fixture"),legacyHash=createHash("sha256").update(legacyBytes).digest("hex"),legacyPath="projects/uat-owner-project/files/legacy-fixture_fixture.txt";
-await bucket.file(legacyPath).save(legacyBytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId:"uat-owner-project",uploaderUid:owner.uid,sha256:legacyHash,provenance:"Researcher Upload"}}});
+await bucket.file(legacyPath).save(legacyBytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId:"uat-owner-project",uploaderUid:owner.uid,sha256:legacyHash,provenance:"Researcher Upload",firebaseStorageDownloadTokens:"00000000-0000-4000-8000-000000000021"}}});
 await db.doc("projects/uat-owner-project/files/legacy-fixture").set({id:"legacy-fixture",projectId:"uat-owner-project",storagePath:legacyPath,sha256:legacyHash,sizeBytes:legacyBytes.length,uploadedByUid:owner.uid,downloadUrl:"https://example.invalid/?token=historical-fixture"});
+for(const [projectId,uid,content] of [["uat-other-project",other.uid,"Other project synthetic legacy fixture"],["uat-review-project",owner.uid,"Reviewer scoped synthetic legacy fixture"]]){
+ const bytes=Buffer.from(content),hash=createHash("sha256").update(bytes).digest("hex"),path="projects/"+projectId+"/files/legacy-fixture_fixture.txt";
+ await bucket.file(path).save(bytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId,uploaderUid:uid,sha256:hash,provenance:"Researcher Upload"}}});
+ await db.doc("projects/"+projectId+"/files/legacy-fixture").set({id:"legacy-fixture",projectId,storagePath:path,sha256:hash,sizeBytes:bytes.length,uploadedByUid:uid,accessMode:"Authenticated SDK"});
+}
 console.log("UAT seeded exactly two synthetic emulator accounts and four projects.");
 let modelCalls=0,retrievalCalls=0,registryCalls=0,suggestionCalls=0;
 const model="uat-fixture-local",provider:AiProvider={id:"gemini",generate:async request=>{modelCalls++;if(request.contents.includes('"maxResultsPerProvider":1'))return {text:"malformed synthetic fixture output",modelVersion:model,usage:{promptTokens:100,outputTokens:4,totalTokens:104}};const systematic=request.contents.includes("synthetic review screening");return {text:JSON.stringify({concepts:[{concept:systematic?"synthetic review screening":"crop irrigation",synonyms:systematic?["review process"]:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:["experimental field"],exclusionConcepts:[],ambiguities:[]}),modelVersion:model,usage:{promptTokens:100,outputTokens:40,totalTokens:140}};}};
@@ -87,8 +94,24 @@ try{
  const f=files.docs[0].data(),audit=await db.collection("projects/uat-owner-project/privateFileAudits").get();
  if(audit.size!==2||Object.keys(f).some(k=>/url|token/i.test(k)))throw Error("Private audit or metadata invalid.");
  const [meta]=await bucket.file(f.storagePath,{generation:f.generation}).getMetadata();
- if(meta.metadata?.firebaseStorageDownloadTokens||(meta as any).downloadTokens)throw Error("Emulator private object token detected.");
+ if(Object.hasOwn(meta.metadata||{},"firebaseStorageDownloadTokens")||Object.hasOwn(meta,"downloadTokens"))throw Error("Emulator private object token detected.");
  console.log("Actual Admin GCS emulator object metadata without download-token field; two immutable private audits. Production target bucket not verified.");
+ const legacyAudits=await db.collection("projects/uat-owner-project/legacyFileAudits").get();
+ if(legacyAudits.size!==3||legacyAudits.docs.some(d=>Object.keys(d.data()).some(k=>/url|path|generation/i.test(k))))throw Error("Legacy safe access audit mismatch.");
+ const [legacyMeta]=await bucket.file(legacyPath).getMetadata();
+ console.log("Synthetic historical bearer-token metadata field present:",Object.hasOwn(legacyMeta.metadata||{},"firebaseStorageDownloadTokens"));
+ // Clean only this synthetic fixture's deliberately seeded historical bearer field.
+ // This tests emulator behavior, never an actual target bucket or historical user token.
+ const legacyUrl="http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/"+encodeURIComponent(legacyPath)+"?alt=media&token=00000000-0000-4000-8000-000000000021";
+ const before=await fetch(legacyUrl);await before.arrayBuffer();
+ if(before.status!==200)throw Error("Synthetic historical bearer bypass was not reproduced.");
+ await bucket.file(legacyPath).setMetadata({metadata:{...legacyMeta.metadata,firebaseStorageDownloadTokens:null} as any});
+ const after=await fetch(legacyUrl);await after.arrayBuffer();
+ const [postMeta]=await bucket.file(legacyPath).getMetadata(),[postBytes]=await bucket.file(legacyPath).download();
+ if(!postBytes.equals(legacyBytes)||postMeta.generation!==legacyMeta.generation)throw Error("Synthetic token lifecycle unexpectedly changed file bytes/generation.");
+ console.log("Synthetic historical bearer lifecycle before/after metadata removal:",before.status,after.status,"; original bytes/generation preserved. Actual target Firebase bucket remains unverified.");
+
+
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}; no real provider requests.`);
  }
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>localFixture.close(()=>resolve()));await db.terminate();await deleteApp(app);}

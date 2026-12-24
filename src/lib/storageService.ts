@@ -1,6 +1,4 @@
 import { firebaseStatus, getFirebaseServices } from "./firebase";
-import { getBytes, ref } from "firebase/storage";
-import { doc, getDoc } from "firebase/firestore";
 import {authenticatedProjectFetch} from "./authenticatedFetch";
 import { hydrateProjectResearchArtifacts } from "./researchArtifacts";
 
@@ -83,27 +81,27 @@ export function loadProjectFromLocalStorage(projectId: string): any | null {
 }
 
 
-/** Authenticated SDK read through Storage rules, never a bearer download URL. */
-export async function readProjectFileBytes(projectId:string,storagePath:string):Promise<Uint8Array>{
- if(!/^[a-zA-Z0-9_-]{1,200}$/.test(projectId)||!storagePath.startsWith(`projects/${projectId}/files/`)||!storagePath.slice(`projects/${projectId}/files/`.length)||storagePath.slice(`projects/${projectId}/files/`.length).includes("/"))throw Error("Exact project-scoped Storage file path required.");
- const {storage}=getFirebaseServices();
- return new Uint8Array(await getBytes(ref(storage,storagePath),25*1024*1024));
+/** Legacy raw paths are intentionally no longer usable. Resolve exact file identity server-side. */
+export async function readProjectFileBytes(_projectId:string,_storagePath:string):Promise<Uint8Array>{
+ throw Error("Legacy raw storage paths are unavailable. Use the authenticated file-ID read.");
 }
-
-/** Never return a historical bearer URL. Its existence requires administrator review. */
+const LEGACY_LIMIT=25*1024*1024;
+async function readLegacyReceipt(projectId:string,fileId:string){
+ if(!exactId(projectId)||!exactId(fileId))throw Error("Exact project/file IDs required.");
+ const response=await authenticatedProjectFetch(`/api/projects/${projectId}/legacy-files/${fileId}`,projectId);
+ if(!response.ok)throw Error("Authenticated legacy file access unavailable.");
+ const body=await response.json(),meta=body.receipt;
+ if(!meta||Object.keys(meta).sort().join("|")!=="accessMode|id|legacyTokenReviewRequired|projectId|sha256|sizeBytes"||meta.projectId!==projectId||meta.id!==fileId||meta.accessMode!=="Authenticated Server"||typeof meta.legacyTokenReviewRequired!=="boolean"||!Number.isSafeInteger(meta.sizeBytes)||meta.sizeBytes<1||meta.sizeBytes>LEGACY_LIMIT||!/^[a-f0-9]{64}$/.test(meta.sha256)||typeof body.contentBase64!=="string"||body.contentBase64.length>Math.ceil(LEGACY_LIMIT/3)*4)throw Error("Legacy file receipt identity invalid.");
+ const bytes=Uint8Array.from(atob(body.contentBase64),c=>c.charCodeAt(0));
+ if(bytes.length!==meta.sizeBytes||await digestBytes(bytes)!==meta.sha256)throw Error("Legacy file integrity mismatch.");
+ return {meta,bytes};
+}
+/** No raw historical record, storage path, or bearer token ever returned. */
 export async function inspectProjectFileAccess(projectId:string,fileId:string){
- if(!/^[a-zA-Z0-9_-]{1,200}$/.test(projectId)||!/^[a-zA-Z0-9_-]{1,200}$/.test(fileId))throw Error("Exact project/file IDs required.");
- const {db}=getFirebaseServices();
- const snapshot=await getDoc(doc(db,"projects",projectId,"files",fileId));
- if(!snapshot.exists())throw Error("File record not found.");
- const meta=snapshot.data();
- if(meta.projectId!==projectId||meta.id!==fileId||typeof meta.storagePath!=="string"||!meta.storagePath.startsWith(`projects/${projectId}/files/${fileId}_`)||!/^[a-f0-9]{64}$/.test(meta.sha256))throw Error("File record identity invalid.");
- return {storagePath:meta.storagePath,sha256:meta.sha256,sizeBytes:meta.sizeBytes,legacyTokenReviewRequired:Object.prototype.hasOwnProperty.call(meta,"downloadUrl")||meta.accessMode!=="Authenticated SDK"};
+ const {meta}=await readLegacyReceipt(projectId,fileId);
+ return {sha256:meta.sha256,sizeBytes:meta.sizeBytes,legacyTokenReviewRequired:meta.legacyTokenReviewRequired};
 }
 export async function readVerifiedProjectFile(projectId:string,fileId:string){
- const meta=await inspectProjectFileAccess(projectId,fileId);
- const bytes=await readProjectFileBytes(projectId,meta.storagePath);
- const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes).buffer)),b=>b.toString(16).padStart(2,"0")).join("");
- if(digest!==meta.sha256||bytes.length!==meta.sizeBytes)throw Error("File checksum or size mismatch.");
+ const {meta,bytes}=await readLegacyReceipt(projectId,fileId);
  return {bytes,legacyTokenReviewRequired:meta.legacyTokenReviewRequired};
 }

@@ -3,12 +3,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  assertSucceeds,
   initializeTestEnvironment,
   RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import { doc, setDoc } from "firebase/firestore";
-import { deleteObject, getBytes, ref, uploadBytes } from "firebase/storage";
+import { deleteObject, getBytes, getDownloadURL, getMetadata, ref, uploadBytes, updateMetadata } from "firebase/storage";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const emulatorHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
@@ -74,7 +73,7 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
 
   afterAll(async () => testEnv?.cleanup());
 
-  it("preserves authenticated legacy read, rejects direct writes including private path", async () => {
+  it("denies even member direct legacy reads, metadata and download URL; all bytes server-mediated", async () => {
     const storage = testEnv.authenticatedContext(memberUid).storage(storageBucket);
     const fileRef = ref(storage, "projects/project-a/files/authorized.csv");
 
@@ -82,7 +81,12 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
     await expectStorageDenied(uploadBytes(fileRef,new Uint8Array([9]),metadata("project-a",memberUid)));
     await expectStorageDenied(getBytes(ref(storage,"private-project-files/project-a/private")));
     await expectStorageDenied(uploadBytes(ref(storage,"private-project-files/project-a/new"),new Uint8Array([1]),metadata("project-a",memberUid)));
-    await assertSucceeds(getBytes(fileRef));
+    await expectStorageDenied(getBytes(fileRef));
+    await expectStorageDenied(getMetadata(fileRef));
+    await expectStorageDenied(getDownloadURL(fileRef));
+    const owner=testEnv.authenticatedContext(ownerUid).storage(storageBucket);
+    await expectStorageDenied(getDownloadURL(ref(owner,"projects/project-a/files/authorized.csv")));
+    await expectStorageDenied(getMetadata(ref(owner,"private-project-files/project-a/private")));
   });
 
   it("denies unauthenticated reads and writes", async () => {
@@ -154,7 +158,7 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
     );
   });
 
-  it("enforces the centralized 25 MiB size limit", async () => {
+  it("rejects oversized direct client write (all direct writes denied; server size policy tested separately)", async () => {
     const storage = testEnv.authenticatedContext(ownerUid).storage(storageBucket);
     await expectStorageDenied(
       uploadBytes(
@@ -171,6 +175,7 @@ describeWithStorageEmulator("Cloud Storage project isolation rules", () => {
     await testEnv.withSecurityRulesDisabled(async ctx=>{await uploadBytes(ref(ctx.storage(storageBucket),"projects/project-a/files/locked.csv"),new Uint8Array([1]),metadata("project-a",ownerUid,{locked:"true"}));});
     await expectStorageDenied(uploadBytes(lockedRef, new Uint8Array([2]), metadata("project-a", ownerUid)));
     await expectStorageDenied(deleteObject(lockedRef));
+    await expectStorageDenied(updateMetadata(lockedRef,{customMetadata:{locked:"false"}}));
   });
 
   it("denies access outside the project-scoped file namespace", async () => {

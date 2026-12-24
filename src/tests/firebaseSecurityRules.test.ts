@@ -65,8 +65,8 @@ describe('Firebase Security Rules Verification Tests', () => {
       expect(rulesContent).toMatch(/match \/stateTransitions\/\{transitionId\}[\s\S]*?allow create,\s*update,\s*delete:\s*if false;/);
     });
 
-    it('denies legacy file deletion and direct private file access', () => {
-      expect(rulesContent).toMatch(/match \/files\/\{fileId\}[\s\S]*?allow delete:\s*if false/);
+    it('denies all direct legacy and private file access', () => {
+      expect(rulesContent).toMatch(/match \/files\/\{fileId\}[\s\S]*?allow read,\s*write:\s*if false/);
     });
   });
 

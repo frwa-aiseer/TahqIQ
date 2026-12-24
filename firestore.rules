@@ -126,13 +126,11 @@ service cloud.firestore {
       
       match /privateFiles/{fileId} { allow read, write: if false; }
       match /privateFileAudits/{auditId} { allow read, write: if false; }
+      match /legacyFileAudits/{auditId} { allow read, write: if false; }
 
-      match /files/{fileId} {
-        allow read: if isMember(get(/databases/$(database)/documents/projects/$(projectId)).data);
-        // Historical file records remain readable by members, but no client write can create a bearer URL.
-        allow create, update: if false;
-        allow delete: if false;
-      }
+      // Historical records can contain bearer URLs. Only the authenticated
+      // server can read them and return sanitized verified bytes.
+      match /files/{fileId} { allow read, write: if false; }
     }
   }
 }

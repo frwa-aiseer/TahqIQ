@@ -15,7 +15,7 @@ import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
-import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFile} from "./src/server/privateProjectFiles";
+import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFile,readLegacyProjectFile} from "./src/server/privateProjectFiles";
 import {assertLocalEmulatorEnvironment} from "./src/server/localEmulatorPolicy";
 import {pathToFileURL} from "node:url";
 import type {LiteratureRetrievalAgentOptions} from "./src/lib/literatureRetrievalAgent";
@@ -106,7 +106,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|ai-ledger\/inspect$|agent-runtime\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -269,6 +269,10 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   });
   app.get("/api/projects/:projectId/private-files/:fileId",protectedProjectRoute(["Owner"],2048,true),async(request,res)=>{
     try{const {db,bucket}=privateFileServices();const result=await readPrivateFile((request as AuthenticatedProjectRequest).projectAuth!,request.params.fileId,db,bucket);res.set("Cache-Control","no-store").set("X-Content-Type-Options","nosniff").json({receipt:result.receipt,contentBase64:result.bytes.toString("base64")});}catch(e){privateFileFailure(res,e);}
+  });
+
+  app.get("/api/projects/:projectId/legacy-files/:fileId",protectedProjectRoute(ALL_PROJECT_ROLES,2048,true),async(request,res)=>{
+    try{const {db,bucket}=privateFileServices();const result=await readLegacyProjectFile((request as AuthenticatedProjectRequest).projectAuth!,request.params.fileId,db,bucket);res.set("Cache-Control","no-store").set("X-Content-Type-Options","nosniff").json({receipt:result.receipt,contentBase64:result.bytes.toString("base64")});}catch(e){privateFileFailure(res,e);}
   });
 
   // Trusted, append-only privileged audit path. Actor and timestamp are never accepted from the client.

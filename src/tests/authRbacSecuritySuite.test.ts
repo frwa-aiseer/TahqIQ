@@ -59,8 +59,8 @@ describe("TQ-VSC-086 authentication/RBAC/security regression suite", () => {
     expect(firestore).toContain("allow read: if isMember(resource.data);");
     expect(firestore).toContain("request.resource.data.members == resource.data.members");
     expect(firestore).toContain("allow update, delete: if false;");
-    expect(storage).toContain("allow read: if isProjectMember(projectId);");
-    expect(storage).toContain("existingArtifactIsUnlocked()");
+    expect(storage).toContain("match /projects/{projectId}/files/{fileId} { allow read, write: if false; }");
+    expect(storage).toContain("match /private-project-files/{projectId}/{fileId} { allow read, write: if false; }");
     expect(storage).toContain("match /{allPaths=**}");
   });
 
