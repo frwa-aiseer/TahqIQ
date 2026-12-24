@@ -143,7 +143,7 @@ def verify_review_archive(path,mode,selected=False):
         assert len(manifest["selectedSections"])==len(exact_sections)==6
         ledger=[]
         for sec,para in zip(manifest["selectedSections"],exact_sections):
-            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(4 if sec["kind"] in ("Abstract","Discussion","Conclusion") else 3 if mode=="quantitative" and sec["kind"]=="Results" else 1)
+            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(6 if sec["kind"] in ("Abstract","Discussion","Conclusion") else 5 if mode=="quantitative" and sec["kind"]=="Results" else 1)
             assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
             raw=(para.text or "").encode("utf-16-le")
             ids=set()
@@ -178,6 +178,11 @@ def verify_review_archive(path,mode,selected=False):
                     current=prior
                 assert current["sourceType"]==record["originSourceType"]
                 traced.append(record)
+        if mode=="quantitative":
+            known=[r for r in ledger if r.get("fieldPath")=="numericResults.meanDifference"]
+            assert known and all(r["unit"]=="points" and r["unitBasis"]=="Researcher-reported" and len(r["unitDeclarationDigest"])==64 and r["unitInputs"]==[{"variableName":"score","unit":"points"}] for r in known)
+            assert any(x.get("fieldPath")=="numericResults.meanDifference" and x.get("unitBasis")=="Researcher-reported" and x["unit"]=="points" and x.get("unitDeclarationDigest")==known[0]["unitDeclarationDigest"] for x in traced)
+            check("actual reported unit declaration linked to exact reviewed numeric Results and transitive manuscript fields",True)
         if mode=="quantitative":
             assert any(x["originSourceType"]=="ANALYSIS_OUTPUT" and x.get("fieldPath") and x["verificationState"]=="Verified" for x in traced)
             assert any(x["originSourceType"]=="ANALYSIS_OUTPUT" and len(x["transitiveChain"])>=2 for x in traced)
@@ -818,8 +823,14 @@ with sync_playwright() as pw:
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         stats=a.get_by_role("region",name="Governed statistics");csv="score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B";stats.get_by_label("Persisted analysis plan").select_option("plan-uat")
         api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"absent.csv","csv":"","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"No input rows; do not invent data."},400)
+        stats.get_by_label("Reported unit for score",exact=True).fill("points")
+        stats.get_by_label("I confirm these are exactly the original reported unit labels",exact=False).check()
         stats.get_by_label("CSV file").set_input_files({"name":"uat-fixture.csv","mimeType":"text/csv","buffer":csv.encode()});stats.get_by_label("Data origin").select_option("Synthetic");stats.get_by_label("I confirm lawful use",exact=False).check();stats.get_by_label("Dataset origin, measurement units and assumptions").fill("Synthetic arbitrary score units for fixture analysis");stats.get_by_role("button",name="Save exact inputs").click();expect(stats.get_by_text("Immutable input receipt")).to_be_visible(timeout=30000)
         aid=stats.get_by_label("Recover saved analysis ID").input_value();an=api(a,OWNER,"analysis/inspect",{"id":aid})["proposal"];assert an["datasetHash"]==hashlib.sha256(csv.encode()).hexdigest() and an["rowCount"]==6 and an["dataKind"]=="Synthetic"
+        assert an["unitDeclaration"]["columns"]==[{"variableName":"score","unit":"points"}] and len(an["unitDeclarationDigest"])==64
+        api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic missing unit acknowledgement."},403)
+        api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic wrong unit digest.","unitDeclarationDigest":"f"*64,"confirmedReportedUnits":True},403)
+
         stats.get_by_label("I reviewed exact saved dataset",exact=False).check();stats.get_by_label("I assessed",exact=False).check();stats.get_by_label("Approval rationale").fill("Synthetic exact inputs and assumptions reviewed");stats.get_by_role("button",name="Approve exact inputs").click();expect(stats.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000);stats.get_by_role("button",name="Execute local test").click();expect(stats.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
         ar=api(a,OWNER,"analysis/execute",{"id":aid});check("real local Welch fixture numerical result exact actual upload hash, no fallback rows",ar["replayed"] and abs(ar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9 and ar["result"]["rawObservationCount"]==6 and ar["result"]["datasetHash"]==an["datasetHash"] and ar["result"]["dataKind"]=="Synthetic" and ar["result"]["assumptionChecks"][-1]["met"] is True)
         stats.get_by_label("I reviewed exact numeric results",exact=False).check();stats.get_by_label("Independent review rationale").fill("Synthetic result explicitly reviewed");stats.get_by_role("button",name="Record review").click();expect(stats.get_by_text("Review: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
@@ -1155,7 +1166,8 @@ with sync_playwright() as pw:
                 assert record["analysisRunId"]==ar["id"] and record["algorithmVersion"]==ar["result"]["engineVersion"]
                 assert record["value"]==ar["result"]["numericResults"][record["fieldPath"].split(".")[1]]
                 assert record["datasetHash"]==ar["result"]["datasetHash"] and record["planHash"]==ar["result"]["planHash"]
-            assert table["numericProvenance"][0]["unit"]=="Input outcome units; physical unit not independently established"
+            assert table["numericProvenance"][0]["unit"]=="points" and table["numericProvenance"][0]["unitBasis"]=="Researcher-reported" and table["numericProvenance"][0]["unitDeclarationDigest"]==an["unitDeclarationDigest"]
+            assert next(r for r in table["numericProvenance"] if r["fieldPath"]=="numericResults.n1")["unitBasis"]=="Method-defined"
         api(a,OWNER,"publication/visual-review",{**vb,"unit":"invented volts"},403)
         check("actual table/caption exact field, dataset, plan, method and unit provenance; forged field denied",True)
         check("actual reviewed numerical summary and SVG hashes, exact archive, prior unreviewed and outsider denied",True)
@@ -1223,6 +1235,11 @@ with sync_playwright() as pw:
             ("plan-linear-uat","y,x\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8","slope",1.8214285714285714,.00011154473548546526,"ordinary least squares"),
             ("plan-logistic-uat","y,x\n0,0\n0,1\n1,2\n0,3\n1,4\n1,5\n0,6\n1,7","slope",.4332014766600124,.2478375309823757,"binary logistic regression")]:
             stats.get_by_label("Persisted analysis plan").select_option(planid)
+            if planid=="plan-paired-uat":
+                api(a,OWNER,"analysis/propose",{"planId":planid,"filename":"bad-units.csv","csv":csv,"dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic different matched units denied.","measurementUnits":[{"variableName":"first","unit":"kg"},{"variableName":"second","unit":"g"}],"confirmedReportedUnits":True},400)
+                stats.get_by_label("Reported unit for first",exact=True).fill("mm")
+                stats.get_by_label("Reported unit for second",exact=True).fill("mm")
+                stats.get_by_label("I confirm these are exactly the original reported unit labels",exact=False).check()
             stats.get_by_label("CSV file").set_input_files({"name":planid+".csv","mimeType":"text/csv","buffer":csv.encode()})
             stats.get_by_label("Data origin").select_option("Synthetic")
             stats.get_by_label("I confirm lawful use",exact=False).check()
@@ -1311,7 +1328,7 @@ with sync_playwright() as pw:
             with a.expect_download(timeout=30000) as item:panel.get_by_role("button",name="Download review manifest (.json)").click()
             file=OUT/("named-methods-manifest-"+str(group_id)+".json");item.value.save_as(str(file))
             downloaded=json.loads(file.read_bytes());assert hashlib.sha256(file.read_bytes()).hexdigest()==result_pkg["package"]["manifestSha256"] and downloaded["publicationReady"] is False
-            section=downloaded["selectedSections"][0];evidence=section["numericEvidence"];assert evidence["schemaVersion"]==3 and len(section["evidenceLinks"])==4
+            section=downloaded["selectedSections"][0];evidence=section["numericEvidence"];assert evidence["schemaVersion"]==5 and len(section["evidenceLinks"])==4
             raw=d["draft"]["text"].encode("utf-16-le")
             for c in chosen:
                 records=[x for x in evidence["records"] if x["analysisRunId"]==c["run"]]
@@ -1327,6 +1344,12 @@ with sync_playwright() as pw:
                     if record["fieldPath"]=="parameters.interval":value=float(value.split("%")[0])
                     if record["fieldPath"] in ["parameters.event","parameters.nonEvent"]:value=int(value)
                     assert record["value"]==value and record["verificationState"]=="Verified" and record["receiptDigest"]==c["resultHash"] and record["planHash"]==c["wording"]["planHash"] and record["datasetHash"]==c["wording"]["datasetHash"] and record["measure"] and record["unit"],c["plan"]
+                if c["plan"]=="plan-paired-uat":
+                    paired_diff=next(x for x in records if x.get("fieldPath")=="numericResults.meanDifference")
+                    assert paired_diff["unit"]=="mm" and paired_diff["unitBasis"]=="Researcher-reported" and len(paired_diff["unitInputs"])==2
+                if c["plan"]=="plan-linear-uat":
+                    slope=next(x for x in records if x.get("fieldPath")=="numericResults.coefficients.slope.estimate")
+                    assert slope["unitBasis"]=="Unknown" and "not independently established" in slope["unit"]
                 check("actual review-only downloaded manifest exact named numeric field and current receipt mapping "+c["plan"],True)
             api(b,OWNER,"publication/export",body,403)
             if previous:api(a,OWNER,"publication/export",previous,403)

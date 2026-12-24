@@ -1,3 +1,4 @@
+import {buildReportedUnitDeclaration,reportedUnitSummary,type UnitDeclaration} from "../lib/governedMeasurementUnits";
 import {isEmpiricalResultsSection} from "../lib/governedScientificText";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
@@ -67,49 +68,59 @@ function parse(csv:string,plan:AnalysisPlan){
  if(method===BOOTSTRAP_METHOD&&(!validateBootstrapSettings(plan.bootstrapSimulation)||plan.bootstrapSimulation.replicates*records.length>2_000_000))return fail("Bootstrap workload exceeds 2 million draws or invalid settings.");
  return records;
 }
-type Receipt={id:string;projectId:string;actorUid:string;actorEmail:string;createdAt:string;filename:string;csv:string;datasetHash:string;plan:AnalysisPlan;planHash:string;dataKind:"Synthetic"|"Researcher-deidentified";sensitivity:unknown;rationale:string;version:string};
+type Receipt={id:string;projectId:string;actorUid:string;actorEmail:string;createdAt:string;filename:string;csv:string;datasetHash:string;plan:AnalysisPlan;planHash:string;dataKind:"Synthetic"|"Researcher-deidentified";sensitivity:unknown;rationale:string;version:string;unitDeclaration?:UnitDeclaration;unitDeclarationDigest?:string};
 async function load(ctx:Context,tx:WorkflowTransaction,id:string,historyOnly=false){
  const p=await project(ctx,tx),raw=await tx.get(receiptPath(ctx,id));
  if(!obj(raw)||raw.id!==id||raw.projectId!==ctx.projectId||raw.actorUid!==ctx.actor.uid||raw.actorEmail!==ctx.actor.email||typeof raw.csv!=="string"||raw.datasetHash!==sha(raw.csv)||typeof raw.version!=="string"||!obj(raw.plan)||raw.planHash!==digest(raw.plan))return fail("Immutable dataset/plan receipt missing or invalid.");
  const receipt=raw as unknown as Receipt;
  if(receipt.version!==LEGACY_VERSION&&receipt.version!==methodVersion(receipt.plan))return fail("Unsupported receipt algorithm version.");
- const expectedId="analysis-"+digest({...(receipt.version===LEGACY_VERSION?{}:{version:receipt.version}),projectId:ctx.projectId,actorUid:ctx.actor.uid,datasetHash:receipt.datasetHash,planHash:receipt.planHash,dataKind:receipt.dataKind,sensitivity:receipt.sensitivity,filename:receipt.filename,rationale:receipt.rationale}).slice(0,48);
+ if(receipt.unitDeclaration!==undefined||receipt.unitDeclarationDigest!==undefined){
+  if(receipt.version===LEGACY_VERSION||!receipt.unitDeclaration||typeof receipt.unitDeclarationDigest!=="string")return fail("Immutable reported unit receipt incomplete.");
+  let expected:UnitDeclaration;try{expected=buildReportedUnitDeclaration(receipt.plan,methodId(receipt.plan),receipt.unitDeclaration.columns);}catch{return fail("Immutable reported unit declaration invalid.");}
+  if(digest(expected)!==receipt.unitDeclarationDigest||digest(receipt.unitDeclaration)!==receipt.unitDeclarationDigest)return fail("Immutable reported unit declaration digest mismatch.");
+ }
+ const expectedId="analysis-"+digest({...(receipt.version===LEGACY_VERSION?{}:{version:receipt.version}),projectId:ctx.projectId,actorUid:ctx.actor.uid,datasetHash:receipt.datasetHash,planHash:receipt.planHash,dataKind:receipt.dataKind,sensitivity:receipt.sensitivity,filename:receipt.filename,rationale:receipt.rationale,...(receipt.unitDeclarationDigest?{unitDeclarationDigest:receipt.unitDeclarationDigest}:{})}).slice(0,48);
  if(expectedId!==id)return fail("Immutable receipt identity mismatch.");
  let current=false;try{current=digest(planFrom(p,receipt.plan.id))===receipt.planHash&&(p.dataSensitivity??null)===receipt.sensitivity;}catch{/* historical receipt may outlive plan */}
  if(!historyOnly&&(!current||receipt.version===LEGACY_VERSION))return fail("Current saved plan or project classification changed, or legacy algorithm superseded; create a new proposal.");
  return {receipt,p,current:current&&receipt.version!==LEGACY_VERSION};
 }
 export async function proposeAnalysis(ctx:Context,body:unknown){
- if(!exact(body,["planId","filename","csv","dataKind","confirmedDeidentified","rationale"])||!bounded(body.planId)||!bounded(body.filename)||!String(body.filename).toLowerCase().endsWith(".csv")||typeof body.csv!=="string"||!["Synthetic","Researcher-deidentified"].includes(String(body.dataKind))||body.confirmedDeidentified!==true||!bounded(body.rationale,2000))return fail("CSV, saved plan, explicit deidentification and provenance rationale required.","INVALID_OPERATION_REQUEST");
+ const extended=exact(body,["planId","filename","csv","dataKind","confirmedDeidentified","rationale","measurementUnits","confirmedReportedUnits"]);
+ if((!extended&&!exact(body,["planId","filename","csv","dataKind","confirmedDeidentified","rationale"]))||extended&&body.confirmedReportedUnits!==true||!bounded(body.planId)||!bounded(body.filename)||!String(body.filename).toLowerCase().endsWith(".csv")||typeof body.csv!=="string"||!["Synthetic","Researcher-deidentified"].includes(String(body.dataKind))||body.confirmedDeidentified!==true||!bounded(body.rationale,2000))return fail("CSV, saved plan, explicit deidentification and provenance rationale required.","INVALID_OPERATION_REQUEST");
  return requireStore(ctx).transaction(async tx=>{
  const p=await project(ctx,tx),plan=planFrom(p,body.planId),csv=body.csv as string,rows=parse(csv,plan),datasetHash=sha(csv),planHash=digest(plan);
  const version=methodVersion(plan);
- const id="analysis-"+digest({version,projectId:ctx.projectId,actorUid:ctx.actor.uid,datasetHash,planHash,dataKind:body.dataKind,sensitivity:p.dataSensitivity??null,filename:body.filename,rationale:body.rationale}).slice(0,48);
- const receipt:Receipt={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,createdAt:new Date().toISOString(),filename:body.filename as string,csv,datasetHash,plan,planHash,dataKind:body.dataKind as Receipt["dataKind"],sensitivity:p.dataSensitivity??null,rationale:body.rationale as string,version};
+ let unitDeclaration:UnitDeclaration|undefined;if(extended){try{unitDeclaration=buildReportedUnitDeclaration(plan,methodId(plan),body.measurementUnits);}catch(error){return fail(error instanceof Error?error.message:"Reported units invalid.","INVALID_OPERATION_REQUEST");}}
+ const unitFields=unitDeclaration?{unitDeclaration,unitDeclarationDigest:digest(unitDeclaration)}:{};
+ const id="analysis-"+digest({version,projectId:ctx.projectId,actorUid:ctx.actor.uid,datasetHash,planHash,dataKind:body.dataKind,sensitivity:p.dataSensitivity??null,filename:body.filename,rationale:body.rationale,...(unitFields.unitDeclarationDigest?{unitDeclarationDigest:unitFields.unitDeclarationDigest}:{})}).slice(0,48);
+ const receipt:Receipt={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,createdAt:new Date().toISOString(),filename:body.filename as string,csv,datasetHash,plan,planHash,dataKind:body.dataKind as Receipt["dataKind"],sensitivity:p.dataSensitivity??null,rationale:body.rationale as string,version,...unitFields};
  const previous=await tx.get(receiptPath(ctx,id));
  if(previous){await load(ctx,tx,id);}else tx.create(receiptPath(ctx,id),receipt as unknown as Record<string,unknown>);
- return {status:"proposed",id,datasetHash,planHash,plan,filename:receipt.filename,rowCount:rows.length,dataKind:receipt.dataKind,rationale:receipt.rationale,version,replayed:!!previous};
+ return {status:"proposed",id,datasetHash,planHash,plan,filename:receipt.filename,rowCount:rows.length,dataKind:receipt.dataKind,rationale:receipt.rationale,version,...unitFields,replayed:!!previous};
  });
 }
 export async function approveAnalysis(ctx:Context,body:unknown){
- if(!exact(body,["id","datasetHash","planHash","confirmedExactInputs","confirmedAssumptions","rationale"])||body.confirmedExactInputs!==true||body.confirmedAssumptions!==true||!bounded(body.rationale,2000))return fail("Explicit exact input and assumptions review required.","INVALID_OPERATION_REQUEST");
+ const extended=exact(body,["id","datasetHash","planHash","confirmedExactInputs","confirmedAssumptions","rationale","unitDeclarationDigest","confirmedReportedUnits"]);
+ if((!extended&&!exact(body,["id","datasetHash","planHash","confirmedExactInputs","confirmedAssumptions","rationale"]))||extended&&body.confirmedReportedUnits!==true||body.confirmedExactInputs!==true||body.confirmedAssumptions!==true||!bounded(body.rationale,2000))return fail("Explicit exact input and assumptions review required.","INVALID_OPERATION_REQUEST");
  const id=idFrom(body.id);
  return requireStore(ctx).transaction(async tx=>{
  const {receipt}=await load(ctx,tx,id);
  if(body.datasetHash!==receipt.datasetHash||body.planHash!==receipt.planHash)return fail("Approval input hashes do not match.");
+ if(receipt.unitDeclarationDigest?( !extended||body.unitDeclarationDigest!==receipt.unitDeclarationDigest):extended)return fail("Separate exact reported-unit declaration digest confirmation required.");
  const path=receiptPath(ctx,id)+"/decisions/approval",existing=await tx.get(path),revoked=await tx.get(receiptPath(ctx,id)+"/decisions/revocation");
  if(revoked)return fail("Approval was revoked; use a separately revised proposal.");
  if(existing){if(!validApproval(existing,receipt)||!obj(existing)||existing.rationale!==body.rationale)return fail("Approval already recorded with different inputs or rationale.","OPERATION_IDENTITY_CONFLICT");return {status:"approved",id,approval:existing,replayed:true};}
- const approval={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,datasetHash:receipt.datasetHash,planHash:receipt.planHash,algorithmVersion:receipt.version,approvedAt:new Date().toISOString(),rationale:body.rationale,confirmedExactInputs:true,confirmedAssumptions:true};
+ const approval={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,datasetHash:receipt.datasetHash,planHash:receipt.planHash,algorithmVersion:receipt.version,approvedAt:new Date().toISOString(),rationale:body.rationale,confirmedExactInputs:true,confirmedAssumptions:true,...(receipt.unitDeclarationDigest?{unitDeclarationDigest:receipt.unitDeclarationDigest,confirmedReportedUnits:true}:{})};
  tx.create(path,approval);return {status:"approved",id,approval,replayed:false};
  });
 }
-function validApproval(v:unknown,r:Receipt){return obj(v)&&v.id===r.id&&v.projectId===r.projectId&&v.actorUid===r.actorUid&&v.actorEmail===r.actorEmail&&v.datasetHash===r.datasetHash&&v.planHash===r.planHash&&(r.version===LEGACY_VERSION||v.algorithmVersion===r.version)&&v.confirmedExactInputs===true&&v.confirmedAssumptions===true&&bounded(v.approvedAt)&&bounded(v.rationale,2000);}
+function validApproval(v:unknown,r:Receipt){return obj(v)&&v.id===r.id&&v.projectId===r.projectId&&v.actorUid===r.actorUid&&v.actorEmail===r.actorEmail&&v.datasetHash===r.datasetHash&&v.planHash===r.planHash&&(r.version===LEGACY_VERSION||v.algorithmVersion===r.version)&&v.confirmedExactInputs===true&&v.confirmedAssumptions===true&&(r.unitDeclarationDigest?v.unitDeclarationDigest===r.unitDeclarationDigest&&v.confirmedReportedUnits===true:v.unitDeclarationDigest===undefined&&v.confirmedReportedUnits===undefined)&&bounded(v.approvedAt)&&bounded(v.rationale,2000);}
 const noNonfinite=(v:unknown):boolean=>typeof v==="number"?Number.isFinite(v):Array.isArray(v)?v.every(noNonfinite):obj(v)?Object.values(v).every(noNonfinite):true;
 function calculateAnalysisResult(r:Receipt):Record<string,unknown>{
  const rows=parse(r.csv,r.plan),outcome=r.plan.outcomeVariable,group=r.plan.predictorVariables[0],method=methodId(r.plan),labels=[...new Set(rows.map(row=>String(row[group])))].sort();
  const a=rows.filter(row=>String(row[group])===labels[0]).map(row=>Number(row[outcome])),b=rows.filter(row=>String(row[group])===labels[1]).map(row=>Number(row[outcome]));
- const common={datasetHash:r.datasetHash,planHash:r.planHash,engineVersion:r.version,dataKind:r.dataKind,rawObservationCount:rows.length,software:process.version,...([LINEAR_METHOD,LOGISTIC_METHOD].includes(method||"")?{predictorColumns:[group]}:method===REPEATED_METHOD?{conditionColumns:[outcome,...r.plan.predictorVariables]}:(method===PAIRED_METHOD||method===WILCOXON_METHOD)?{measurement1:outcome,measurement2:group}:(method===ANOVA_METHOD||method===KRUSKAL_METHOD)?{groupVariable:group,groupLabels:labels}:{group1:labels[0],group2:labels[1]})};
+ const common={datasetHash:r.datasetHash,planHash:r.planHash,...(r.unitDeclarationDigest?{unitDeclarationDigest:r.unitDeclarationDigest}:{}),engineVersion:r.version,dataKind:r.dataKind,rawObservationCount:rows.length,software:process.version,...([LINEAR_METHOD,LOGISTIC_METHOD].includes(method||"")?{predictorColumns:[group]}:method===REPEATED_METHOD?{conditionColumns:[outcome,...r.plan.predictorVariables]}:(method===PAIRED_METHOD||method===WILCOXON_METHOD)?{measurement1:outcome,measurement2:group}:(method===ANOVA_METHOD||method===KRUSKAL_METHOD)?{groupVariable:group,groupLabels:labels}:{group1:labels[0],group2:labels[1]})};
  let result:Record<string,unknown>;
  try{
  if(method===BOOTSTRAP_METHOD){
@@ -167,7 +178,7 @@ export async function inspectAnalysis(ctx:Context,body:unknown){
  const {receipt:r,current}=await load(ctx,tx,id,true),base=receiptPath(ctx,id);
  const approval=await tx.get(base+"/decisions/approval"),revocation=await tx.get(base+"/decisions/revocation"),stored=await tx.get(base+"/decisions/result"),review=await tx.get(base+"/decisions/review");
  if(stored&&(!obj(stored)||stored.resultHash!==digest(stored.result)))return fail("Stored result digest mismatch.");
- return {status:"ok",id,current,proposal:{id,datasetHash:r.datasetHash,planHash:r.planHash,plan:r.plan,filename:r.filename,dataKind:r.dataKind,rationale:r.rationale,version:r.version,rowCount:parse(r.csv,r.plan).length},approval:validApproval(approval,r)?approval:null,revocation,stored,review};
+ return {status:"ok",id,current,proposal:{id,datasetHash:r.datasetHash,planHash:r.planHash,plan:r.plan,filename:r.filename,dataKind:r.dataKind,rationale:r.rationale,version:r.version,rowCount:parse(r.csv,r.plan).length,...(r.unitDeclaration?{unitDeclaration:r.unitDeclaration,unitDeclarationDigest:r.unitDeclarationDigest}:{})},approval:validApproval(approval,r)?approval:null,revocation,stored,review};
  });
 }
 export async function reviewAnalysis(ctx:Context,body:unknown){
@@ -219,7 +230,7 @@ function exactResultWording(binding:Awaited<ReturnType<typeof exactReviewedAnaly
  if(!obj(result.numericResults)||!Array.isArray(result.limitations)||!result.limitations.every(x=>typeof x==="string")||result.dataKind!==r.dataKind||result.engineVersion!==r.version||result.datasetHash!==r.datasetHash||result.planHash!==r.planHash||!obj(result.parameters)||([WELCH_VERSION,BOOTSTRAP_VERSION,MANN_WHITNEY_VERSION].includes(r.version)&&(!bounded(result.group1,80)||!bounded(result.group2,80))))return fail("Exact result metadata invalid.");
  const n=result.numericResults,group1=String(result.group1),group2=String(result.group2);
  const label=r.dataKind==="Synthetic"?"Synthetic input fixture only; no real observations or measured effect are claimed.":"Researcher-deidentified supplied observations; measurement provenance is researcher reported, not independently verified.";
- const wording:string[]=[label];
+ const wording:string[]=[label+(r.unitDeclaration?" Researcher-reported original measurement unit labels (not independently verified): "+reportedUnitSummary(r.unitDeclaration)+". No unit conversion performed.":"")];
  if(r.version===WELCH_VERSION){
   const mean1=numeric(n.mean1,"mean1"),mean2=numeric(n.mean2,"mean2"),n1=numeric(n.n1,"n1"),n2=numeric(n.n2,"n2"),diff=numeric(n.meanDifference,"meanDifference"),t=numeric(n.t,"t"),df=numeric(n.df,"df"),p=numeric(n.pValue,"pValue"),lo=numeric(n.ciLower,"ciLower"),hi=numeric(n.ciUpper,"ciUpper");
   if(p<0||p>1||lo>hi||df<1||n1<2||n2<2)return fail("Invalid stored Welch numeric limits.");
@@ -287,7 +298,7 @@ function exactResultWording(binding:Awaited<ReturnType<typeof exactReviewedAnaly
   wording.push(`The nonparametric independent-group bootstrap used seed ${r.plan.bootstrapSimulation.seed} and ${r.plan.bootstrapSimulation.replicates} simulated resamples. The recorded bootstrap standard error was ${display(sd)} and 95% R7 percentile interval [${display(lo)}, ${display(hi)}].`);
   wording.push("Resampled estimates are simulated values, not additional collected observations. The percentile interval is an uncertainty estimate under the empirical resampling assumptions, not an exact coverage guarantee. No p-value, causal finding, or independent replication is claimed.");
  }else return fail("Unsupported historical analysis algorithm.");
- return {text:wording.join("\n\n"),wordingVersion:resultWordingVersion,dataKind:r.dataKind,method:String(result.method),algorithmVersion:r.version,datasetHash:r.datasetHash,planHash:r.planHash,resultHash:binding.resultHash,inputApprovalDigest:binding.inputApprovalDigest,reviewDigest:binding.reviewDigest,analysisId:r.id,limitations:result.limitations as string[],outcomeVariable:r.plan.outcomeVariable,...([LINEAR_VERSION,LOGISTIC_VERSION].includes(r.version)?{predictorColumns:r.plan.predictorVariables}:r.version===REPEATED_VERSION?{conditionColumns:[r.plan.outcomeVariable,...r.plan.predictorVariables]}:[PAIRED_VERSION,WILCOXON_VERSION].includes(r.version)?{secondMeasurementVariable:r.plan.predictorVariables[0]}:{groupVariable:r.plan.predictorVariables[0]}),parameters:result.parameters,numericResults:result.numericResults,rawReplicateDigest:Array.isArray(result.replicateDifferences)?digest(result.replicateDifferences):null,rawReplicateCount:Array.isArray(result.replicateDifferences)?result.replicateDifferences.length:0};
+ return {text:wording.join("\n\n"),wordingVersion:r.unitDeclaration?"exact-results-wording-v2-reported-units":resultWordingVersion,...(r.unitDeclaration?{unitDeclaration:r.unitDeclaration,unitDeclarationDigest:r.unitDeclarationDigest}:{}),dataKind:r.dataKind,method:String(result.method),algorithmVersion:r.version,datasetHash:r.datasetHash,planHash:r.planHash,resultHash:binding.resultHash,inputApprovalDigest:binding.inputApprovalDigest,reviewDigest:binding.reviewDigest,analysisId:r.id,limitations:result.limitations as string[],outcomeVariable:r.plan.outcomeVariable,...([LINEAR_VERSION,LOGISTIC_VERSION].includes(r.version)?{predictorColumns:r.plan.predictorVariables}:r.version===REPEATED_VERSION?{conditionColumns:[r.plan.outcomeVariable,...r.plan.predictorVariables]}:[PAIRED_VERSION,WILCOXON_VERSION].includes(r.version)?{secondMeasurementVariable:r.plan.predictorVariables[0]}:{groupVariable:r.plan.predictorVariables[0]}),parameters:result.parameters,numericResults:result.numericResults,rawReplicateDigest:Array.isArray(result.replicateDifferences)?digest(result.replicateDifferences):null,rawReplicateCount:Array.isArray(result.replicateDifferences)?result.replicateDifferences.length:0};
 }
 export async function proposeResultWording(ctx:Context,body:unknown){
  if(!exact(body,["analysisId"]))return fail("Only exact governed analysis ID is accepted.","INVALID_OPERATION_REQUEST");
@@ -439,5 +450,5 @@ export async function resolvePublicationResultDraft(ctx:Context,tx:WorkflowTrans
 /** Exact reviewed execution evidence for Methods, never raw observations or numerical outcomes. */
 export async function resolveMethodsAnalysis(ctx:Context,tx:WorkflowTransaction,id:string){
  const b=await exactReviewedAnalysis(ctx,tx,idFrom(id)),r=b.r;
- return {analysisId:r.id,questionId:r.plan.researchQuestionId,planId:r.plan.id,planHash:r.planHash,datasetHash:r.datasetHash,algorithmVersion:r.version,dataKind:r.dataKind,method:String(b.result.method),outcome:r.plan.outcomeVariable,group:r.plan.predictorVariables[0],...([LINEAR_VERSION,LOGISTIC_VERSION].includes(r.version)?{predictorColumns:r.plan.predictorVariables}:r.version===REPEATED_VERSION?{conditionColumns:[r.plan.outcomeVariable,...r.plan.predictorVariables]}:{}),assumptions:Array.isArray(r.plan.assumptions)?r.plan.assumptions:[],alpha:r.plan.significanceThreshold,missingDataStrategy:r.plan.missingDataStrategy,parameters:b.result.parameters,resultHash:b.resultHash,inputApprovalDigest:b.inputApprovalDigest,reviewDigest:b.reviewDigest,software:b.result.software};
+ return {analysisId:r.id,questionId:r.plan.researchQuestionId,planId:r.plan.id,planHash:r.planHash,datasetHash:r.datasetHash,algorithmVersion:r.version,dataKind:r.dataKind,...(r.unitDeclaration?{unitDeclaration:r.unitDeclaration,unitDeclarationDigest:r.unitDeclarationDigest}:{}),method:String(b.result.method),outcome:r.plan.outcomeVariable,group:r.plan.predictorVariables[0],...([LINEAR_VERSION,LOGISTIC_VERSION].includes(r.version)?{predictorColumns:r.plan.predictorVariables}:r.version===REPEATED_VERSION?{conditionColumns:[r.plan.outcomeVariable,...r.plan.predictorVariables]}:{}),assumptions:Array.isArray(r.plan.assumptions)?r.plan.assumptions:[],alpha:r.plan.significanceThreshold,missingDataStrategy:r.plan.missingDataStrategy,parameters:b.result.parameters,resultHash:b.resultHash,inputApprovalDigest:b.inputApprovalDigest,reviewDigest:b.reviewDigest,software:b.result.software};
 }

@@ -358,3 +358,56 @@ describe("R31b named field ledger from all exact governed numerical result wordi
   const tamper=structuredClone(d),first=c.fields[0].split("."),parent=first.slice(0,-1).reduce((v:any,k)=>v[k],tamper.links[0].wording.numericResults);(parent as any)[first.at(-1)!]+=1;expect(()=>resultNumericSpans(tamper,3)).toThrow(/differs/);
  });
 });
+
+import {renderComparisonVisuals} from "../server/governedResultVisuals";
+describe("R31d researcher-reported measurement units with exact immutable approval",()=>{
+ async function measured(f:ReturnType<typeof fixture>,units:{variableName:string;unit:string|null}[]){
+  const input={...f.body,measurementUnits:units,confirmedReportedUnits:true};
+  const p=await proposeAnalysis(f.ctx,input);
+  const approval={id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Exact synthetic reported unit labels reviewed.",unitDeclarationDigest:p.unitDeclarationDigest,confirmedReportedUnits:true};
+  return {input,p,approval};
+ }
+ function ledger(w:Awaited<ReturnType<typeof proposeResultWording>>){
+  const t=w.wording.text+" [A1]",d={text:t,links:[{start:0,end:w.wording.text.length,exactText:w.wording.text,analysisId:w.wording.analysisId,datasetHash:w.wording.datasetHash,resultHash:w.wording.resultHash,wordingDigest:w.wordingDigest,wording:w.wording,dataKind:w.wording.dataKind}]};
+  return deriveNumericEvidence({draftId:"fixture",draftDigest:"digest",createdAt:"2026-01-01",text:t,fieldVersion:5,spans:resultNumericSpans(d,5)});
+ }
+ it("distinct immutable unit input identity, separate exact digest approval, current Result wording and visual field proof; old unknown stays unknown",async()=>{
+  const f=fixture(),old=await f.propose(),m=await measured(f,[{variableName:"score",unit:"points"}]);
+  expect(m.p.id).not.toBe(old.id);expect(m.p.datasetHash).toBe(old.datasetHash);expect(m.p.planHash).toBe(old.planHash);expect(old.unitDeclaration).toBeUndefined();
+  expect(m.p.unitDeclaration).toMatchObject({basis:"Researcher-reported; not independently verified",columns:[{variableName:"score",unit:"points"}]});
+  expect(m.p.unitDeclarationDigest).toBe(digest(m.p.unitDeclaration));
+  const {unitDeclarationDigest:_,confirmedReportedUnits:__,...without}=m.approval;
+  await expect(approveAnalysis(f.ctx,without)).rejects.toThrow(/unit declaration/);await expect(approveAnalysis(f.ctx,{...m.approval,unitDeclarationDigest:"f".repeat(64)})).rejects.toThrow(/unit declaration/);
+  await approveAnalysis(f.ctx,m.approval);const r=await executeAnalysis(f.ctx,{id:m.p.id});expect(r.result).toMatchObject({unitDeclarationDigest:m.p.unitDeclarationDigest});
+  await reviewAnalysis(f.ctx,{id:m.p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Exact synthetic result reviewed."});const w=await proposeResultWording(f.ctx,{analysisId:m.p.id});
+  expect(w.wording.text).toContain('Researcher-reported original measurement unit labels (not independently verified): "score": "points".');
+  expect(w.wording.unitDeclarationDigest).toBe(m.p.unitDeclarationDigest);
+  const evidence=ledger(w);expect(evidence.records.find(x=>x.fieldPath==="numericResults.meanDifference")).toMatchObject({unit:"points",unitBasis:"Researcher-reported",unitDeclarationDigest:m.p.unitDeclarationDigest,unitInputs:[{variableName:"score",unit:"points"}]});
+  expect(evidence.records.find(x=>x.fieldPath==="numericResults.n1")).toMatchObject({unit:"Count",unitBasis:"Method-defined",unitDeclarationDigest:null});
+  const visual=renderComparisonVisuals(w.wording)!;expect(visual.body.units).toBe("points (researcher-reported; not independently verified)");expect(visual.body.numericProvenance[0]).toMatchObject({unit:"points",unitDeclarationDigest:m.p.unitDeclarationDigest});
+  const sameLabel=structuredClone(w.wording);sameLabel.unitDeclaration!.columns[0].unit="Count";sameLabel.unitDeclarationDigest=digest(sameLabel.unitDeclaration);
+  const sameVisual=renderComparisonVisuals(sameLabel)!;expect(sameVisual.body.numericProvenance[0]).toMatchObject({unit:"Count",unitBasis:"Researcher-reported"});expect(sameVisual.body.numericProvenance.find(x=>x.fieldPath==="numericResults.n1")).toMatchObject({unit:"Count",unitBasis:"Method-defined",unitDeclarationDigest:null});
+
+  await approveAnalysis(f.ctx,{id:old.id,datasetHash:old.datasetHash,planHash:old.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Original unknown typed unit."});
+  const rr=await executeAnalysis(f.ctx,{id:old.id});await reviewAnalysis(f.ctx,{id:old.id,resultHash:rr.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Original synthetic result."});
+  const ow=await proposeResultWording(f.ctx,{analysisId:old.id});expect(ow.wording.unitDeclaration).toBeUndefined();expect(ow.wording.text).not.toContain("original measurement unit labels");
+  expect(ledger(ow).records.find(x=>x.fieldPath==="numericResults.mean1")).toMatchObject({unitBasis:"Unknown",unitDeclarationDigest:null});
+  const stored=[...f.store.docs.entries()].find(([k])=>k.endsWith(m.p.id))![1];
+  stored.unitDeclaration.columns[0].unit="kg";await expect(proposeResultWording(f.ctx,{analysisId:m.p.id})).rejects.toThrow(/unit declaration digest/);
+  stored.unitDeclarationDigest=digest(stored.unitDeclaration);await expect(proposeResultWording(f.ctx,{analysisId:m.p.id})).rejects.toThrow(/receipt identity/);
+ });
+ it("rejects wrong/missing/markup column labels, different matched units, and permits explicit partial unknowns without conversion",async()=>{
+  const f=fixture();for(const measurementUnits of [[{variableName:"group",unit:"kg"}],[{variableName:"score",unit:"<script>"}],[{variableName:"score",unit:"unknown"}],[]])await expect(proposeAnalysis(f.ctx,{...f.body,measurementUnits,confirmedReportedUnits:true})).rejects.toThrow(/mapped numeric column/);
+  const project=f.store.docs.get("projects/p1");project.analysisPlans[0].statisticalMethod="paired-t";f.body.csv="score,group\n8,6\n12,9\n7,8\n15,11\n9,6";
+  await expect(measured(f,[{variableName:"score",unit:"kg"},{variableName:"group",unit:"g"}])).rejects.toThrow(/different reported unit/);
+  const m=await measured(f,[{variableName:"score",unit:"kg"},{variableName:"group",unit:null}]);await approveAnalysis(f.ctx,m.approval);const r=await executeAnalysis(f.ctx,{id:m.p.id});await reviewAnalysis(f.ctx,{id:m.p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic exact partial reported units."});
+  const w=await proposeResultWording(f.ctx,{analysisId:m.p.id}),e=ledger(w);expect(e.records.find(x=>x.fieldPath==="numericResults.mean1")).toMatchObject({unit:"kg",unitBasis:"Researcher-reported"});expect(e.records.find(x=>x.fieldPath==="numericResults.mean2")).toMatchObject({unitBasis:"Unknown"});expect(e.records.find(x=>x.fieldPath==="numericResults.meanDifference")).toMatchObject({unitBasis:"Unknown",unitInputs:[{variableName:"score",unit:"kg"},{variableName:"group",unit:null}]});
+ });
+ it("derives OLS outcome per predictor only from both explicitly declared labels; logistic binary encoding is not a physical unit",async()=>{
+  const f=fixture(),project=f.store.docs.get("projects/p1");project.analysisPlans[0].statisticalMethod="linear-regression";f.body.csv="score,group\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8";
+  const m=await measured(f,[{variableName:"score",unit:"m"},{variableName:"group",unit:"s"}]);await approveAnalysis(f.ctx,m.approval);const r=await executeAnalysis(f.ctx,{id:m.p.id});await reviewAnalysis(f.ctx,{id:m.p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic units and regression result."});
+  const w=await proposeResultWording(f.ctx,{analysisId:m.p.id}),e=ledger(w);expect(e.records.find(x=>x.fieldPath==="numericResults.coefficients.slope.estimate")).toMatchObject({unit:"(m) per (s)",unitBasis:"Derived from researcher-reported labels"});expect(e.records.find(x=>x.fieldPath==="numericResults.coefficients.intercept.estimate")).toMatchObject({unit:"m",unitBasis:"Researcher-reported"});
+  const g=fixture();g.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod="binary-logistic-regression";g.body.csv="score,group\n0,0\n0,1\n1,2\n0,3\n1,4\n1,5\n0,6\n1,7";
+  await expect(measured(g,[{variableName:"score",unit:"kg"},{variableName:"group",unit:"m"}])).rejects.toThrow(/mapped numeric column/);
+ });
+});
