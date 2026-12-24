@@ -10,6 +10,7 @@ import {
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { "Content-Type": "application/json" },
+
 });
 
 describe("open/local endpoint provider abstractions", () => {
@@ -100,15 +101,24 @@ describe("open/local endpoint provider abstractions", () => {
       const request = JSON.parse(String(init?.body));
       expect(request.model).toBe("qwen-local");
       expect(request.response_format).toEqual({ type: "json_object" });
-      return jsonResponse({ model: "qwen-local-v2", choices: [{ message: { content: "{\"proposal\":true}" } }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } });
+      expect(request.temperature).toBe(0);
+      return jsonResponse({ model: "qwen-local-v2", choices: [{ finish_reason:"stop",message: { content: "{\"proposal\":true}" } }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } });
     });
     const adapter = new LocalGeneralLlmEndpointAdapter({ providerId: "local", capability: "General LLM", endpoint: "http://127.0.0.1:8000", model: "qwen-local", fetchImpl });
 
     await adapter.checkHealth();
-    await expect(adapter.generate({ model: "qwen-local", contents: "Draft a proposal", config: { systemInstruction: "Return a draft", responseMimeType: "application/json" } })).resolves.toEqual({
+    await expect(adapter.generate({ model: "qwen-local", contents: "Draft a proposal", config: { systemInstruction: "Return a draft", responseMimeType: "application/json",temperature:0 } })).resolves.toEqual({
       text: "{\"proposal\":true}",
       modelVersion: "qwen-local-v2",
       usage: { promptTokens: 4, outputTokens: 3, totalTokens: 7 },
     });
+  });
+  it("denies incomplete, absent or tool-call local structured completion even if content parses", async()=>{
+    for(const choice of [{finish_reason:"length",message:{content:"{}"}},{message:{content:"{}"}},{finish_reason:"stop",message:{content:"{}",tool_calls:[{id:"forged-tool"}]}}]){
+      const fetchImpl=vi.fn<typeof fetch>(async input=>String(input).endsWith("/health")?jsonResponse({status:"ok"}):jsonResponse({model:"local",choices:[choice]}));
+      const adapter=new LocalGeneralLlmEndpointAdapter({providerId:"local",capability:"General LLM",endpoint:"http://127.0.0.1:8000",model:"local",fetchImpl});
+      await adapter.checkHealth();
+      await expect(adapter.generate({model:"local",contents:"synthetic",config:{responseMimeType:"application/json"}})).rejects.toThrow(/incomplete or tool call rejected/);
+    }
   });
 });
