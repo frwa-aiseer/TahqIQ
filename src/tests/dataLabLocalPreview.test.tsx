@@ -26,3 +26,14 @@ it("real projects cannot use demo preview and disabled plan cannot execute",asyn
  rerender(<DataLabView {...base} plans={[{...plan,statisticalMethod:"cox-proportional-hazards"}]}/>);
  expect(screen.getByRole("button",{name:"Execute Local Preview"})).toBeDisabled();
 });
+
+it("renders exact specialized local numeric schema and limitations, no network or fabricated inference",async()=>{
+ const rows=[{effect:.2,se:.1},{effect:.5,se:.2},{effect:.1,se:.1}];
+ const d={...dataset,recordCount:rows.length,rawPreview:rows,variables:[{name:"effect",type:"Numeric",missingCount:0,uniqueValues:3},{name:"se",type:"Numeric",missingCount:0,uniqueValues:2}]} as DatasetRecord;
+ const p={...plan,statisticalMethod:"fixed-effect-meta-analysis",outcomeVariable:"effect",predictorVariables:["se"]},project=createEmptyProject({isDemoProject:true,datasets:[d],analysisPlans:[p]});
+ const post=vi.spyOn(globalThis,"fetch").mockRejectedValue(Error("No network")),update=vi.fn();
+ render(<DataLabView datasets={[d]} plans={[p]} outputs={[]} figures={[]} tables={[]} project={project} onRunAnalysis={vi.fn()} onUpdateProject={update}/>);
+ fireEvent.click(screen.getByRole("button",{name:"Execute Local Preview"}));await screen.findByText("Exact recorded method results");
+ expect(screen.getByText(/"pooledEstimate":/)).toBeVisible();expect(screen.queryByText("Complete Pairs (N)")).toBeNull();
+ expect(screen.getByText("Local preview — not independent reproduction")).toBeVisible();expect(post).not.toHaveBeenCalled();
+});
