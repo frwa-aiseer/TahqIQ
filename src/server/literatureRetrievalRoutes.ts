@@ -1,3 +1,4 @@
+import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
@@ -362,6 +363,56 @@ export async function queryGovernedLiteratureEvidence(ctx:Context,body:unknown){
     });
     return {status:results.length?"Completed":"No Results",method:"Deterministic lexical term overlap",projectId:ctx.projectId,documents:documents.map(documentSummary),results,chunkCount:chunks.length,externalCalls:0};
   });
+}
+/** Versioned server-only semantic index; provenance remains owned by original document/chunk records. */
+export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,adapter:SemanticAdapter|null=createLocalSemanticAdapter()){
+ if(!exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing"])||body.confirmedLocalProcessing!==true||!Array.isArray(body.documentIds)||body.documentIds.length<1||body.documentIds.length>8||!body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id))||new Set(body.documentIds).size!==body.documentIds.length||!text(body.query)||!Number.isSafeInteger(body.limit)||Number(body.limit)<1||Number(body.limit)>10)return error("Exact bounded document selection and explicit local processing consent required.","INVALID_OPERATION_REQUEST");
+ const op=operation(body.proposalOperationId),store=requireStore(ctx),ids=body.documentIds as string[];
+ const load=async(tx:WorkflowTransaction)=>{
+  await currentProject(ctx,tx);
+  const rows: {doc:CorpusDocument;proof:SystematicProof|null;registry:string}[]=[];
+  for(const id of ids){
+   const doc=await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id)));
+   const timestamp=new Date().toISOString(),proof=await systematicProof(ctx,tx,doc,timestamp);
+   const registry=await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp);
+   rows.push({doc,proof,registry:registry.checkId});
+  }
+  if(rows.reduce((sum,row)=>sum+row.doc.chunks.length,0)>64)return error("Semantic selection limited to 64 exact chunks.");
+  return rows;
+ };
+ // RBAC and current source validation precede provider status or processing.
+ const snapshot=await store.transaction(load);
+ if(!adapter)return error("Local semantic embedding model Not Configured. Select lexical search explicitly; no automatic fallback.");
+ const model=adapter.model,modelKey=semanticModelIdentity(model);
+ if(!Number.isSafeInteger(model.dimension)||model.dimension<2||model.dimension>2048)return error("Invalid semantic model dimension.");
+ const bindings=(rows:typeof snapshot)=>rows.flatMap(({doc,proof,registry})=>doc.chunks.map(chunk=>({doc,chunk,binding:{projectId:ctx.projectId,proposalOperationId:op,sourceId:doc.sourceId,documentId:doc.documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkId:chunk.chunkId,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,sourceCheckId:registry,systematicProof:proof,model}})));
+ const initial=bindings(snapshot),signature=digest(initial.map(b=>b.binding));
+ const path=(binding:unknown)=>`${root(ctx.projectId)}/semanticEmbeddings/${digest(binding)}`;
+ const read=async(tx:WorkflowTransaction,entries:typeof initial)=>{
+  const vectors: (number[]|null)[]=[];
+  for(const entry of entries){
+   const raw=await tx.get(path(entry.binding));
+   if(raw===null){vectors.push(null);continue;}
+   if(!obj(raw)||raw.immutable!==true||!obj(raw.payload)||raw.payloadDigest!==digest(raw.payload)||digest(raw.payload.binding)!==digest(entry.binding)||typeof raw.payload.generatedAt!=="string")return error("Stored embedding integrity invalid.");
+   vectors.push(normalizeVector(raw.payload.vector,model.dimension));
+  }return vectors;
+ };
+ const existing=await store.transaction(async tx=>{const current=bindings(await load(tx));if(digest(current.map(b=>b.binding))!==signature)return error("Semantic source selection changed.");return read(tx,current);});
+ const vectors=existing.slice(),missing=existing.flatMap((v,i)=>v===null?[i]:[]);
+ let queryVector:number[];
+ try{
+  const q=await adapter.embed([String(body.query).trim()],"query");if(q.length!==1)throw Error("Query vector missing.");queryVector=normalizeVector(q[0],model.dimension);
+  for(let start=0;start<missing.length;start+=16){const batch=missing.slice(start,start+16),result=await adapter.embed(batch.map(i=>initial[i].chunk.text),"document");if(result.length!==batch.length)throw Error("Document vectors missing.");batch.forEach((i,j)=>vectors[i]=normalizeVector(result[j],model.dimension));}
+ }catch{return error("Local semantic embedding failed safely; no results or fallback returned.");}
+ return store.transaction(async tx=>{
+  const current=bindings(await load(tx));if(digest(current.map(b=>b.binding))!==signature)return error("Semantic source selection changed during processing.");
+  const saved=await read(tx,current);
+  for(let i=0;i<current.length;i++)if(!saved[i]){
+   const payload={binding:current[i].binding,vector:vectors[i],generatedAt:new Date().toISOString()};tx.create(path(current[i].binding),{immutable:true,payload,payloadDigest:digest(payload)});
+  }else vectors[i]=saved[i]; // concurrent index recovery uses committed authoritative vector.
+  const results=current.map(({doc,chunk,binding},i)=>({documentId:doc.documentId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkHash:binding.chunkHash,text:chunk.text,...(chunk.page!==undefined?{page:chunk.page}:{}),...(chunk.section?{section:chunk.section}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,score:cosineScore(queryVector,vectors[i]!),verification:"Needs Review"})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score||a.chunkId.localeCompare(b.chunkId)).slice(0,Number(body.limit));
+  return {status:results.length?"Completed":"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:snapshot.map(row=>documentSummary(row.doc)),results,chunkCount:current.length,externalCalls:0,limitations:"Cosine similarity ranks relevance only; no truth, verification, or scientific support inferred. No calibrated threshold or external reranker."};
+ });
 }
 export async function reviewGovernedLiteraturePassage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
   if(!exact(body,["proposalOperationId","documentId","chunkId","decision","rationale"]) || typeof body.documentId!=="string" || !docIdPattern.test(body.documentId) || typeof body.chunkId!=="string" || !/^chunk-[a-f0-9]{24}$/.test(body.chunkId) || !["Relevant","Not relevant"].includes(String(body.decision)) || !text(body.rationale))return error("Explicit passage relevance review and rationale required.","INVALID_OPERATION_REQUEST");

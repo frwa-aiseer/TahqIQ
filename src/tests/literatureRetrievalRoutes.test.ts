@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -869,3 +869,21 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
 });
 
 it("review format ZIP rejects unsafe names and duplicates; CRC known vector and LaTeX escaping",()=>{expect(crc32(Buffer.from("123456789"))).toBe(0xcbf43926);const f={filename:"../unsafe.txt",mime:"text/plain",bytes:Buffer.from("x")};expect(()=>reviewZip([f])).toThrow(/Unsafe/);const safe={...f,filename:"safe.txt"};expect(()=>reviewZip([safe,safe])).toThrow(/duplicate/);expect(escapeReviewLatex("\\input{evil}%")).toBe("\\textbackslash{}input\\{evil\\}\\%");});
+
+
+it("semantic query indexes exact current registry-approved chunks across model swaps; rejects no configuration, outsider and revocation",async()=>{
+ const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+ const query={...f.request,documentIds:[indexed.document.documentId],query:"water supply to plants",limit:5,confirmedLocalProcessing:true};
+ const model={providerId:"fixture-only",modelId:"synthetic-vector-fixture",modelVersion:"v1",dimension:3,kind:"Scientific" as const,config:{transport:"loopback-v1" as const,inputMode:"query-document" as const,metric:"cosine" as const}};
+ const embed=vi.fn(async(texts:readonly string[],mode:"query"|"document")=>texts.map(t=>mode==="query"||/irrigation/i.test(t)?[1,0,0]:[0,1,0]));
+ const adapter={model,embed};
+ await expect(queryGovernedSemanticEvidence(f.ctx,query,null)).rejects.toThrow(/Not Configured/);
+ await expect(queryGovernedSemanticEvidence({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},query,adapter)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ expect(embed).not.toHaveBeenCalled();
+ const a=await queryGovernedSemanticEvidence(f.ctx,query,adapter);expect(a.method).toBe("Local embedding cosine similarity");expect(a.results[0]).toMatchObject({sourceId:f.id,documentHash:indexed.document.documentHash,verification:"Needs Review",score:1});
+ const stored=()=>[...f.store.docs.keys()].filter(x=>x.includes("/semanticEmbeddings/"));
+ const count=stored().length;expect(count).toBeGreaterThan(0);expect(embed).toHaveBeenCalledTimes(2);
+ const b=await queryGovernedSemanticEvidence(f.ctx,query,adapter);expect(b.results).toEqual(a.results);expect(embed).toHaveBeenCalledTimes(3);expect(stored()).toHaveLength(count);
+ const c=await queryGovernedSemanticEvidence(f.ctx,query,{model:{...model,modelVersion:"v2"},embed});expect(c.modelKey).not.toEqual(a.modelKey);expect(c.results).toEqual(a.results);expect(stored()).toHaveLength(count*2);
+ await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw semantic source consent"});await expect(queryGovernedSemanticEvidence(f.ctx,query,adapter)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});

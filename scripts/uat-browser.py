@@ -130,6 +130,10 @@ with sync_playwright() as pw:
         reg=api(a,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-registry-001","confirmedPublicRegistryLookup":True})
         check("fixture registry exact match",reg["result"]["status"]=="Match")
         api(a,OWNER,base+"/source-approve",{"proposalOperationId":op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Synthetic registry fixture exact identity reviewed",**version(a)})
+        semantic_query={"proposalOperationId":op,"documentIds":[docid],"query":"water supply to plants","limit":5,"confirmedLocalProcessing":True}
+        missing=api(a,OWNER,base+"/evidence-semantic",semantic_query,403)
+        check("local model unavailable fails closed without semantic or lexical results","Not Configured" in missing.get("error","") and not missing.get("results"))
+        api(b,OWNER,base+"/evidence-semantic",semantic_query,403)
         ev=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(a)})
         eid=ev["evidence"]["evidenceId"]
         cp=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(a)})

@@ -26,14 +26,14 @@ it("blocks disabled authorization and requires rights plus exact source acknowle
 });
 it("shows exact lexical retrieval loci and explicit review, and clears stale hits on server failure",async()=>{
  mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[hit],documents:[document],chunkCount:2})).mockResolvedValueOnce(response({status:"reviewed",record:{chunkId:hit.chunkId,documentHash:hash,verification:"Needs Review"}})).mockResolvedValueOnce(response({error:"Source approval revoked"},409));
- render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+ render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));
  await screen.findByText(hit.text);expect(screen.getByText(/paragraph:1, characters 0–21/)).toBeInTheDocument();expect(screen.getByRole("button",{name:"Relevant"})).toBeDisabled();
  fireEvent.change(screen.getByLabelText(/Relevance rationale/),{target:{value:"Relevant experimental evidence"}});fireEvent.click(screen.getByRole("button",{name:"Relevant"}));await screen.findByText(/Relevance recorded: Relevant/);
- fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));await screen.findByRole("alert");expect(screen.getByRole("alert")).toHaveTextContent("Source approval revoked");expect(screen.queryByText(hit.text)).toBeNull();
+ fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));await screen.findByRole("alert");expect(screen.getByRole("alert")).toHaveTextContent("Source approval revoked");expect(screen.queryByText(hit.text)).toBeNull();
 });
 it("shows no-result truthfully; no review control is fabricated",async()=>{
  mock.mockResolvedValueOnce(response({status:"No Results",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[],documents:[document],chunkCount:2}));render(view());
- fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Quantum simulation"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+ fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Quantum simulation"}});fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));
  await screen.findByText(/No matching passages/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
 });
 
@@ -45,7 +45,7 @@ it("recovers an indexed version via source and version without file upload",asyn
 
 it("shows a real PDF page locator and chunk hash with no automatic verification",async()=>{
   const pdfHit={...hit,page:2,sourceLocation:"page:2",chunkHash:"b".repeat(64)};
-  mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[pdfHit],documents:[{...document,format:"PDF",filename:"paper.pdf"}],chunkCount:2}));render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));
+  mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[pdfHit],documents:[{...document,format:"PDF",filename:"paper.pdf"}],chunkCount:2}));render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Irrigation yield"}});fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));
   await screen.findByText(/PDF page 2 \(page:2\)/);expect(screen.getByText(/Chunk SHA-256/)).toBeInTheDocument();expect(screen.getByRole("button",{name:"Relevant"})).toBeDisabled();
 });
 
@@ -55,7 +55,17 @@ it("requires separate public registry consent, exact identity review and explici
   const renderView=(version:number,revision:number)=><GovernedEvidenceView projectId={projectId} proposalOperationId={op} enabled sources={[{id:"source-1",title:"Fixture study"}]} projectVersion={version} trustedRevision={revision} onReadback={readback}/>;
   const {rerender}=render(renderView(2,1));fireEvent.change(screen.getByLabelText("Imported source"),{target:{value:"source-1"}});expect(screen.getByRole("button",{name:"Check exact DOI registry"})).toBeDisabled();fireEvent.click(screen.getByLabelText(/authorize sending the exact public DOI/));fireEvent.click(screen.getByRole("button",{name:"Check exact DOI registry"}));
   await screen.findByText("Registry outcome: Match");expect(screen.getByRole("button",{name:"Approve verified source metadata"})).toBeDisabled();fireEvent.click(screen.getByLabelText(/reviewed the exact returned bibliographic identity/));fireEvent.change(screen.getByLabelText("Source approval rationale"),{target:{value:"Identity matches exact DOI"}});fireEvent.click(screen.getByRole("button",{name:"Approve verified source metadata"}));await screen.findByText(/Source metadata approved/);expect(readback).toHaveBeenCalledWith(3);
-  rerender(renderView(3,2));fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Crop irrigation"}});fireEvent.click(screen.getByRole("button",{name:/Search indexed evidence/}));await screen.findByText(hit.text);expect(screen.queryByRole("button",{name:"Approve exact passage evidence"})).toBeNull();
+  rerender(renderView(3,2));fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"Crop irrigation"}});fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));await screen.findByText(hit.text);expect(screen.queryByRole("button",{name:"Approve exact passage evidence"})).toBeNull();
   fireEvent.change(screen.getByLabelText(/Relevance rationale/),{target:{value:"Relevant evidence"}});fireEvent.click(screen.getByRole("button",{name:"Relevant"}));await screen.findByText(/Relevance recorded: Relevant/);expect(screen.getByRole("button",{name:"Approve exact passage evidence"})).toBeDisabled();fireEvent.click(screen.getByLabelText(/checked the exact passage/));fireEvent.change(screen.getByLabelText("Passage approval rationale"),{target:{value:"Verified exact source copy"}});fireEvent.click(screen.getByRole("button",{name:"Approve exact passage evidence"}));await screen.findByText(/Researcher Verified: evidence-1/);expect(readback).toHaveBeenCalledWith(4);
   expect(JSON.parse(String(mock.mock.calls[4][2]?.body))).toMatchObject({expectedDocumentHash:hash,expectedChunkHash:chunkHash,confirmedExactPassage:true,expectedVersion:3,expectedRevision:2});
+});
+
+it("requires new affirmative semantic consent and shows configured-model failure without lexical fallback",async()=>{
+ mock.mockResolvedValueOnce(response({error:"Local semantic embedding model Not Configured."},403));
+ render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"water supply to plants"}});
+ const button=screen.getByRole("button",{name:"Search indexed evidence (local semantic)"});expect(button).toBeDisabled();
+ fireEvent.click(screen.getByLabelText(/authorize processing these exact documents/));expect(button).toBeEnabled();
+ fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"new water supply query"}});expect(button).toBeDisabled();
+ fireEvent.click(screen.getByLabelText(/authorize processing these exact documents/));fireEvent.click(button);
+ await screen.findByRole("alert");expect(screen.getByRole("alert")).toHaveTextContent("Not Configured");expect(mock).toHaveBeenCalledTimes(1);expect(mock.mock.calls[0][0]).toMatch(/evidence-semantic$/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
 });
