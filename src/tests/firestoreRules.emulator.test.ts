@@ -120,6 +120,11 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
     expect((await getDoc(ref)).data()?.title).toBe("Coauthor next");
   });
 
+  it("rejects demo contamination of persisted project creation and mutation",async()=>{
+    const db=environment.authenticatedContext("owner-a").firestore();
+    await assertFails(updateDoc(doc(db,"projects/project-a"),{version:2,isDemoProject:true}));
+    await assertFails(setDoc(doc(db,"projects/demo-attempt"),{...project("owner-a",{"owner-a":"Owner"}),isDemoProject:true,version:1}));
+  });
   it("keeps finalized version snapshots immutable", async () => {
     const firestore = environment.authenticatedContext("owner-a").firestore();
     const snapshot = doc(firestore, "projects/project-a/versions/version-1");

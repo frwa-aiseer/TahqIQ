@@ -595,8 +595,8 @@ it("R05a rejects forged claims, wrong section/project/actor, empirical results, 
  await expect(reviewGovernedDraft(f.ctx,{...draftDecision(d),draftDigest:"0".repeat(64)})).rejects.toThrow(/digest mismatch/);
 });
 it("R05a blocks numeric claims without exact supporting token and embedded unverified citations",async()=>{
- const f=await approvedDraftFixture({claimText:"The treatment increased yield by 120%."});await expect(f.create()).rejects.toThrow(/numeric token/);
- const g=await approvedDraftFixture({claimText:"The reported experiment concerns crop irrigation [3]."});await expect(g.create()).rejects.toThrow(/numeric token|embedded/);
+ await expect(approvedDraftFixture({claimText:"The treatment increased yield by 120%."})).rejects.toThrow(/numeric token/);
+ await expect(approvedDraftFixture({claimText:"The reported experiment concerns crop irrigation [3]."})).rejects.toThrow(/numeric token|embedded/);
  const h=await approvedDraftFixture({claimText:"See https://example.org for crop irrigation."});await expect(h.create()).rejects.toThrow(/embedded URL/);
 });
 it("R05a blocks drafting/review/export after source revocation, reports historical without content, allows hold",async()=>{

@@ -74,7 +74,8 @@ interface WritingStudioViewProps {
   onUpdateProject?: (updatedProject: ProjectState) => void;
 }
 
-export const WritingStudioView: React.FC<WritingStudioViewProps> = ({
+export const WritingStudioView: React.FC<WritingStudioViewProps> = props=>props.project.isDemoProject?<DemoWritingStudioView {...props}/>:<p role="status">Legacy direct insertion disabled. Use the exact governed manuscript drafts and current server receipts.</p>;
+const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
   sections,
   sources,
   activeCslStyle,

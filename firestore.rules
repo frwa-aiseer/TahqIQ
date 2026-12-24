@@ -74,11 +74,13 @@ service cloud.firestore {
         request.resource.data.ownerUid == request.auth.uid &&
         hasValidOwnerMembership(request.resource.data) &&
         request.resource.data.get('trustedTransitionIntegrity', null) == null &&
-        request.resource.data.get('submissionState', 'Draft') != 'Submission Ready';
+        request.resource.data.get('submissionState', 'Draft') != 'Submission Ready' &&
+        request.resource.data.get('isDemoProject', false) == false;
       
       allow update: if canWriteProject(resource.data) &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
         hasValidOwnerMembership(request.resource.data) &&
+        request.resource.data.get('isDemoProject', false) == resource.data.get('isDemoProject', false) &&
         request.resource.data.get('version', 0) is int &&
         request.resource.data.get('version', 0) == resource.data.get('version', 1) + 1 &&
         trustedTransitionFieldsUnchanged() &&

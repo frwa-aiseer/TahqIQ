@@ -248,10 +248,10 @@ function MainAppContent() {
   };
 
   const handleUpdateSection = (updatedSection: ManuscriptSection) => {
-    setProject((prev) => ({
+    setProject((prev) => prev.isDemoProject?({
       ...prev,
       sections: (prev.sections || []).map((s) => (s.id === updatedSection.id ? updatedSection : s)),
-    }));
+    }):prev);
   };
 
   const handleSelectOutlet = (outlet: TargetOutlet) => {

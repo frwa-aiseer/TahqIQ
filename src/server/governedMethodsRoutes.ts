@@ -1,3 +1,4 @@
+import {hasUnsupportedResultWording} from "../lib/governedScientificText";
 import {requireAdoptedAiMethodology} from "./governedGenericAiRoutes";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowTransaction,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
@@ -38,6 +39,7 @@ async function assemble(ctx:Context,tx:WorkflowTransaction,p:ProjectState,input:
  if(analysis.questionId!==q[0].id)return fail("Reviewed analysis must belong to the exact approved question.");
  await requireAdoptedAiMethodology(ctx,tx,p);
  const fields=METHODOLOGY_FIELD_KEYS.map(key=>({key,label:METHODOLOGY_FIELD_LABELS[key],value:w.fields[key].trim()||null}));
+ if([q[0].question,...fields.map(f=>f.value||""),...analysis.assumptions].some(hasUnsupportedResultWording))return fail("Unsupported empirical result wording in reported/planned protocol or question. Use exact governed Results receipt.");
  const origin=analysis.dataKind==="Synthetic"?"Synthetic input only — no real measurements or participants claimed.":"Researcher-deidentified supplied data; collection and measurement facts are not independently verified.";
  // All protocol prose is verbatim owner-reported, explicitly not represented as performed.
  const blocks=["Research question (owner-confirmed current saved question): "+q[0].question.trim(),"Researcher-reported protocol / planned field descriptions (not independently verified as performed; source mode: "+w.sourceMode+").",...fields.map(f=>f.label+": "+(f.value??"Researcher input required")),"Verified local computation on supplied inputs (not an independent study replication): "+origin, "Method: "+analysis.method+("conditionColumns" in analysis&&analysis.conditionColumns?"; ordered repeated condition columns: "+analysis.conditionColumns.join(", ")+"; same subject per complete row; Greenhouse–Geisser correction always applied (sphericity not independently verified)":"; outcome: "+analysis.outcome+(["linear-centered-ols-student-t-v1","logistic-centered-mle-wald-v1"].includes(analysis.algorithmVersion)?"; numeric predictor (intercept included): ":["paired-t-student-beta-v1","wilcoxon-conditional-signed-rank-v1"].includes(analysis.algorithmVersion)?"; second matched measurement: ":"; grouping variable: ")+analysis.group)+"; alpha: "+String(analysis.alpha)+"; input handling: "+analysis.missingDataStrategy+"; algorithm version: "+analysis.algorithmVersion+"."];

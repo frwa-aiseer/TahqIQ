@@ -148,6 +148,8 @@ export function getInsertableLiteratureEvidence(project: ProjectState): Insertab
 }
 
 export function getApprovedManuscriptAnalysisOutputs(project: ProjectState): AnalysisOutput[] {
+  // Legacy client records cannot authorize real writing or export; server receipts only.
+  if(!project.isDemoProject)return [];
   return (project.analysisOutputs || []).filter((output) => {
     if (!hasAttributableManuscriptApproval(output)) return false;
     if (!project.isDemoProject && (output.isDemo || output.isSynthetic)) return false;

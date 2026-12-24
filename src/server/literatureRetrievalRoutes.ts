@@ -1,3 +1,4 @@
+import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
 import {prepareAiDisposition,exactGatewayOutput,type AiDispositionRecord} from "./governedAiDisposition";
 import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
@@ -35,6 +36,7 @@ async function currentProject(ctx: Context, tx: WorkflowTransaction) {
   if (!obj(data)) return error("Project is unavailable.", "UNAUTHORIZED_SCOPE");
   const project: Record<string, unknown> = { id: ctx.projectId, ...data };
   if (project.id !== ctx.projectId || ctx.actor.role !== "Owner" || project.ownerUid !== ctx.actor.uid || !obj(project.members) || project.members[ctx.actor.uid] !== "Owner" || !ctx.actor.email) return error("Only the current authenticated project owner can approve or execute public literature search.", "UNAUTHORIZED_SCOPE");
+  if(project.isDemoProject===true)return error("Demo projects cannot use governed research retrieval or writing.");
   if (project.dataSensitivity !== "Public") return error("External retrieval is limited to explicitly Public projects.");
   if (project.trustedTransitionIntegrity !== undefined && !validateTrustedTransitionIntegrity(project as unknown as ProjectState).valid) return error("Project integrity check failed.");
   return project;
@@ -691,6 +693,7 @@ export async function decideGovernedClaim(ctx:Context,body:unknown,now=()=>new D
       if(await tx.get(claimConflictPath(ctx,p.claimText))!==null)return error("Known researcher-reported contradiction for exact claim wording; hold or revise the claim, cannot silently omit it.");
       if(assessment.status!=="Ready for human review"||digest(assessment)!==digest(p.assessment))return error("Unsupported, partial-only, context-only or contradictory claim cannot be approved; hold or reject and revise.");
       await revalidateClaimProposal(ctx,tx,project,p,timestamp);
+      if(!hasExactNumericStatementSupport(p.claimText,p.links.filter(l=>l.relationship==="Supports").map(l=>l.binding.exactPassage)))return error("A numeric token or quantitative wording requires an exact whole directly supported source statement; no numeric value-only match.");
     }
     if(prior!==null){
       if(!obj(prior)||prior.projectId!==ctx.projectId||prior.proposalId!==id||prior.actorUid!==ctx.actor.uid||prior.actorEmail!==ctx.actor.email||prior.proposalDigest!==digest(p)||prior.decision!==decision||prior.rationale!==rationale)return error("Immutable claim disposition already exists.","OPERATION_IDENTITY_CONFLICT");
@@ -739,7 +742,6 @@ const draftPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/manuscriptDraft
 const draftReviewPath=(ctx:Context,id:string)=>`${root(ctx.projectId)}/manuscriptDraftReviews/${id}`;
 const draftVersion="exact-claim-spans-v1";
 const sectionName=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
-const numericTokens=(s:string)=>s.match(/[-+]?\d+(?:[.,]\d+)*(?:[eE][-+]?\d+)?%?/g)||[];
 type DraftCitation={label:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
 type DraftSpan={sentenceId:string;text:string;start:number;end:number;claimId:string;claimDigest:string;claimProposalId:string;directEvidence:EvidenceBinding[];contextEvidence:Array<{relationship:ClaimEvidenceRelationship;binding:EvidenceBinding}>;citationLabels:string[]};
 type DraftDocument={id:string;projectId:string;actorUid:string;actorEmail:string;sectionId:string;sectionTitle:string;sectionVersion:number;parentDraftId:string|null;claimIds:string[];spans:DraftSpan[];citations:DraftCitation[];text:string;limitations:string[];algorithmVersion:string;createdAt:string;projectVersion:number;sealRevision:number;sealDigest:string;requestDigest:string;state:"Draft only"};
@@ -755,6 +757,7 @@ function draftingSection(project:ProjectState,id:string){
  if(/\b(results?|findings)\b/i.test(section.title))return error("Empirical Results drafting requires separately governed analysis-to-manuscript approval; not enabled here.");
  if(/^(methods|materials and methods|methodology)$/i.test(section.title.trim()))return error("Methods requires separately governed protocol and analysis approval; use Methods workflow.");
  if(/^(discussion|conclusion|abstract)$/i.test(section.title.trim()))return error("Downstream sections require current reviewed source-section dependencies; use synthesis workflow.");
+ if(!isLiteratureDraftSection(section.title))return error("Unrecognized or non-literature section; use its exact governed section workflow.");
  return section;
 }
 async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,sectionTitle:string,timestamp:string){
@@ -768,9 +771,8 @@ async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:Pro
  if(await tx.get(claimConflictPath(ctx,p.claimText))!==null||assessProposedLinks(p.links).status!=="Ready for human review"||digest(assessProposedLinks(p.links))!==digest(p.assessment))return error("Known contradiction or unsupported claim prevents drafting.");
  await revalidateClaimProposal(ctx,tx,project,p,timestamp);
  const direct=p.links.filter(l=>l.relationship==="Supports").map(l=>l.binding);
- // Numeric lexical guard only; it does not independently validate scientific interpretation.
- const supportNumbers=new Set(direct.flatMap(e=>numericTokens(e.exactPassage)));
- if(numericTokens(claim.claimText).some(token=>!supportNumbers.has(token)))return error("A numeric token in the claim is absent from its exact supporting passages. Review/revise the claim before drafting.");
+ // Literal full statement guard, never a matching-number allowlist.
+ if(!hasExactNumericStatementSupport(claim.claimText,direct.map(e=>e.exactPassage)))return error("A numeric token or quantitative wording requires an exact whole directly supported source statement; no numeric value-only match.");
  // Disallow researcher text that attempts to embed citations/links in the generated citation field.
  if(/https?:\/\/|\b10\.\d{4,9}\//i.test(claim.claimText)||/\[\s*(?:S?\d+\s*(?:[,;–-]\s*S?\d+\s*)*)\]/i.test(claim.claimText))return error("Claim already contains an embedded URL, DOI or numbered citation; revise as plain exact claim wording.");
  return {claim,p,direct,context:p.links.filter(l=>l.relationship!=="Supports").map(l=>({relationship:l.relationship,binding:l.binding}))};

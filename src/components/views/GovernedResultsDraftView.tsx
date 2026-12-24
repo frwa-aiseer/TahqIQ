@@ -1,10 +1,11 @@
+import {isEmpiricalResultsSection} from "../../lib/governedScientificText";
 import React,{useRef,useState} from "react";
 import type {ManuscriptSection} from "../../types";
 import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
 const field="rounded-xl border p-2 text-sm w-full block",btn="rounded-xl bg-slate-900 text-white px-4 py-2 text-sm font-semibold disabled:opacity-40";
 export function GovernedResultsDraftView({projectId,ownerUid,actorUid,saved,version,revision,sections}:{projectId:string;ownerUid?:string;actorUid?:string;saved:boolean;version:number;revision:number;sections:ManuscriptSection[]}){
  const enabled=!!actorUid&&actorUid===ownerUid&&saved;
- const available=sections.filter(s=>/\bresults?\b/i.test(s.title)&&s.state!=="Locked"&&s.status!=="Approved"&&!s.isDemo&&!s.isSynthetic);
+ const available=sections.filter(s=>isEmpiricalResultsSection(s.title)&&s.state!=="Locked"&&s.status!=="Approved"&&!s.isDemo&&!s.isSynthetic);
  const [analysisId,setAnalysisId]=useState("");const [proposal,setProposal]=useState<any>(null);const [confirmed,setConfirmed]=useState(false);const [origin,setOrigin]=useState(false);const [reason,setReason]=useState("");
  const [approvalId,setApprovalId]=useState("");const [approvals,setApprovals]=useState<Record<string,any>>({});const [selectedIds,setSelectedIds]=useState<string[]>([]);const [sectionId,setSectionId]=useState("");const [assemble,setAssemble]=useState(false);
  const [draftId,setDraftId]=useState("");const [draft,setDraft]=useState<any>(null);const [draftDigest,setDraftDigest]=useState("");const [current,setCurrent]=useState(true);const [parentId,setParentId]=useState<string|null>(null);

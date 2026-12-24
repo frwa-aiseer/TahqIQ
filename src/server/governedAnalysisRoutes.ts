@@ -1,3 +1,4 @@
+import {isEmpiricalResultsSection} from "../lib/governedScientificText";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
 import {createHash} from "node:crypto";
@@ -23,6 +24,7 @@ const methodVersion=(plan:AnalysisPlan)=>methodId(plan)===BOOTSTRAP_METHOD?BOOTS
 async function project(ctx:Context,tx:WorkflowTransaction){
  const p=await tx.get("projects/"+ctx.projectId);
  if(!obj(p)||p.id!==ctx.projectId||ctx.actor.role!=="Owner"||p.ownerUid!==ctx.actor.uid||!obj(p.members)||p.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email) return fail("Project owner required.","UNAUTHORIZED_SCOPE");
+ if(p.isDemoProject===true||p.submissionState==="Submission Ready")return fail("Non-demo current draft project required.");
  if(!validateTrustedTransitionIntegrity(p as unknown as ProjectState).valid)return fail("Project integrity check failed.");
  if(p.projectType==="Systematic review")return fail("Systematic review uses included reports and evidence; no participant-level empirical dataset required.");
  if(p.projectType==="Original qualitative research")return fail("Qualitative-only project cannot use the numerical analysis workflow; use governed qualitative coding.");
@@ -315,7 +317,7 @@ async function approvedResultBinding(ctx:Context,tx:WorkflowTransaction,id:strin
 }
 function resultSection(p:Record<string,unknown>,id:string){
  const sections=Array.isArray(p.sections)?p.sections.filter(s=>s?.id===id):[];
- if(sections.length!==1||!bounded(sections[0].title)||! /\bresults?\b/i.test(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return fail("Exact unlocked empirical Results section required.");
+ if(sections.length!==1||!bounded(sections[0].title)||!isEmpiricalResultsSection(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return fail("Exact unlocked empirical Results section required.");
  if(p.submissionState==="Submission Ready")return fail("Project is locked for submission.");
  return sections[0];
 }

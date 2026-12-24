@@ -252,6 +252,57 @@ def route_guard(route):
         blocked.append(u.hostname)
         route.abort()
     else: route.continue_()
+def ui_literature(page,project,title,claims):
+    page.goto(BASE+"/#step-1",wait_until="domcontentloaded");page.reload(wait_until="domcontentloaded")
+    page.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
+    open_project(page,title);page.goto(BASE+"/#step-4",wait_until="domcontentloaded")
+    panel=page.get_by_role("region",name="Governed manuscript drafting")
+    expect(panel).to_be_visible(timeout=30000)
+    for sid in ["sec-1","sec-3","sec-4","sec-5","sec-6"]:
+        panel.get_by_label("Manuscript section").select_option(sid)
+        expect(panel.get_by_text("Section not available in literature drafting:",exact=False)).to_be_visible()
+        assert panel.get_by_role("button",name="Assemble exact draft").count()==0
+    panel.get_by_label("Manuscript section").select_option("sec-2")
+    expect(panel.get_by_role("button",name="Assemble exact draft")).to_be_disabled()
+    for claim in claims:
+        panel.get_by_text(claim,exact=True).locator("xpath=..").get_by_role("checkbox").check()
+    expect(panel.get_by_role("button",name="Assemble exact draft")).to_be_disabled()
+    panel.get_by_label("I selected exact approved claims",exact=False).check()
+    panel.get_by_role("button",name="Assemble exact draft").click()
+    expect(panel.get_by_text("Exact literature claim draft saved.",exact=False)).to_be_visible(timeout=30000)
+    did=panel.get_by_label("Recover draft ID").input_value()
+    panel.get_by_label("I independently reviewed the exact draft",exact=False).check()
+    panel.get_by_label("Review rationale").fill("Synthetic exact literature source and draft reviewed.")
+    panel.get_by_role("button",name="Record independent review").click()
+    expect(panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
+    result=api(page,project,"manuscript/inspect",{"draftId":did})
+    check("actual "+title+" Introduction UI exact claims only; five other section selectors deny legacy literature injection",result["current"] and result["draft"]["claimIds"]==claims and result["review"]["manuscriptApproved"] is False)
+    return result
+
+def ui_results(page,project,approval):
+    page.goto(BASE+"/#step-7",wait_until="domcontentloaded")
+    panel=page.get_by_role("region",name="Governed Results drafting")
+    expect(panel).to_be_visible(timeout=30000)
+    expect(panel.get_by_role("button",name="Assemble Results draft")).to_be_disabled()
+    panel.get_by_label("Recover approved wording ID").fill("resultapproval-"+"0"*48)
+    panel.get_by_role("button",name="Recover wording").click()
+    expect(panel.get_by_role("alert")).to_be_visible(timeout=30000)
+    panel.get_by_label("Recover approved wording ID").fill(approval)
+    panel.get_by_role("button",name="Recover wording").click()
+    expect(panel.get_by_text("Exact approved wording recovered.",exact=True)).to_be_visible(timeout=30000)
+    panel.get_by_label("Results section").select_option("sec-4")
+    expect(panel.get_by_role("button",name="Assemble Results draft")).to_be_disabled()
+    panel.get_by_label("I confirm exact approved analysis wording",exact=False).check()
+    panel.get_by_role("button",name="Assemble Results draft").click()
+    expect(panel.get_by_text("Literal Results draft saved.",exact=False)).to_be_visible(timeout=30000)
+    did=panel.get_by_label("Recover Results draft ID").input_value()
+    panel.get_by_label("I separately reviewed exact Results wording",exact=False).check()
+    panel.get_by_label("Results review rationale").fill("Synthetic exact computed result and origin separately reviewed.")
+    panel.get_by_role("button",name="Record Results review").click()
+    expect(panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
+    result=api(page,project,"analysis/result-inspect",{"draftId":did})
+    check("actual Results UI rejects unknown approval, requires exact reviewed wording and synthetic label",result["current"] and result["draft"]["approvalIds"]==[approval] and "Synthetic input fixture only" in result["draft"]["text"] and result["review"]["manuscriptApproved"] is False)
+    return result
 def run_concurrency(a,b,browser):
     # Dedicated same-project two-tab owner and authorized collaborator autosave tests.
     CID="uat-concurrency-project";CT="UAT Shared Synthetic Concurrency"; topic="e.g., Application of Machine Learning in Academic Writing Verification"
@@ -407,7 +458,7 @@ with sync_playwright() as pw:
         again=api(a,OWNER,base,{"proposalOperationId":op});check("durable retrieval replay no duplicate call",again["orchestration"]["replayed"] is True)
         api(a,OWNER,base+"/review",{"proposalOperationId":op,"selectedSourceIds":[source],"rationale":"Review synthetic fixture metadata"})
         api(a,OWNER,base+"/import",{"proposalOperationId":op,"confirmedImport":True,**version(a)})
-        doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer."
+        doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.\n\nThe synthetic fixture recorded 12 plot labels."
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         a.set_viewport_size({"width":390,"height":844})
         a.get_by_label("Proposal operation ID (recover saved workflow)").fill(op)
@@ -419,7 +470,7 @@ with sync_playwright() as pw:
         evui.get_by_label("Rights basis").fill("Synthetic fixture made for this test")
         expect(uploader).to_be_disabled();evui.get_by_label("I have the right to store",exact=False).check();expect(uploader).to_be_disabled()
         evui.get_by_label("I confirm this exact file matches",exact=False).check();uploader.click()
-        expect(evui.get_by_text("Indexed 2 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
+        expect(evui.get_by_text("Indexed 3 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
         docid=evui.get_by_label("Indexed document IDs",exact=False).input_value()
         d=api(a,OWNER,base+"/document-inspect",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1"})
         check("actual mobile evidence upload lawful and exact immutable bytes",d["document"]["documentId"]==docid and d["document"]["documentHash"]==hashlib.sha256(doc).hexdigest())
@@ -491,13 +542,24 @@ with sync_playwright() as pw:
         cp=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(a)})
         c=api(a,OWNER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(a)})
         claim=c["disposition"]["claimId"]
-        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-draft","sectionId":"sec-2","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
-        api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic literature draft reviewed for UAT",**version(a)})
+        nfound=api(a,OWNER,base+"/evidence-query",{"proposalOperationId":op,"documentIds":[docid],"query":"plot labels","limit":5})
+        nhit=nfound["results"][0]
+        api(a,OWNER,base+"/passage-review",{"proposalOperationId":op,"documentId":docid,"chunkId":nhit["chunkId"],"decision":"Relevant","rationale":"Synthetic numeric sample exact passage"})
+        ne=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":nhit["chunkId"],"expectedDocumentHash":nhit["documentHash"],"expectedChunkHash":nhit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic literal numeric context reviewed",**version(a)})
+        numid=ne["evidence"]["evidenceId"]
+        nc={"claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Exact numerical context check","evidenceLinks":[{"evidenceId":numid,"relationship":"Supports","rationale":"Synthetic direct passage only"}]}
+        bad=api(a,OWNER,base+"/claim-propose",{**nc,"proposalKey":"uat-numeric-context-forgery","claimText":"Crop yield increased by 12%.",**version(a)})
+        api(a,OWNER,base+"/claim-decide",{"proposalId":bad["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Same token is not same variable or unit",**version(a)},403)
+        good=api(a,OWNER,base+"/claim-propose",{**nc,"proposalKey":"uat-numeric-literal-claim","claimText":"The synthetic fixture recorded 12 plot labels.",**version(a)})
+        gooddec=api(a,OWNER,base+"/claim-decide",{"proposalId":good["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Exact whole numeric source statement",**version(a)})
+        numclaim=gooddec["disposition"]["claimId"]
+        check("actual identical token wrong unit/context denied; exact literal synthetic statement approved",bool(numclaim))
+        ld=ui_literature(a,OWNER,"UAT Owner Synthetic Research",[claim,numclaim])
         oldld=ld
-        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
+        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
         api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic revised literature draft reviewed",**version(a)})
         historical_ld=api(a,OWNER,"manuscript/inspect",{"draftId":oldld["draft"]["id"]})
-        api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
+        api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim,numclaim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
         check("actual concurrent stale manuscript parent denied, immutable old reviewed draft historical",historical_ld["current"] is False and historical_ld["draftDigest"]==oldld["draftDigest"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"])
         an=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture.csv","csv":"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic arbitrary score units for fixture analysis"})
         api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic exact inputs and assumptions reviewed"})
@@ -511,8 +573,9 @@ with sync_playwright() as pw:
         check("actual synthetic dataset replacement has independent immutable identity/hash, no copied approval",replacement["id"]!=an["id"] and replacement["datasetHash"]!=an["datasetHash"] and replacement_read["approval"] is None and original_read["stored"]["resultHash"]==ar["resultHash"])
         w=api(a,OWNER,"analysis/result-wording",{"analysisId":an["id"]})
         wa=api(a,OWNER,"analysis/result-approve",{"analysisId":an["id"],"wordingDigest":w["wordingDigest"],"resultHash":ar["resultHash"],"confirmedExactWording":True,"confirmedOriginAndLimits":True,"rationale":"Synthetic origin and uncertainty wording reviewed"})
-        rd=api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-results-draft","sectionId":"sec-4","approvalIds":[wa["approval"]["approvalId"]],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
-        api(a,OWNER,"analysis/result-review",{"draftId":rd["draft"]["id"],"draftDigest":rd["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic results draft reviewed for UAT",**version(a)})
+        api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-forged-results-draft","sectionId":"sec-4","approvalIds":["resultapproval-"+"0"*48],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)},403)
+        api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-forged-number-in-results","sectionId":"sec-4","approvalIds":[wa["approval"]["approvalId"]],"parentDraftId":None,"confirmedExactAssembly":True,"text":"p = 0.000003",**version(a)},400)
+        rd=ui_results(a,OWNER,wa["approval"]["approvalId"])
         api(b,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-denied","confirmedPublicRegistryLookup":True},403)
         # Reload real project from browser rather than carrying stale client state across trusted mutations.
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
@@ -935,8 +998,7 @@ with sync_playwright() as pw:
         cp=api(b,OTHER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(b,OTHER)})
         c=api(b,OTHER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(b,OTHER)})
         claim=c["disposition"]["claimId"]
-        ld=api(b,OTHER,"manuscript/draft",{"draftKey":"uat-literature-draft","sectionId":"sec-2","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(b,OTHER)})
-        api(b,OTHER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic literature draft reviewed for UAT",**version(b,OTHER)})
+        ld=ui_literature(b,OTHER,"UAT Other Synthetic Research",[claim])
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");b.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
         open_project(b,"UAT Other Synthetic Research")
         # Actual qualitative manuscript Methods and Findings from the same reviewed receipt.
@@ -1206,7 +1268,7 @@ with sync_playwright() as pw:
         contradiction=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-cross-source-conflict","claimText":"The synthetic fixtures agree on an increase.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Explicit comparison of differently stated synthetic effects only","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Fixture A explicitly describes an increase"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Contradicts","rationale":"Fixture B explicitly describes no increase"}],**version(a,REVIEW)})
         check("actual distinct included report evidence comparison flags contradiction",contradiction["proposal"]["assessment"]["status"]=="Contradiction reported" and len(set(x["binding"]["sourceId"] for x in contradiction["proposal"]["links"]))==2)
         api(a,REVIEW,base+"/claim-decide",{"proposalId":contradiction["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Must block contradicted claim",**version(a,REVIEW)},403)
-        cp=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-claim","claimText":"The two synthetic review fixtures describe test reports.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Exact test wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
+        cp=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-claim","claimText":"The synthetic review fixtures describe test reports.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Exact test wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
         check("claim binds exact included report and document hash",all(x["binding"]["systematicProof"]["reviewId"]==review_id for x in cp["proposal"]["links"]) and {x["binding"]["systematicProof"]["documentHash"] for x in cp["proposal"]["links"]}=={hit["documentHash"],hit2["documentHash"]})
         introclaim=api(a,REVIEW,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separate exact human claim review",**version(a,REVIEW)})
         cov=api(a,REVIEW,"systematic-review/evidence-coverage",{})
@@ -1218,7 +1280,7 @@ with sync_playwright() as pw:
         a.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         expect(a.get_by_text("Systematic review evidence pathway",exact=True)).to_be_visible(timeout=30000)
         check("systematic no empirical dataset UI forced",not a.get_by_text("Governed local statistical analysis",exact=True).count())
-        cp2=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-findings","claimText":"Both included synthetic reports are test fixtures.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Exact test finding wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
+        cp2=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-findings","claimText":"The included synthetic reports are test fixtures.","claimType":"Background fact","manuscriptSection":"Results","rationale":"Exact test finding wording","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Direct fixture passage"},{"evidenceId":ev2["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Second fixture confirms synthetic report"}],**version(a,REVIEW)})
         rc=api(a,REVIEW,base+"/claim-decide",{"proposalId":cp2["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separate exact human finding review",**version(a,REVIEW)})
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Systematic Synthetic Review")
         a.goto(BASE+"/#step-4",wait_until="domcontentloaded")
@@ -1228,7 +1290,7 @@ with sync_playwright() as pw:
             sys.get_by_label("Systematic draft kind").select_option(kind)
             sys.get_by_label("Systematic manuscript section").select_option(section)
             sys.get_by_label("Finalized systematic review cohort ID").fill(review_id)
-            if kind=="Results":sys.get_by_label("Both included synthetic reports are test fixtures.",exact=True).check()
+            if kind=="Results":sys.get_by_label("The included synthetic reports are test fixtures.",exact=True).check()
             sys.get_by_role("button",name="Preview systematic manuscript inputs").click()
             expect(sys.get_by_text("Input SHA-256",exact=False)).to_be_visible(timeout=30000)
             if kind=="Results":
@@ -1246,8 +1308,7 @@ with sync_playwright() as pw:
             check("systematic "+kind+" actual reviewed draft with current cohort, no raw fixture",reviewed["current"] and reviewed["draft"]["assembly"]["links"]["reviewId"]==review_id and doc.decode() not in json.dumps(reviewed) and reviewed["review"]["publicationReady"] is False)
             sys.get_by_role("button",name="Prepare next systematic section or revision").click()
         api(b,REVIEW,"manuscript/systematic-inspect",{"draftId":draftids[1]},403)
-        intro=api(a,REVIEW,"manuscript/draft",{"draftKey":"uat-systematic-intro","sectionId":"sec-2","claimIds":[introclaim["disposition"]["claimId"]],"parentDraftId":None,"confirmedExactAssembly":True,**version(a,REVIEW)})
-        api(a,REVIEW,"manuscript/review",{"draftId":intro["draft"]["id"],"draftDigest":intro["draftDigest"],"decision":"Reviewed","confirmedExactDraft":True,"rationale":"Separate synthetic introduction review",**version(a,REVIEW)})
+        intro=ui_literature(a,REVIEW,"UAT Systematic Synthetic Review",[introclaim["disposition"]["claimId"]])
         gp=api(a,REVIEW,base+"/claim-propose",{"proposalKey":"uat-systematic-gap-claim","claimText":"The synthetic report is a test fixture and supplies no real research observations.","claimType":"Limitation","manuscriptSection":"Discussion","rationale":"Exact source-scoped limitation","evidenceLinks":[{"evidenceId":ev["evidence"]["evidenceId"],"relationship":"Supports","rationale":"Exact fixture limitation"}],**version(a,REVIEW)})
         api(a,REVIEW,base+"/claim-decide",{"proposalId":gp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Separate scoped limitation review",**version(a,REVIEW)})
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Systematic Synthetic Review");a.goto(BASE+"/#step-4",wait_until="domcontentloaded")

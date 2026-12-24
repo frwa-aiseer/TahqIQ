@@ -1,3 +1,4 @@
+import {hasNumericWording,hasUnsupportedResultWording} from "../lib/governedScientificText";
 import {requireAdoptedAiMethodology} from "./governedGenericAiRoutes";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
@@ -54,10 +55,12 @@ async function assemble(c:Context,t:WorkflowTransaction,p:ProjectState,i:Input){
  const limitations=["Only researcher-confirmed qualitative coding and interpretation; no independent scientific validity, participant representativeness, prevalence, saturation, causal or generalizable claim established.","No direct corpus quotation authorized; provenance uses hashed line locators only.","Protocol and ethics details are researcher-reported/planned, not independently verified as performed.","Review-only draft; no publication approval."];
  let blocks:string[];
  if(i.kind==="Methods"){
+  if([question[0].question,q.method,...fields.map(x=>x.value||""),...q.codebook.flatMap(x=>[x.label,x.definition]),q.reflexiveMemo,q.limitations].some(hasUnsupportedResultWording))return fail("Unsupported empirical result wording in qualitative planned protocol.");
   noUnapprovedQuote([question[0].question,q.method,...fields.map(x=>x.value||""),...q.codebook.flatMap(x=>[x.label,x.definition]),q.reflexiveMemo,q.limitations],q.corpusLines);
   blocks=["Research question (owner-confirmed): "+question[0].question.trim(),"Researcher-reported protocol/planned field descriptions; not independently verified as performed. Source mode: "+w.sourceMode+".",...fields.map(f=>f.label+": "+(f.value??"Researcher input required")),origin,"Researcher-described coding method: "+q.method,...q.codebook.map(c=>"Code "+c.id+": "+c.label+" — "+c.definition),"Researcher reflexive memo: "+q.reflexiveMemo,"Researcher limitations: "+q.limitations];
  }else{
   noUnapprovedQuote(q.themes.flatMap(x=>[x.label,x.interpretation,x.negativeCaseRationale]).concat(q.limitations),q.corpusLines);
+  if(q.themes.flatMap(x=>[x.label,x.interpretation,x.negativeCaseRationale]).concat(q.limitations).some(x=>hasNumericWording(x)||hasUnsupportedResultWording(x)))return fail("Unsupported quantitative claim wording in qualitative findings or limitations; no numerical inference is enabled.");
   if(q.themes.some(x=>/\b(?:statistically significant|(?:data )?saturation (?:was )?(?:achieved|reached)|caus(?:es|ed|ally demonstrates)|generaliz(?:able|es) (?:to|across)|p\s*[<=>]\s*\d)|\d+(?:\.\d+)?\s*%/i.test([x.label,x.interpretation,x.negativeCaseRationale].join(" "))))return fail("Unsupported quantitative, saturation, causal or generalization claim in interpretation. Revise reviewed coding.");
   blocks=[origin,"Researcher-confirmed human interpretations from exact separately reviewed qualitative coding; not independent findings.",...q.themes.flatMap(x=>["["+x.themeId+"] Researcher theme: "+x.label,"Researcher interpretation: "+x.interpretation,"Negative-case review rationale: "+x.negativeCaseRationale,"Supporting and negative-case provenance: exact hashed line locators in the review manifest; no corpus quotation disclosed."]),"Researcher limitations: "+q.limitations];
  }

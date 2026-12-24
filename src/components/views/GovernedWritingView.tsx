@@ -1,3 +1,4 @@
+import {isLiteratureDraftSection} from "../../lib/governedScientificText";
 import React,{useRef,useState} from "react";
 import type {ClaimItem,ManuscriptSection} from "../../types";
 import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
@@ -12,7 +13,7 @@ export function GovernedWritingView({projectId,ownerUid,actorUid,publicProject,s
  const selected=sections.find(s=>s.id===sectionId),normalize=(x:string)=>x.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
  const sectionClaims=claims.filter(c=>selected&&normalize(c.manuscriptSection)===normalize(selected.title));
  const available=sectionClaims.filter(c=>c.governedApproval&&c.state==="Verified"&&c.verificationStatus==="Verified"&&c.isResearcherApproved&&c.claimType!=="Researcher result"&&!c.isDemo&&!c.isSynthetic);
- const sectionAllowed=!!selected&&selected.state!=="Locked"&&selected.status!=="Approved"&&!selected.isDemo&&!selected.isSynthetic&&!/\bresults?\b/i.test(selected.title)&&!/^(methods|materials and methods|methodology|discussion|conclusion|abstract)$/i.test(selected.title.trim());
+ const sectionAllowed=!!selected&&selected.state!=="Locked"&&selected.status!=="Approved"&&!selected.isDemo&&!selected.isSynthetic&&isLiteratureDraftSection(selected.title);
  const run=async(fn:()=>Promise<void>)=>{if(!enabled||lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Operation failed safely.");}finally{setBusy(false);lock.current=false;}};
  const call=async(route:string,body:Record<string,unknown>)=>{const r=await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/manuscript/${route}`,projectId,{method:"POST",body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||"Server refused operation.");return d;};
  const reset=()=>{setDraft(null);setCritique(null);setDigest("");setReview(null);setCurrent(true);setChecked(false);setReason("");setConfirmed(false);key.current=null;};

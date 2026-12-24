@@ -174,6 +174,9 @@ describe("TQ-VSC-004 safe literature and statistical insertion", () => {
     });
     project.analysisOutputs = [approved];
 
+    expect(getApprovedManuscriptAnalysisOutputs(project)).toEqual([]);
+    expect(()=>buildApprovedAnalysisInsertion(approved,project,"full")).toThrow(/blocked/i);
+    project.isDemoProject=true;
     expect(getApprovedManuscriptAnalysisOutputs(project)).toEqual([approved]);
     const insertion = buildApprovedAnalysisInsertion(approved, project, "full");
     expect(insertion).toContain("Approved for Manuscript Quantitative Results");
@@ -213,6 +216,8 @@ describe("TQ-VSC-004 safe literature and statistical insertion", () => {
     project.figures = [{ id: "fig-completed", analysisRunId: "completed" } as any, { id: "fig-approved", analysisRunId: "approved" } as any];
     project.tables = [{ id: "table-completed", analysisRunId: "completed" } as any, { id: "table-approved", analysisRunId: "approved" } as any];
 
+    expect(getApprovedManuscriptFigures(project)).toEqual([]);expect(getApprovedManuscriptTables(project)).toEqual([]);
+    project.isDemoProject=true;
     expect(getApprovedManuscriptFigures(project).map((item) => item.id)).toEqual(["fig-approved"]);
     expect(getApprovedManuscriptTables(project).map((item) => item.id)).toEqual(["table-approved"]);
   });
