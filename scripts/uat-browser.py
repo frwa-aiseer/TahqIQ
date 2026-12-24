@@ -1593,6 +1593,42 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=60000) as item:qpub.get_by_role("button",name="Download review PDF",exact=True).click()
         item.value.save_as(str(OUT/"qualitative-review.pdf"));verify_standalone_pdf(OUT/"qualitative-review.pdf",OUT/"qualitative-review-package.zip","qualitative")
         verify_all_direct_formats(b,qpub,"qualitative")
+        # Optional actual factual cover draft: exact title+reported outlet,
+        # independent owner review, express selection, immutable archive and revocation.
+        qpub.get_by_role("button",name="Check optional reviewed artifacts").click()
+        coverpanel=qpub.get_by_role("region",name="Factual cover-letter draft")
+        expect(coverpanel.get_by_text("Factual unsigned cover-letter draft · Needs separate review")).to_be_visible(timeout=30000)
+        opt=api(b,OTHER,"publication/format-options",ncbody);cover=opt["cover"]
+        assert not cover["reviewed"] and not cover["withdrawn"] and cover["file"]["sha256"]==hashlib.sha256(cover["content"].encode()).hexdigest()
+        assert not any(x["id"]==cover["id"] for x in opt["options"])
+        cb={**ncbody,"artifactId":cover["id"],"artifactDigest":cover["artifactDigest"],"confirmedExact":True,"decision":"Reviewed","rationale":"Synthetic exact factual cover draft reviewed; no publication authorized."}
+        api(a,OTHER,"publication/cover-review",cb,403);api(b,OTHER,"publication/cover-review",{**cb,"artifactDigest":"0"*64},403)
+        api(b,OTHER,"publication/formats",{**ncbody,"selectedArtifactIds":[cover["id"]]},403)
+        coverpanel.get_by_label("I reviewed the exact factual cover draft",exact=False).check()
+        coverpanel.get_by_label("Cover draft review rationale").fill("Synthetic exact factual unsigned draft reviewed; no sending or approval.")
+        coverpanel.get_by_role("button",name="Record cover draft review").click();expect(qpub.get_by_text("Factual cover draft disposition recorded",exact=False)).to_be_visible(timeout=30000)
+        qpub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(coverpanel.get_by_text("Factual unsigned cover-letter draft · Reviewed")).to_be_visible(timeout=30000)
+        qpub.get_by_label("Reviewed factual cover-letter draft",exact=True).check()
+        with b.expect_download(timeout=60000) as cdl:qpub.get_by_role("button",name="Download review ZIP package").click()
+        cdl.value.save_as(str(OUT/"qualitative-selected-cover.zip"))
+        import zipfile
+        with zipfile.ZipFile(OUT/"qualitative-selected-cover.zip") as z:
+            names=z.namelist();assert z.testzip() is None and len(names)==len(set(names))==16
+            ci=json.loads(z.read("archive-manifest-REVIEW-ONLY.json"));assert ci["selectedArtifactIds"]==[cover["id"]] and not ci["publicationReady"]
+            body=z.read(cover["file"]["filename"]);assert body.decode()==cover["content"] and hashlib.sha256(body).hexdigest()==cover["file"]["sha256"]
+            assert b"NOT FOR SUBMISSION" in body and b"researcher-reported intended outlet" in body and b"uat-other@example.invalid" not in body and b"Synthetic supportive tool statement." not in body
+            bind=ci["selectedArtifactBindings"][0];assert bind["packageDigest"]==ncbody["packageDigest"] and not bind["outlet"]["verifiedSource"] and bind["file"]==cover["file"] and bind["reviewReceiptDigest"]
+            assert set(names)=={f["filename"] for f in ci["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
+            assert all(len(z.read(f["filename"]))==f["size"] and hashlib.sha256(z.read(f["filename"])).hexdigest()==f["sha256"] for f in ci["files"])
+        check_export_receipt(b,OTHER,OUT/"qualitative-selected-cover.zip",True)
+        check("actual explicit reviewed cover draft only, exact current profile/title/hash, ZIP16 actual files with no placeholders or raw data",True)
+        coverpanel.get_by_label("I reviewed the exact factual cover draft",exact=False).check()
+        coverpanel.get_by_label("Cover draft review rationale").fill("Synthetic independent withdrawal of cover draft review; no sending.")
+        coverpanel.get_by_role("button",name="Withdraw cover draft review").click();expect(qpub.get_by_text("Factual cover draft disposition recorded",exact=False)).to_be_visible(timeout=30000)
+        qpub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(coverpanel.get_by_text("Factual unsigned cover-letter draft · Withdrawn")).to_be_visible(timeout=30000)
+        expect(qpub.get_by_label("Reviewed factual cover-letter draft",exact=True)).to_have_count(0)
+        api(b,OTHER,"publication/formats",{**ncbody,"selectedArtifactIds":[cover["id"]]},403)
+        check("actual cover review withdrawal blocks selection and cannot fake a placeholder",True)
         # Real changed Conclusion source excerpt and rebuilt Abstract, followed by distinct
         # exact same-reviewer re-check of the affected section. Other P0 issues stay Hold.
         ownerReview.get_by_role("button",name="Inspect specialist assignment").click()
@@ -1636,6 +1672,7 @@ with sync_playwright() as pw:
         closure=api(b,OTHER,"publication/revision-inspect",changedscope);assert next(r for r in closure["rows"] if r["id"]==revised_limit["id"])["recordedState"]=="Verified Resolved" and not closure["publicationReady"] and any(r["severity"]=="P0" and r["recordedState"]=="Open" for r in closure["rows"])
         api(b,OTHER,"publication/revision-inspect",ncbody,403)
         api(b,OTHER,"publication/review-layout-export",layoutbody,403)
+        api(b,OTHER,"publication/cover-review",cb,403)
         check("actual owner changed Conclusion and dependent Abstract, recorded addressed, distinct reviewer rechecked exact section, owner verified resolved; stale/P0 remain blocked",True)
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")

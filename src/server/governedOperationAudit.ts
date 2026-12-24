@@ -52,6 +52,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/declarations-save":["AUTHOR_ETHICS_DECLARATIONS_RECORDED","DeclarationProfile"],
  "publication/declarations-attest":["AUTHOR_SIGNED_OFF_REVIEW_ONLY","AuthorAttestation"],
  "publication/declarations-withdraw":["AUTHOR_ATTESTATION_WITHDRAWN","AuthorAttestation"],
+ "publication/cover-review":["COVER_DRAFT_REVIEWED","CoverDraft"],
  "publication/visual-review":["ARTIFACT_REVIEWED","ScientificVisual"],
  "publication/export":["EXPORT_RECORDED","ReviewPackage",true],
  "publication/review-layout-export":["REVIEW_LAYOUT_EXPORTED","ReviewLayoutJob"],

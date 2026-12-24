@@ -1,3 +1,4 @@
+import {reviewFactualCover} from "./src/server/governedCoverLetter";
 import {inspectEmpiricalGap,saveEmpiricalGap} from "./src/server/governedEmpiricalGapRoutes";
 import {INGESTION_BODY_LIMIT,IngestionError,createIngestionPreview} from "./src/server/governedDocumentIngestion";
 import {boundAgentRuntime,listAgentRuntime} from "./src/server/agentRuntimeRegistry";
@@ -574,6 +575,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   app.post("/api/projects/:projectId/publication/citation-style-preview",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(previewReviewCitationStyle));
   app.post("/api/projects/:projectId/publication/journal-compliance",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectJournalCompliance));
   app.post("/api/projects/:projectId/publication/formats",protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(exportReviewFormats));
+  app.post("/api/projects/:projectId/publication/cover-review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewFactualCover));
   app.post("/api/projects/:projectId/publication/visual-review",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(reviewComparisonVisuals));
   app.post("/api/projects/:projectId/publication/format-options",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(listReviewExportOptions));
   app.post("/api/projects/:projectId/publication/export-job-inspect",protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(inspectReviewExportJob));

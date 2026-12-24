@@ -1,3 +1,4 @@
+import {reviewFactualCover,createFactualCoverText} from "../server/governedCoverLetter";
 import {inspectJournalCompliance,inspectReviewLayoutPolicy,exportReviewLayout} from "../server/governedReviewFormats";
 import {OUTLET_REQUIREMENT_FIELDS} from "../lib/outletRequirements";
 import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "../server/governedEthicsRoutes";
@@ -931,6 +932,16 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const ai=JSON.parse(await zip.file("ai-disclosure-REVIEW-ONLY.json")!.async("string"));expect(ai.authorReported.state).toBe("Unknown");expect(ai.ledgerCompleteness).toContain("Unknown");
  const integrity=JSON.parse(await zip.file("integrity-report-REVIEW-ONLY.json")!.async("string"));expect(integrity.reportDigest).toBe(index.preflightReportDigest);expect(integrity.publicationReady).toBe(false);
  const opts=await listReviewExportOptions(f.ctx,exportInput);expect(opts.options).toHaveLength(1);expect(opts.visual?.reviewed).toBe(false);const id=opts.options[0].id;
+ const cover=opts.cover!;expect(cover.reviewed).toBe(false);expect(cover.file.sha256).toBe(createHash("sha256").update(cover.content).digest("hex"));expect(cover.content).toContain("NOT FOR SUBMISSION");expect(cover.content).toContain(profile.profile.title);expect(cover.content).not.toContain("coauthor@example.invalid");expect(createFactualCoverText("<b>Title</b>","[Outlet]")).not.toContain("<b>");
+ const cb={...exportInput,artifactId:cover.id,artifactDigest:cover.artifactDigest,confirmedExact:true,decision:"Reviewed",rationale:"Checked exact factual unsigned cover draft; no submission authorized."};
+ await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[cover.id]})).rejects.toThrow(/outside/);
+ await expect(reviewFactualCover(coauthor,cb)).rejects.toThrow();
+ await expect(reviewFactualCover(f.ctx,{...cb,artifactDigest:"0".repeat(64)})).rejects.toThrow(/exact/);
+ const cr=await reviewFactualCover(f.ctx,cb);expect(cr.publicationReady).toBe(false);
+ await expect(reviewFactualCover(f.ctx,cb)).rejects.toThrow(/already recorded/);
+ expect((await listReviewExportOptions(f.ctx,exportInput)).options.some(x=>x.id===cover.id)).toBe(true);
+ const coverComp=await inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[cover.id]});expect(coverComp.selectedArtifactIds).toEqual([cover.id]);expect(coverComp.publicationReady).toBe(false);
+
  const vis=opts.visual!;expect(vis.summary.dataKind).toContain("Synthetic");
  await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
  const vb={...exportInput,artifactId:vis.id,artifactDigest:vis.artifactDigest,confirmedExact:true,decision:"Reviewed",rationale:"Checked exact synthetic estimates and confidence interval."};
@@ -940,6 +951,15 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const vc=await inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]});expect(vc.rows.find(x=>x.id==="figureLimit")?.state).toBe("BLOCKER");expect(vc.rows.find(x=>x.id==="tableLimit")?.state).toBe("BLOCKER");
  const vo=await listReviewExportOptions(f.ctx,exportInput);expect(vo.options.some(x=>x.id===vis.id)).toBe(true);
  const va=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id,id]});for(const f of vis.files){const item=va.files.find(x=>x.filename===f.filename)!;expect(item.sha256).toBe(f.sha256);expect(item.size).toBe(f.size);}
+ expect(va.files.some(x=>x.filename===cover.file.filename)).toBe(false);
+ const all=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id,id,cover.id]});
+ const allZip=await JSZip.loadAsync(Buffer.from(all.files.find(f=>f.filename.endsWith(".zip"))!.contentBase64,"base64"),{checkCRC32:true});
+ expect(Object.keys(allZip.files)).toHaveLength(19);const coverBytes=await allZip.file(cover.file.filename)!.async("nodebuffer");expect(coverBytes.toString()).toBe(cover.content);expect(createHash("sha256").update(coverBytes).digest("hex")).toBe(cover.file.sha256);
+ const aiManifest=JSON.parse(await allZip.file("archive-manifest-REVIEW-ONLY.json")!.async("string"));
+ expect(aiManifest.selectedArtifactBindings.find((x:any)=>x.file?.filename===cover.file.filename)).toMatchObject({packageDigest:newPkg.packageDigest,reviewReceiptDigest:cr.receiptDigest,outlet:{verifiedSource:false},file:cover.file});expect(aiManifest.publicationReady).toBe(false);
+ for(const info of aiManifest.files){const bytes=await allZip.file(info.filename)!.async("nodebuffer");expect(bytes.length).toBe(info.size);expect(createHash("sha256").update(bytes).digest("hex")).toBe(info.sha256);}
+ await reviewFactualCover(f.ctx,{...cb,decision:"Withdraw"});await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[cover.id]})).rejects.toThrow(/outside/);await expect(inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[cover.id]})).rejects.toThrow(/withdrawn/);expect((await listReviewExportOptions(f.ctx,exportInput)).cover?.withdrawn).toBe(true);
+
  await reviewComparisonVisuals(f.ctx,{...vb,decision:"Withdraw"});await expect(inspectJournalCompliance(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/stale|withdrawn/);await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[vis.id]})).rejects.toThrow(/outside/);
  const selected=await exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]});const selectedZip=await JSZip.loadAsync(Buffer.from(selected.files.find(x=>x.filename.endsWith(".zip"))!.contentBase64,"base64"),{checkCRC32:true});
  const si=JSON.parse(await selectedZip.file("archive-manifest-REVIEW-ONLY.json")!.async("string")),sr=JSON.parse(await selectedZip.file("results-provenance-REVIEW-ONLY.json")!.async("string"));expect(si.selectedArtifactIds).toEqual([id]);expect(sr.artifactId).toBe(id);expect(sr.binding.packageDigest).toBe(newPkg.packageDigest);expect(sr.binding.evidenceDigest).toBe(digest(sr.links));expect(JSON.stringify(sr)).not.toContain("score,group");expect(selected.exportJob.exportId).not.toBe(binary.exportJob.exportId);
