@@ -131,11 +131,37 @@ with sync_playwright() as pw:
         check("fixture registry exact match",reg["result"]["status"]=="Match")
         api(a,OWNER,base+"/source-approve",{"proposalOperationId":op,"sourceId":source,"checkId":reg["checkId"],"confirmedIdentity":True,"rationale":"Synthetic registry fixture exact identity reviewed",**version(a)})
         semantic_query={"proposalOperationId":op,"documentIds":[docid],"query":"water supply to plants","limit":5,"confirmedLocalProcessing":True}
-        missing=api(a,OWNER,base+"/evidence-semantic",semantic_query,403)
-        check("local model unavailable fails closed without semantic or lexical results","Not Configured" in missing.get("error","") and not missing.get("results"))
+        if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
+            semantic_query["filters"]={"yearFrom":2024,"yearTo":2024,"sourceVerification":"Registry verified"}
+            real=api(a,OWNER,base+"/evidence-semantic",semantic_query)
+            top=real["results"][0]
+            check("actual pinned BGE CPU semantic retrieval ranks irrigation passage for paraphrased query",real["model"]["modelId"]=="BAAI/bge-small-en-v1.5" and real["model"]["dimension"]==384 and real["model"]["modelVersion"]=="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a:828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35" and top["chunkId"]==hit["chunkId"] and top["chunkHash"]==hit["chunkHash"] and top["verification"]=="Needs Review" and "evidenceId" not in top and top["publicationYear"]==2024)
+            again=api(a,OWNER,base+"/evidence-semantic",semantic_query)
+            check("actual model repeated retrieval retains stable original locators",again["results"]==real["results"] and again["modelKey"]==real["modelKey"] and real["externalCalls"]==0)
+            excluded=api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"filters":{"yearFrom":2026}})
+            check("actual semantic source filter excludes 2024 paper despite current ingestion date",excluded["status"]=="No Results" and excluded["excludedDocumentCount"]==1)
+            a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+            a.get_by_label("Proposal operation ID (recover saved workflow)").fill(op)
+            a.get_by_role("button",name="Check saved workflow",exact=True).click()
+            evidence=a.get_by_role("region",name="Governed text evidence");expect(evidence).to_be_visible(timeout=30000)
+            evidence.get_by_label("Indexed document IDs (up to 8, comma separated)").fill(docid)
+            evidence.get_by_label("Evidence query",exact=True).fill("water supply to plants")
+            evidence.get_by_label("Publication year from").fill("2024")
+            evidence.get_by_label("Publication year to").fill("2024")
+            btn=evidence.get_by_role("button",name="Search indexed evidence (local semantic)",exact=True);expect(btn).to_be_disabled()
+            evidence.get_by_label("I authorize processing these exact documents and this query inside the configured local embedding service only.").check();btn.click()
+            expect(evidence.get_by_text("Irrigation improves crop yield in the experimental field.",exact=True)).to_be_visible(timeout=30000)
+            expect(evidence.get_by_text("Local model: BAAI/bge-small-en-v1.5",exact=False)).to_be_visible(timeout=30000)
+            check("actual configured owner UI explicitly consents and receives real model-scored passage",True)
+        else:
+            missing=api(a,OWNER,base+"/evidence-semantic",semantic_query,403)
+            check("local model unavailable fails closed without semantic or lexical results","Not Configured" in missing.get("error","") and not missing.get("results"))
         api(b,OWNER,base+"/evidence-semantic",semantic_query,403)
         ev=api(a,OWNER,base+"/evidence-approve",{"proposalOperationId":op,"documentId":docid,"chunkId":hit["chunkId"],"expectedDocumentHash":hit["documentHash"],"expectedChunkHash":hit["chunkHash"],"confirmedExactPassage":True,"rationale":"Synthetic exact passage and hash reviewed",**version(a)})
         eid=ev["evidence"]["evidenceId"]
+        if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
+            approved_hit=api(a,OWNER,base+"/evidence-semantic",semantic_query)["results"][0]
+            check("semantic current evidence ID requires exact separate human approval",approved_hit["evidenceId"]==eid and approved_hit["verification"]=="Researcher Verified" and approved_hit["evidenceStatus"]=="Current exact approval")
         cp=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(a)})
         c=api(a,OWNER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(a)})
         claim=c["disposition"]["claimId"]
@@ -152,6 +178,7 @@ with sync_playwright() as pw:
         api(a,OWNER,"analysis/result-review",{"draftId":rd["draft"]["id"],"draftDigest":rd["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic results draft reviewed for UAT",**version(a)})
         api(b,OWNER,base+"/source-check",{"proposalOperationId":op,"sourceId":source,"checkKey":"uat-denied","confirmedPublicRegistryLookup":True},403)
         # Reload real project from browser rather than carrying stale client state across trusted mutations.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
         a.reload(wait_until="domcontentloaded");a.wait_for_function("""async()=>{const m=await import('/src/lib/firebase.ts');return !!m.getFirebaseServices().auth.currentUser;}""",timeout=20000)
         open_project(a,"UAT Owner Synthetic Research")
         a.goto(BASE+"/#step-10",wait_until="domcontentloaded")

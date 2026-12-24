@@ -69,3 +69,14 @@ it("requires new affirmative semantic consent and shows configured-model failure
  fireEvent.click(screen.getByLabelText(/authorize processing these exact documents/));fireEvent.click(button);
  await screen.findByRole("alert");expect(screen.getByRole("alert")).toHaveTextContent("Not Configured");expect(mock).toHaveBeenCalledTimes(1);expect(mock.mock.calls[0][0]).toMatch(/evidence-semantic$/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
 });
+it("sends only explicit source filters and displays current exact evidence without offering duplicate approval",async()=>{
+ const filtered={...hit,publicationYear:2024,studyDesign:"Randomized trial",studyDesignBasis:"Researcher reported",sourceVerification:"Registry verified",verification:"Researcher Verified",evidenceId:"evidence-exact",evidenceStatus:"Current exact approval"};
+ mock.mockResolvedValueOnce(response({status:"Completed",projectId,method:"Deterministic lexical term overlap",externalCalls:0,results:[filtered],documents:[document],chunkCount:2,excludedDocumentCount:1}));
+ render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"water supply to plants"}});
+ fireEvent.change(screen.getByLabelText("Publication year from"),{target:{value:"2024"}});
+ fireEvent.change(screen.getByLabelText("Researcher-reported study design (exact)"),{target:{value:"Randomized trial"}});
+ fireEvent.change(screen.getByLabelText("Current source registry state"),{target:{value:"Registry verified"}});
+ fireEvent.click(screen.getByRole("button",{name:"Search indexed evidence (lexical)"}));
+ await screen.findByText(/Current exact approved evidence: evidence-exact/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
+ expect(JSON.parse(String(mock.mock.calls[0][2]?.body))).toMatchObject({filters:{yearFrom:2024,studyDesign:"Randomized trial",sourceVerification:"Registry verified"}});
+});

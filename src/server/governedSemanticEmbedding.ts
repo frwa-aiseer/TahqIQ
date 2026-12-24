@@ -1,7 +1,7 @@
 import { request } from "node:http";
 import { digestWorkflowPayload as digest } from "./durableWorkflowOrchestrator";
 
-export type SemanticModel = Readonly<{providerId:string;modelId:string;modelVersion:string;dimension:number;kind:"Scientific"|"Multilingual";config:Readonly<{transport:"loopback-v1";inputMode:"query-document";metric:"cosine"}>}>;
+export type SemanticModel = Readonly<{providerId:string;modelId:string;modelVersion:string;dimension:number;kind:"Scientific"|"Multilingual"|"General";config:Readonly<{transport:"loopback-v1";inputMode:"query-document";metric:"cosine"}>}>;
 export type SemanticAdapter = {model:SemanticModel;embed:(texts:readonly string[],mode:"query"|"document")=>Promise<number[][]>};
 export const semanticModelIdentity=(model:SemanticModel)=>digest(model);
 export function normalizeVector(raw:unknown, dimension:number):number[]{
@@ -17,7 +17,7 @@ export function createLocalSemanticAdapter(env:Record<string,string|undefined>=p
  if(env.TEHQIQ_SEMANTIC_LOCAL_ENABLED!=="true")return null;
  const endpoint=env.TEHQIQ_SEMANTIC_LOCAL_ENDPOINT||"",modelId=env.TEHQIQ_SEMANTIC_MODEL_ID||"",modelVersion=env.TEHQIQ_SEMANTIC_MODEL_VERSION||"",dimension=Number(env.TEHQIQ_SEMANTIC_DIMENSION),kind=env.TEHQIQ_SEMANTIC_KIND;
  // Fixed numeric IPv4 loopback; direct node HTTP, no DNS, redirects, proxy or client-provided URL.
- if(!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(endpoint)||!modelId||modelId.length>120||!modelVersion||modelVersion.length>120||!Number.isSafeInteger(dimension)||dimension<2||dimension>2048||(kind!=="Scientific"&&kind!=="Multilingual"))return null;
+ if(!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(endpoint)||!modelId||modelId.length>120||!modelVersion||modelVersion.length>120||!Number.isSafeInteger(dimension)||dimension<2||dimension>2048||(kind!=="Scientific"&&kind!=="Multilingual"&&kind!=="General"))return null;
  const port=Number(endpoint.split(":").pop());if(port>65535)return null;
  const model:SemanticModel=Object.freeze({providerId:"local-semantic-loopback",modelId,modelVersion,dimension,kind,config:Object.freeze({transport:"loopback-v1",inputMode:"query-document",metric:"cosine"})});
  return {model,async embed(texts,mode){

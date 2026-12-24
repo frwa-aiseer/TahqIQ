@@ -887,3 +887,24 @@ it("semantic query indexes exact current registry-approved chunks across model s
  const c=await queryGovernedSemanticEvidence(f.ctx,query,{model:{...model,modelVersion:"v2"},embed});expect(c.modelKey).not.toEqual(a.modelKey);expect(c.results).toEqual(a.results);expect(stored()).toHaveLength(count*2);
  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw semantic source consent"});await expect(queryGovernedSemanticEvidence(f.ctx,query,adapter)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });
+
+it("filters immutable publication year, reported design and current registry without using file date; returns exact approved evidence ID only",async()=>{
+ const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload);
+ const query={...f.request,documentIds:[indexed.document.documentId],query:"crop irrigation",limit:5};
+ const first=await queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{yearFrom:2024,yearTo:2024,sourceVerification:"Registry verified",sourceIds:[f.id]}});
+ const hit=first.results[0];expect(hit).toMatchObject({publicationYear:2024,studyDesign:null,studyDesignBasis:"Not recorded",sourceVerification:"Registry verified",verification:"Needs Review",evidenceStatus:"Not approved"});
+ expect(hit).not.toHaveProperty("evidenceId");
+ for(const filters of [{yearFrom:2026},{studyDesign:"randomized trial"},{sourceVerification:"Not currently verified"},{sourceIds:["other"]}]){
+  expect(await queryGovernedLiteratureEvidence(f.ctx,{...query,filters})).toMatchObject({status:"No Results",excludedDocumentCount:1,results:[]});
+ }
+ const current=f.store.docs.get("projects/p1")!;f.store.docs.set("projects/p1",{...current,sources:(current.sources as any[]).map(x=>({...x,studyDesign:"Randomized trial"}))});
+ const design=await queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{studyDesign:"randomized trial"}});expect(design.results[0]).toMatchObject({studyDesign:"Randomized trial",studyDesignBasis:"Researcher reported"});
+ await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{yearFrom:2025,yearTo:2024}})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{dateFrom:"2025-01-01"}})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await reviewGovernedLiteraturePassage(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,decision:"Relevant",rationale:"Reviewed exact fixture passage"});
+ const approved=await approveGovernedPassageEvidence(f.ctx,{...f.request,documentId:indexed.document.documentId,chunkId:hit.chunkId,expectedDocumentHash:hit.documentHash,expectedChunkHash:hit.chunkHash,confirmedExactPassage:true,rationale:"Exact source passage confirmed",expectedVersion:3,expectedRevision:2});
+ const found=await queryGovernedLiteratureEvidence(f.ctx,query);expect(found.results[0]).toMatchObject({evidenceId:approved.evidence.evidenceId,evidenceStatus:"Current exact approval",verification:"Researcher Verified",chunkHash:hit.chunkHash,sourceLocation:hit.sourceLocation});
+ const mock=vi.fn(async()=>new Response("unavailable",{status:503}));await checkGovernedSourceRegistry(f.ctx,checkInput(f,"newer-check-fixture"),mock as unknown as typeof fetch);
+ const historical=await queryGovernedLiteratureEvidence(f.ctx,{...query,filters:{sourceVerification:"Not currently verified"}});expect(historical.results[0]).toMatchObject({evidenceStatus:"Historical approval; current proof unavailable",verification:"Needs Review"});
+ expect(historical.results[0]).not.toHaveProperty("evidenceId");
+});

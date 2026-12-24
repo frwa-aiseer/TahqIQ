@@ -348,34 +348,69 @@ async function systematicProof(ctx:Context,tx:WorkflowTransaction,doc:CorpusDocu
  return proof;
 }
 const passageKey=(documentId:string,chunkId:string,proof:SystematicProof|null)=>digest({documentId,chunkId,...(proof?{systematicProof:proof}:{})});
+type GovernedEvidenceFilters={sourceIds?:string[];yearFrom?:number;yearTo?:number;studyDesign?:string;sourceVerification?:"Registry verified"|"Not currently verified"};
+type GovernedSourceFilterMetadata={sourceId:string;publicationYear:number|null;studyDesign:string|null;studyDesignBasis:"Researcher reported"|"Not recorded";sourceVerification:"Registry verified"|"Not currently verified"};
+function readEvidenceFilters(body:Record<string,unknown>):GovernedEvidenceFilters{
+ const f=body.filters;if(f===undefined)return {};
+ if(!obj(f)||Object.keys(f).some(k=>!["sourceIds","yearFrom","yearTo","studyDesign","sourceVerification"].includes(k)))return error("Invalid source filters.","INVALID_OPERATION_REQUEST");
+ if(f.sourceIds!==undefined&&(!Array.isArray(f.sourceIds)||f.sourceIds.length<1||f.sourceIds.length>8||!f.sourceIds.every(boundedId)||new Set(f.sourceIds).size!==f.sourceIds.length))return error("Invalid source ID filter.","INVALID_OPERATION_REQUEST");
+ for(const key of ["yearFrom","yearTo"])if(f[key]!==undefined&&(!Number.isSafeInteger(f[key])||Number(f[key])<1000||Number(f[key])>2100))return error("Publication year filter must be 1000–2100.","INVALID_OPERATION_REQUEST");
+ if(f.yearFrom!==undefined&&f.yearTo!==undefined&&Number(f.yearFrom)>Number(f.yearTo))return error("Publication year bounds reversed.","INVALID_OPERATION_REQUEST");
+ if(f.studyDesign!==undefined&&(typeof f.studyDesign!=="string"||!f.studyDesign.trim()||f.studyDesign.length>120))return error("Invalid researcher-reported study design filter.","INVALID_OPERATION_REQUEST");
+ if(f.sourceVerification!==undefined&&!["Registry verified","Not currently verified"].includes(String(f.sourceVerification)))return error("Invalid source verification filter.","INVALID_OPERATION_REQUEST");
+ return f as GovernedEvidenceFilters;
+}
+function matchesEvidenceFilter(metadata:GovernedSourceFilterMetadata,f:GovernedEvidenceFilters){
+ return (!f.sourceIds||f.sourceIds.includes(metadata.sourceId))&&(f.yearFrom===undefined||(metadata.publicationYear!==null&&metadata.publicationYear>=f.yearFrom))&&(f.yearTo===undefined||(metadata.publicationYear!==null&&metadata.publicationYear<=f.yearTo))&&(!f.studyDesign||(metadata.studyDesign!==null&&metadata.studyDesign.trim().toLowerCase()===f.studyDesign.trim().toLowerCase()))&&(!f.sourceVerification||metadata.sourceVerification===f.sourceVerification);
+}
+async function currentSourceFilterMetadata(ctx:Context,tx:WorkflowTransaction,op:string,doc:CorpusDocument,timestamp:string,registryRequired=false){
+ const binding=await requireImportedSource(ctx,tx,op,doc.sourceId);
+ let sourceCheckId:string|null=null;
+ try{sourceCheckId=(await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp)).checkId;}catch(e){if(registryRequired||!(e instanceof WorkflowOrchestrationError)||e.code!=="PREREQUISITES_BLOCKED")throw e;}
+ const year=binding.record.year;
+ // Date is immutable provider publication year, never file ingestion date. Design is explicitly researcher-reported current project metadata; no inference.
+ const studyDesign=typeof binding.source.studyDesign==="string"&&binding.source.studyDesign.trim()&&!["unknown","not recorded","not available"].includes(binding.source.studyDesign.trim().toLowerCase())?binding.source.studyDesign.trim():null;
+ const metadata:GovernedSourceFilterMetadata={sourceId:doc.sourceId,publicationYear:Number.isSafeInteger(year)?year!:null,studyDesign,studyDesignBasis:studyDesign?"Researcher reported":"Not recorded",sourceVerification:sourceCheckId?"Registry verified":"Not currently verified"};
+ return {metadata,sourceCheckId,project:binding.project};
+}
+async function currentHitEvidence(ctx:Context,tx:WorkflowTransaction,project:ProjectState,doc:CorpusDocument,chunk:FullTextChunk,timestamp:string){
+ const candidates=(project.evidenceRecords||[]).filter(e=>e.governedProvenance?.documentId===doc.documentId&&e.paragraphOrChunkRef===chunk.chunkId&&e.documentHash===doc.documentHash&&e.documentVersion===doc.documentVersion);
+ if(candidates.length!==1)return {verification:"Needs Review",evidenceStatus:candidates.length?"Ambiguous; no current evidence ID":"Not approved"};
+ try{
+  const binding=await claimEvidenceBinding(ctx,tx,project,candidates[0].evidenceId,timestamp);
+  if(binding.documentId!==doc.documentId||binding.chunkId!==chunk.chunkId||binding.sourceId!==doc.sourceId)return {verification:"Needs Review",evidenceStatus:"Current evidence proof mismatch"};
+  return {verification:"Researcher Verified",evidenceStatus:"Current exact approval",evidenceId:binding.evidenceId};
+ }catch(e){if(!(e instanceof WorkflowOrchestrationError)||e.code!=="PREREQUISITES_BLOCKED")throw e;return {verification:"Needs Review",evidenceStatus:"Historical approval; current proof unavailable"};}
+}
 export async function queryGovernedLiteratureEvidence(ctx:Context,body:unknown){
-  if(!exact(body,["proposalOperationId","documentIds","query","limit"]) || !Array.isArray(body.documentIds) || body.documentIds.length<1 || body.documentIds.length>8 || !body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id)) || new Set(body.documentIds).size!==body.documentIds.length || !text(body.query) || !Number.isSafeInteger(body.limit) || Number(body.limit)<1 || Number(body.limit)>10)return error("Provide up to eight indexed document IDs, query, and 1–10 result limit.","INVALID_OPERATION_REQUEST");
-  const op=operation(body.proposalOperationId);
+  if(!(exact(body,["proposalOperationId","documentIds","query","limit"])||exact(body,["proposalOperationId","documentIds","query","limit","filters"])) || !Array.isArray(body.documentIds) || body.documentIds.length<1 || body.documentIds.length>8 || !body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id)) || new Set(body.documentIds).size!==body.documentIds.length || !text(body.query) || !Number.isSafeInteger(body.limit) || Number(body.limit)<1 || Number(body.limit)>10)return error("Provide up to eight indexed document IDs, query, and 1–10 result limit.","INVALID_OPERATION_REQUEST");
+  const op=operation(body.proposalOperationId),filters=readEvidenceFilters(body);
   return requireStore(ctx).transaction(async tx=>{
     await currentProject(ctx,tx);
     const documents:CorpusDocument[]=[];
     for(const id of body.documentIds as string[])documents.push(await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id))));
-    for(const doc of documents)await systematicProof(ctx,tx,doc,new Date().toISOString());
-    const chunks=documents.flatMap(doc=>doc.chunks);
-    const results=retrieveEvidence(body.query as string,chunks,[],{projectId:ctx.projectId},Number(body.limit)).map(hit=>{
-      const doc=documents.find(d=>d.chunks.some(c=>c.chunkId===hit.chunkId))!,chunk=doc.chunks.find(c=>c.chunkId===hit.chunkId)!;
-      return {...hit,documentId:doc.documentId,sourceTitle:doc.sourceTitle,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),verification:"Needs Review"};
-    });
-    return {status:results.length?"Completed":"No Results",method:"Deterministic lexical term overlap",projectId:ctx.projectId,documents:documents.map(documentSummary),results,chunkCount:chunks.length,externalCalls:0};
+    const timestamp=new Date().toISOString(),selected: {doc:CorpusDocument;metadata:GovernedSourceFilterMetadata;project:ProjectState}[]=[];
+    for(const doc of documents){await systematicProof(ctx,tx,doc,timestamp);const meta=await currentSourceFilterMetadata(ctx,tx,op,doc,timestamp);if(matchesEvidenceFilter(meta.metadata,filters))selected.push({doc,...meta});}
+    const chunks=selected.flatMap(row=>row.doc.chunks),hits=retrieveEvidence(body.query as string,chunks,[],{projectId:ctx.projectId},Number(body.limit));
+    const results=await Promise.all(hits.map(async hit=>{
+      const row=selected.find(d=>d.doc.chunks.some(c=>c.chunkId===hit.chunkId))!,doc=row.doc,chunk=doc.chunks.find(c=>c.chunkId===hit.chunkId)!;
+      return {...hit,...row.metadata,documentId:doc.documentId,sourceTitle:doc.sourceTitle,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),...await currentHitEvidence(ctx,tx,row.project,doc,chunk,timestamp)};
+    }));
+    return {status:results.length?"Completed":"No Results",method:"Deterministic lexical term overlap",projectId:ctx.projectId,documents:documents.map(documentSummary),results,chunkCount:chunks.length,excludedDocumentCount:documents.length-selected.length,filters,externalCalls:0};
   });
 }
 /** Versioned server-only semantic index; provenance remains owned by original document/chunk records. */
 export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,adapter:SemanticAdapter|null=createLocalSemanticAdapter()){
- if(!exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing"])||body.confirmedLocalProcessing!==true||!Array.isArray(body.documentIds)||body.documentIds.length<1||body.documentIds.length>8||!body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id))||new Set(body.documentIds).size!==body.documentIds.length||!text(body.query)||!Number.isSafeInteger(body.limit)||Number(body.limit)<1||Number(body.limit)>10)return error("Exact bounded document selection and explicit local processing consent required.","INVALID_OPERATION_REQUEST");
- const op=operation(body.proposalOperationId),store=requireStore(ctx),ids=body.documentIds as string[];
+ if(!(exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing"])||exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing","filters"]))||body.confirmedLocalProcessing!==true||!Array.isArray(body.documentIds)||body.documentIds.length<1||body.documentIds.length>8||!body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id))||new Set(body.documentIds).size!==body.documentIds.length||!text(body.query)||!Number.isSafeInteger(body.limit)||Number(body.limit)<1||Number(body.limit)>10)return error("Exact bounded document selection and explicit local processing consent required.","INVALID_OPERATION_REQUEST");
+ const op=operation(body.proposalOperationId),store=requireStore(ctx),ids=body.documentIds as string[],filters=readEvidenceFilters(body);
  const load=async(tx:WorkflowTransaction)=>{
   await currentProject(ctx,tx);
-  const rows: {doc:CorpusDocument;proof:SystematicProof|null;registry:string}[]=[];
+  const rows: {doc:CorpusDocument;proof:SystematicProof|null;registry:string;metadata:GovernedSourceFilterMetadata;project:ProjectState}[]=[];
   for(const id of ids){
    const doc=await validatedDocument(ctx,tx,op,id,await tx.get(documentPath(ctx,id)));
    const timestamp=new Date().toISOString(),proof=await systematicProof(ctx,tx,doc,timestamp);
-   const registry=await verifyGovernedSourceApproval(ctx,tx,op,doc.sourceId,timestamp);
-   rows.push({doc,proof,registry:registry.checkId});
+   const meta=await currentSourceFilterMetadata(ctx,tx,op,doc,timestamp,true);
+   if(matchesEvidenceFilter(meta.metadata,filters))rows.push({doc,proof,registry:meta.sourceCheckId!,...meta});
   }
   if(rows.reduce((sum,row)=>sum+row.doc.chunks.length,0)>64)return error("Semantic selection limited to 64 exact chunks.");
   return rows;
@@ -384,9 +419,10 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
  const snapshot=await store.transaction(load);
  if(!adapter)return error("Local semantic embedding model Not Configured. Select lexical search explicitly; no automatic fallback.");
  const model=adapter.model,modelKey=semanticModelIdentity(model);
+ if(!snapshot.length)return {status:"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:[],results:[],chunkCount:0,excludedDocumentCount:ids.length,filters,externalCalls:0,limitations:"No documents meet source filters."};
  if(!Number.isSafeInteger(model.dimension)||model.dimension<2||model.dimension>2048)return error("Invalid semantic model dimension.");
- const bindings=(rows:typeof snapshot)=>rows.flatMap(({doc,proof,registry})=>doc.chunks.map(chunk=>({doc,chunk,binding:{projectId:ctx.projectId,proposalOperationId:op,sourceId:doc.sourceId,documentId:doc.documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkId:chunk.chunkId,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,sourceCheckId:registry,systematicProof:proof,model}})));
- const initial=bindings(snapshot),signature=digest(initial.map(b=>b.binding));
+ const bindings=(rows:typeof snapshot)=>rows.flatMap(({doc,proof,registry,metadata,project})=>doc.chunks.map(chunk=>({doc,chunk,metadata,project,binding:{projectId:ctx.projectId,proposalOperationId:op,sourceId:doc.sourceId,documentId:doc.documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkId:chunk.chunkId,chunkHash:hashBytes(Buffer.from(chunk.text,"utf8")),sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,sourceCheckId:registry,systematicProof:proof,model}})));
+ const initial=bindings(snapshot),signature=digest(initial.map(b=>({binding:b.binding,metadata:b.metadata})));
  const path=(binding:unknown)=>`${root(ctx.projectId)}/semanticEmbeddings/${digest(binding)}`;
  const read=async(tx:WorkflowTransaction,entries:typeof initial)=>{
   const vectors: (number[]|null)[]=[];
@@ -397,7 +433,7 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
    vectors.push(normalizeVector(raw.payload.vector,model.dimension));
   }return vectors;
  };
- const existing=await store.transaction(async tx=>{const current=bindings(await load(tx));if(digest(current.map(b=>b.binding))!==signature)return error("Semantic source selection changed.");return read(tx,current);});
+ const existing=await store.transaction(async tx=>{const current=bindings(await load(tx));if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed.");return read(tx,current);});
  const vectors=existing.slice(),missing=existing.flatMap((v,i)=>v===null?[i]:[]);
  let queryVector:number[];
  try{
@@ -405,13 +441,15 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
   for(let start=0;start<missing.length;start+=16){const batch=missing.slice(start,start+16),result=await adapter.embed(batch.map(i=>initial[i].chunk.text),"document");if(result.length!==batch.length)throw Error("Document vectors missing.");batch.forEach((i,j)=>vectors[i]=normalizeVector(result[j],model.dimension));}
  }catch{return error("Local semantic embedding failed safely; no results or fallback returned.");}
  return store.transaction(async tx=>{
-  const current=bindings(await load(tx));if(digest(current.map(b=>b.binding))!==signature)return error("Semantic source selection changed during processing.");
+  const current=bindings(await load(tx));if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed during processing.");
   const saved=await read(tx,current);
-  for(let i=0;i<current.length;i++)if(!saved[i]){
-   const payload={binding:current[i].binding,vector:vectors[i],generatedAt:new Date().toISOString()};tx.create(path(current[i].binding),{immutable:true,payload,payloadDigest:digest(payload)});
-  }else vectors[i]=saved[i]; // concurrent index recovery uses committed authoritative vector.
-  const results=current.map(({doc,chunk,binding},i)=>({documentId:doc.documentId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkHash:binding.chunkHash,text:chunk.text,...(chunk.page!==undefined?{page:chunk.page}:{}),...(chunk.section?{section:chunk.section}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,score:cosineScore(queryVector,vectors[i]!),verification:"Needs Review"})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score||a.chunkId.localeCompare(b.chunkId)).slice(0,Number(body.limit));
-  return {status:results.length?"Completed":"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:snapshot.map(row=>documentSummary(row.doc)),results,chunkCount:current.length,externalCalls:0,limitations:"Cosine similarity ranks relevance only; no truth, verification, or scientific support inferred. No calibrated threshold or external reranker."};
+  for(let i=0;i<current.length;i++)if(saved[i])vectors[i]=saved[i];
+  const ranked=current.map((entry,i)=>({entry,score:cosineScore(queryVector,vectors[i]!)})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score||a.entry.chunk.chunkId.localeCompare(b.entry.chunk.chunkId)).slice(0,Number(body.limit));
+  const timestamp=new Date().toISOString();
+  const results=await Promise.all(ranked.map(async({entry:{doc,chunk,binding,metadata,project},score})=>({documentId:doc.documentId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,...metadata,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkHash:binding.chunkHash,text:chunk.text,...(chunk.page!==undefined?{page:chunk.page}:{}),...(chunk.section?{section:chunk.section}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,score,...await currentHitEvidence(ctx,tx,project,doc,chunk,timestamp)})));
+  // Firestore requires all transactional reads, including current evidence proofs, before writes.
+  for(let i=0;i<current.length;i++)if(!saved[i]){const payload={binding:current[i].binding,vector:vectors[i],generatedAt:timestamp};tx.create(path(current[i].binding),{immutable:true,payload,payloadDigest:digest(payload)});}
+  return {status:results.length?"Completed":"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:snapshot.map(row=>documentSummary(row.doc)),results,chunkCount:current.length,excludedDocumentCount:ids.length-snapshot.length,filters,externalCalls:0,limitations:"Cosine similarity ranks relevance only; no truth, verification, or scientific support inferred. No calibrated threshold or external reranker."};
  });
 }
 export async function reviewGovernedLiteraturePassage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
