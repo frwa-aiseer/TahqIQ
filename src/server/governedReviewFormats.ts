@@ -3,11 +3,12 @@ import {Document,Packer,Paragraph,TextRun,HeadingLevel} from "docx";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
 import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
+import {generateReviewRIS,generateReviewCSL,generateReviewJats} from "./governedStructuredFormats";
 import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 type Citation={label:string;sourceScope?:string;sourceId:string;title:string;authors:string[];year?:number;venue:string;doi:string;sourceCheckId:string;sourceDigest:string};
 type File={filename:string;mime:string;bytes:Buffer};
-type Snapshot={package:Awaited<ReturnType<typeof resolveCurrentSpecialistPackage>>;declarations:Awaited<ReturnType<typeof resolveDeclarationExportSummary>>;specialist:Awaited<ReturnType<typeof resolveSpecialistExportSummary>>};
+type Snapshot={exactReviewText:Record<string,string>;package:Awaited<ReturnType<typeof resolveCurrentSpecialistPackage>>;declarations:Awaited<ReturnType<typeof resolveDeclarationExportSummary>>;specialist:Awaited<ReturnType<typeof resolveSpecialistExportSummary>>};
 const fail=(message:string,code:"INVALID_OPERATION_REQUEST"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(message,code);};
 const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 const clean=(s:string)=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,"�");
@@ -18,7 +19,7 @@ const latexMap:Record<string,string>={"\\":"\\textbackslash{}","{":"\\{","}":"\\
 export const escapeReviewLatex=(s:string)=>clean(s).replace(/[\\{}$&#%_^~<>]/g,c=>latexMap[c]);
 const csvFree=(s:string)=>s.replace(/[\r\n\t]+/g," ");
 const file=(filename:string,mime:string,bytes:Buffer|string):File=>({filename,mime,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes,"utf8")});
-const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex"};
+const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex",ris:"application/x-research-info-systems;charset=utf-8",jats:"application/xml;charset=utf-8"};
 function references(s:Snapshot){
  const unique=new Map<string,Citation>(),mapping:{sectionId:string;sourceScope?:string;label:string;key:string;sourceId:string;sourceDigest:string}[]=[];
  for(const section of s.package.manifest.selectedSections)for(const raw of section.citations){
@@ -68,15 +69,19 @@ export function reviewZip(files:File[]){
 export async function exportReviewFormats(c:Ctx,b:unknown){
  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join("|")!=="packageDigest|packageId"||!/^reviewpackage-[a-f0-9]{48}$/.test((b as any).packageId)||!/^[a-f0-9]{64}$/.test((b as any).packageDigest))return fail("Exact current review package ID and digest required.","INVALID_OPERATION_REQUEST");
  const body=b as {packageId:string;packageDigest:string},store=c.store??fail("Durable publication store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
- const read=(t:WorkflowTransaction)=>Promise.resolve().then(async()=>{const pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest);return {package:pkg,declarations:await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest),specialist:await resolveSpecialistExportSummary(c,t,pkg.id,pkg.packageDigest)};});
+ const read=(t:WorkflowTransaction)=>Promise.resolve().then(async()=>{const exactReviewText=new Map<string,string>(),pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest,undefined,exactReviewText);return {exactReviewText:Object.fromEntries(exactReviewText),package:pkg,declarations:await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest),specialist:await resolveSpecialistExportSummary(c,t,pkg.id,pkg.packageDigest)};});
  const s=await store.transaction(read),r=references(s),md=file("manuscript-REVIEW-ONLY.md","text/markdown;charset=utf-8",s.package.markdown),manifest=file("manifest-REVIEW-ONLY.json",mime.json,json(s.package.manifest));
  if(sha(md.bytes)!==s.package.manuscriptSha256||sha(manifest.bytes)!==s.package.manifestSha256)return fail("Exact trusted source bytes hash mismatch.");
- const gov=file("governance-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageDigest:s.package.packageDigest,declarations:s.declarations,specialist:s.specialist,citationMapping:r.mapping,scope:"Review only; no raw inputs, reviewer comments, official compliance or final submission."}));
- const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r))];
+ if(!r.entries.length)return fail("No bound literature references; review bibliography cannot be exported.");
+ let structured:ReturnType<typeof generateReviewJats>;
+ try{structured=generateReviewJats({title:s.package.manifest.title,packageDigest:s.package.packageDigest,exactReviewText:s.exactReviewText,sections:s.package.manifest.selectedSections,entries:r.entries,mapping:r.mapping});}catch(e){return fail("Structured review XML failed exact content/structural checks: "+(e instanceof Error?e.message:"Invalid structure."));}
+ const formatValidation={jats:structured.validation,ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
+ const gov=file("governance-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageDigest:s.package.packageDigest,declarations:s.declarations,specialist:s.specialist,citationMapping:r.mapping,formatValidation,scope:"Review only; no raw inputs, reviewer comments, official compliance or final submission."}));
+ const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r)),file("references-REVIEW-ONLY.ris",mime.ris,generateReviewRIS(r.entries)),file("references-CSL-REVIEW-ONLY.json",mime.json,json(generateReviewCSL(r.entries))),file("manuscript-REVIEW-ONLY.xml",mime.jats,structured.xml)];
  const info=(f:File)=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)});
- const index=file("archive-manifest-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageId:s.package.id,packageDigest:s.package.packageDigest,ownerReviewDigest:s.package.reviewDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,governanceDigest:digest({declarations:s.declarations,specialist:s.specialist}),files:files.map(info),note:"This manifest lists actual archive payload files, excluding itself. ZIP hash is provided separately by export response."}));
+ const index=file("archive-manifest-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageId:s.package.id,packageDigest:s.package.packageDigest,ownerReviewDigest:s.package.reviewDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,governanceDigest:digest({declarations:s.declarations,specialist:s.specialist}),formatValidation,files:files.map(info),note:"This manifest lists actual archive payload files, excluding itself. ZIP hash is provided separately by export response."}));
  const zip=file("manuscript-package-REVIEW-ONLY.zip",mime.zip,reviewZip([...files,index]));
  // Recheck the current exact governed source/author/reviewer snapshot after byte generation.
  if(digest(await store.transaction(read))!==digest(s))return fail("Current package or review status changed during export.");
- return {status:"review-formats-export",publicationReady:false,files:[...files,index,zip].map(f=>({...info(f),contentBase64:f.bytes.toString("base64")}))};
+ return {status:"review-formats-export",publicationReady:false,formatValidation,files:[...files,index,zip].map(f=>({...info(f),contentBase64:f.bytes.toString("base64")}))};
 }

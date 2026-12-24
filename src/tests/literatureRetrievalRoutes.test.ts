@@ -846,6 +846,12 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const xml=await doc.file("word/document.xml")!.async("string");expect(xml).toContain("REVIEW ONLY");expect(xml).toContain("10.1234/example");expect(xml).not.toContain("score,group");
  expect(await zip.file("references-REVIEW-ONLY.bib")!.async("string")).toContain("10.1234/example");
  expect(await zip.file("manuscript-REVIEW-ONLY.tex")!.async("string")).toContain("\\bibliography{references-REVIEW-ONLY}");
+ expect(index.formatValidation.jats).toEqual({structure:"Structural Check Passed",schema:"Validator Not Configured",publicationReady:false});
+ const ris=await zip.file("references-REVIEW-ONLY.ris")!.async("string");expect(ris).toContain("TY  - GEN");expect(ris).toContain("DO  - 10.1234/example");
+ const csl=JSON.parse(await zip.file("references-CSL-REVIEW-ONLY.json")!.async("string"));expect(csl).toHaveLength(1);expect(csl[0]).toMatchObject({type:"document",DOI:"10.1234/example"});expect(csl[0].author[0]).toHaveProperty("literal");
+ const jats=await zip.file("manuscript-REVIEW-ONLY.xml")!.async("string");const parsed=new DOMParser().parseFromString(jats,"application/xml");
+ expect(parsed.querySelector("parsererror")).toBeNull();expect(parsed.querySelectorAll("p[content-type='reviewed-section-text']")).toHaveLength(6);
+ expect(parsed.querySelector("pub-id")?.textContent).toBe("10.1234/example");expect(jats).not.toContain("score,group");expect(jats).not.toContain("<!DOCTYPE");expect(jats).toContain("Schema Validator Not Configured");
  await expect(exportReviewFormats(coauthor,exportInput)).rejects.toThrow(/owner/);
  await expect(exportReviewFormats(f.ctx,{...exportInput,packageDigest:"f".repeat(64)})).rejects.toThrow(/current|Current/);
  const packagePath=[...f.store.docs.keys()].find(k=>k.endsWith("/publicationPackages/"+newPkg.package.id))!;

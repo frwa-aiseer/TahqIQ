@@ -21,7 +21,7 @@ def verify_review_archive(path,mode):
     import zipfile, io, xml.etree.ElementTree as ET, subprocess, tempfile, shutil, re
     with zipfile.ZipFile(path) as archive:
         names=archive.namelist()
-        assert len(names)==len(set(names))==7 and archive.testzip() is None
+        assert len(names)==len(set(names))==10 and archive.testzip() is None
         index=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
         assert index["publicationReady"] is False
         assert set(names)=={x["filename"] for x in index["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
@@ -51,6 +51,38 @@ def verify_review_archive(path,mode):
         assert tex.startswith("\\documentclass") and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
         assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==(2 if mode=="systematic" else 1) and expected_doi in bib
         if mode=="systematic":assert all(x in bib and x in text for x in expected_dois)
+        # Independent parsing, preserving exact DOI/source identities and text hashes.
+        expected={x["doi"].lower():x for s in manifest["selectedSections"] for x in s["citations"]}
+        ris=archive.read("references-REVIEW-ONLY.ris").decode()
+        ris_records=[];rec=None
+        for line in ris.splitlines():
+            if not line:continue
+            match=re.fullmatch(r"([A-Z0-9]{2})  -(?: (.*))?",line);assert match,line
+            tag,value=match.group(1),match.group(2) or ""
+            if tag=="TY":assert rec is None and value=="GEN";rec={}
+            elif tag=="ER":assert rec is not None and "DO" in rec;ris_records.append(rec);rec=None
+            else:assert rec is not None;rec.setdefault(tag,[]).append(value)
+        assert rec is None and len(ris_records)==len(expected)
+        csl=json.loads(archive.read("references-CSL-REVIEW-ONLY.json"))
+        assert len(csl)==len(expected) and {c["DOI"].lower() for c in csl}==set(expected)
+        assert {r["DO"][0].lower() for r in ris_records}==set(expected)
+        for c in csl:
+            exact=expected[c["DOI"].lower()]
+            assert c["type"]=="document" and c["title"]==exact["title"] and c.get("author",[])==[{"literal":a} for a in exact["authors"]]
+            if exact.get("year"):assert c["issued"]["date-parts"]==[[exact["year"]]]
+            else:assert "issued" not in c
+        xmlbytes=archive.read("manuscript-REVIEW-ONLY.xml");assert b"<!DOCTYPE" not in xmlbytes
+        jats=ET.fromstring(xmlbytes);assert jats.tag=="article"
+        assert len(jats.findall(".//p[@content-type='reviewed-section-text']"))==6
+        assert sorted(hashlib.sha256((p.text or "").encode()).hexdigest() for p in jats.findall(".//p[@content-type='reviewed-section-text']"))==sorted(s["textSha256"] for s in manifest["selectedSections"])
+        refs={r.attrib["id"]:r.find(".//pub-id").text.lower() for r in jats.findall(".//ref-list/ref")}
+        assert set(refs.values())==set(expected) and all(x.attrib["rid"] in refs for x in jats.findall(".//xref[@ref-type='bibr']"))
+        assert not jats.findall(".//email") and not jats.findall(".//journal-title")
+        assert index["formatValidation"]["jats"]=={"structure":"Structural Check Passed","schema":"Validator Not Configured","publicationReady":False}
+        assert b"NOT FOR SUBMISSION" in xmlbytes
+        for forbidden in [b"score,group",b"Synthetic supportive tool statement.",b"uat-other@example.invalid"]:
+            assert forbidden not in xmlbytes
+        check("actual "+mode+" RIS parsed, CSL literal records, JATS parsed exact six section SHA and bound xrefs; no schema claim",True)
         # Actual local BibTeX parser with a minimal test-only style, no external files.
         # Full XeLaTeX distribution is optional; cannot claim render when article/fontspec absent.
         with tempfile.TemporaryDirectory(prefix="ilmora-review-format-") as d:
@@ -964,6 +996,13 @@ with sync_playwright() as pw:
         for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)"),("docx","Download review DOCX"),("bib","Download review BibTeX"),("tex","Download review LaTeX")]:
             with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button).click()
             item.value.save_as(str(OUT/("systematic-review."+ext)))
+        import zipfile
+        with zipfile.ZipFile(OUT/"systematic-review-package.zip") as exported:
+            for name,button in [("references-REVIEW-ONLY.ris","Download review RIS"),("references-CSL-REVIEW-ONLY.json","Download review CSL JSON"),("manuscript-REVIEW-ONLY.xml","Download review JATS XML")]:
+                with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button,exact=True).click()
+                item.value.save_as(str(OUT/name))
+                assert (OUT/name).read_bytes()==exported.read(name)
+        check("actual standalone RIS/CSL/JATS downloads match independently parsed archive bytes",True)
         sm=json.loads((OUT/"systematic-review.json").read_text())
         check("actual systematic separate Markdown/JSON/DOCX/BibTeX/LaTeX downloads",hashlib.sha256((OUT/"systematic-review.md").read_bytes()).hexdigest()==sm["manuscriptSha256"] and (OUT/"systematic-review.docx").read_bytes()[:2]==b"PK" and "@misc" in (OUT/"systematic-review.bib").read_text() and r"\end{document}" in (OUT/"systematic-review.tex").read_text())
 

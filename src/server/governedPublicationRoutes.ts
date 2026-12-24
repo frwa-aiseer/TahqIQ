@@ -139,7 +139,7 @@ function md(s:string){
 }
 const wordCount=(s:string)=>s.trim()?s.trim().split(/\s+/).length:0;
 const safeEvidence=(e:any)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentId:e.documentId,documentHash:e.documentHash,documentVersion:e.documentVersion,chunkId:e.chunkId,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest,...(e.systematicProof?{systematicProof:e.systematicProof}:{}),...(e.page?{page:e.page}:{}),...(e.section?{section:e.section}:{})});
-async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,selections:Selection[],profileId:string|null,timestamp:string){
+async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,selections:Selection[],profileId:string|null,timestamp:string,exactReviewText?:Map<string,string>){
  // The systematic package repeatedly resolves transitive heads and the same report
  // in one read-only transaction. Cache exact transaction reads only; never across
  // transactions or after writes. This also bounds emulator/host replay work.
@@ -161,34 +161,40 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationLiteratureDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp);
    if(d.sectionId!==s.id)return fail("Selected literature draft belongs to a different section.");
    const citations=d.citations.map(c=>({...c,...(systematic?{sourceScope:s.id}:{})})),evidenceLinks=d.spans.map(span=>({sentenceId:span.sentenceId,start:span.start,end:span.end,claimId:span.claimId,claimDigest:span.claimDigest,claimProposalId:span.claimProposalId,citationLabels:span.citationLabels,directEvidence:span.directEvidence.map(safeEvidence),contextEvidence:span.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}));
+   exactReviewText?.set(s.id,d.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped literature citations\n\n`+d.citations.map(c=>`- ${md("["+c.label+"]")} ${md(c.authors.join(", "))} (${c.year??"year unavailable"}). ${md(c.title)}. ${md(c.venue)}. DOI: ${md(c.doi)}`).join("\n")+"\n\n");
   }else if((selection.kind==="Methods"||selection.kind==="Results")&&selection.draftId.startsWith("sysdraft-")){
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationSystematicDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp);
    if(!systematic||d.assembly.sectionId!==s.id||d.assembly.kind!==selection.kind)return fail("Selected systematic draft belongs to another section.");
    const citations=d.assembly.citations.map(c=>({...c,sourceScope:s.id}));
+   exactReviewText?.set(s.id,d.assembly.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations,evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`+(citations.length?"### Section-scoped literature citations\n\n"+formatCitations(citations)+"\n\n":""));
   }else if((selection.kind==="Methods"||selection.kind==="Results")&&selection.draftId.startsWith("qualdraft-")){
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationQualitativeDraft(ctx,tx,selection.draftId,selection.draftDigest);
    if(d.assembly.sectionId!==s.id||d.assembly.kind!==selection.kind)return fail("Selected qualitative draft belongs to another section.");
+   exactReviewText?.set(s.id,d.assembly.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`);
   }else if(selection.kind==="Methods"){
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationMethodsDraft(ctx,tx,selection.draftId,selection.draftDigest);
    if(d.assembly.sectionId!==s.id)return fail("Selected Methods draft belongs to a different section.");
+   exactReviewText?.set(s.id,d.assembly.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Methods",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`);
   }else if(["Discussion","Conclusion","Abstract"].includes(selection.kind)){
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationSynthesisDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp);
    if(d.sectionId!==s.id||d.kind!==selection.kind)return fail("Selected downstream draft belongs to a different section.");
    const exactLinks=d.assembly.blocks.map(({exactText:_,...link})=>link);
+   exactReviewText?.set(s.id,d.assembly.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:d.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:d.assembly.basis.flatMap(b=>b.citations.map(c=>systematic?{...(c as object),sourceScope:b.sectionId}:c)),evidenceLinks:[...exactLinks,...d.assembly.basis],limitations:d.assembly.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`+(systematic?"### Transitive source-scoped citations (labels refer to the named source)\n\n"+formatCitations(d.assembly.basis.flatMap(b=>b.citations.map(c=>({...c as object,sourceScope:b.sectionId}))))+"\n\n":""));
   }else{
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationResultDraft(ctx,tx,selection.draftId,selection.draftDigest);
    if(d.sectionId!==s.id)return fail("Selected Results draft belongs to a different section.");
    const evidenceLinks=d.links.map(l=>({label:l.label,approvalId:l.approvalId,approvalDigest:l.approvalDigest,analysisId:l.analysisId,wordingDigest:l.wordingDigest,datasetHash:l.datasetHash,planHash:l.planHash,resultHash:l.resultHash,algorithmVersion:l.algorithmVersion,dataKind:l.dataKind,rawReplicateDigest:l.rawReplicateDigest,rawReplicateCount:l.rawReplicateCount,start:l.start,end:l.end,sentenceSpans:l.sentenceSpans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,analysisId:s.analysisId,resultHash:s.resultHash}))}));
+   exactReviewText?.set(s.id,d.text);
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped analysis evidence (not literature citations)\n\n`+d.links.map(l=>`- ${md("["+l.label+"]")} ${md(l.wording.method)} · ${md(l.dataKind)} · exact result SHA-256: ${l.resultHash} · algorithm: ${md(l.algorithmVersion)}`).join("\n")+"\n\n");
   }
@@ -235,8 +241,8 @@ function readPackage(ctx:Context,raw:unknown,id:string){
  if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||p.algorithmVersion!==version||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
  return p;
 }
-async function validatePackageCurrent(ctx:Context,tx:WorkflowTransaction,p:ProjectState,pkg:Package,timestamp:string){
- const current=await buildPackage(ctx,tx,p,pkg.selections,pkg.profileId,timestamp);
+async function validatePackageCurrent(ctx:Context,tx:WorkflowTransaction,p:ProjectState,pkg:Package,timestamp:string,exactReviewText?:Map<string,string>){
+ const current=await buildPackage(ctx,tx,p,pkg.selections,pkg.profileId,timestamp,exactReviewText);
  if(digest(current)!==digest({manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256}))return fail("Review package inputs, section coverage or requirements changed; create a new package.");
  return current;
 }
@@ -286,11 +292,11 @@ export async function exportPublicationPackage(ctx:Context,body:unknown,now=()=>
 
 // Read-only internal resolver for explicitly scoped, distinct specialist Reviewer assignment.
 // No private owner review rationale, underlying raw artifacts or unrestricted project reads returned.
-export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,now=()=>new Date().toISOString()){
+export async function resolveCurrentSpecialistPackage(ctx:Context,tx:WorkflowTransaction,id:string,expectedDigest:string,now=()=>new Date().toISOString(),exactReviewText?:Map<string,string>){
  if(!packagePattern.test(id)||!shaPattern.test(expectedDigest))return fail("Exact package ID/digest required.","INVALID_OPERATION_REQUEST");
  const p=await project(ctx,tx),pkg=readPackage(ctx,await tx.get(packagePath(ctx,id)),id),review=await readPackageReview(ctx,tx,pkg);
  if(p.dataSensitivity!=="Public"||digest(pkg)!==expectedDigest||review?.decision!=="Reviewed")return fail("Current separately Reviewed Public review package required.");
- await validatePackageCurrent(ctx,tx,p,pkg,now());
+ await validatePackageCurrent(ctx,tx,p,pkg,now(),exactReviewText);
  const required=["Abstract","Literature","Methods","Results","Discussion","Conclusion"];
  if(required.some(k=>pkg.manifest.selectedSections.filter(s=>s.kind===k).length!==1))return fail("Full six canonical current reviewed sections required; declarations/outlet/ethics gaps remain visible.");
  return {id:pkg.id,packageDigest:digest(pkg),reviewDigest:digest(review),manifest:pkg.manifest,markdown:pkg.markdown,manifestSha256:pkg.manifestSha256,manuscriptSha256:pkg.manuscriptSha256};
