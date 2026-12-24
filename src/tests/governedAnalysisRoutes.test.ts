@@ -235,7 +235,7 @@ describe("R13a exact paired and omnibus governed results",()=>{
   await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw synthetic input approval"});await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow();
  });
  it("blocks unsupported legacy registry methods, malformed matched input, degenerate execution and wrong project",async()=>{
-  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["repeated-measures-anova","linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
+  const f=fixture(),p=f.store.docs.get("projects/p1");for(const method of ["linear-regression"]){p.analysisPlans[0].statisticalMethod=method;await expect(f.propose()).rejects.toThrow(/supported/);}
   p.analysisPlans[0].statisticalMethod="paired-t";const proposal=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,2\n2,3"});
   await approveAnalysis(f.ctx,{id:proposal.id,datasetHash:proposal.datasetHash,planHash:proposal.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Reviewed paired inputs"});expect((await executeAnalysis(f.ctx,{id:proposal.id})).status).toBe("failed");
   await expect(executeAnalysis({...f.ctx,projectId:"wrong"},{id:proposal.id})).rejects.toThrow(/owner/);
@@ -258,4 +258,32 @@ describe("R13b exact governed rank methods",()=>{
   await revokeAnalysis(f.ctx,{id:receipt.id,rationale:"Withdraw synthetic input"});await expect(proposeResultWording(f.ctx,{analysisId:receipt.id})).rejects.toThrow();
  });
  it("zero differences fail durably rather than claim effect or p",async()=>{const f=fixture();f.store.docs.get("projects/p1").analysisPlans[0].statisticalMethod="wilcoxon-signed-rank";const p=await proposeAnalysis(f.ctx,{...f.body,csv:"score,group\n1,1\n2,2\n3,3"});await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic input reviewed"});const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("failed");expect((r.result as any).numericResults).toBeUndefined();await expect(reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Invalid review"})).rejects.toThrow();});
+});
+
+import {REPEATED_METHOD,REPEATED_VERSION} from "../lib/governedStatistics";
+describe("R13b2 governed repeated-measures ANOVA GG",()=>{
+ const csv="c1,c2,c3\n2,4,8\n3,5,9\n4,5,7\n5,9,12\n6,8,10\n5,7,14\n4,8,11";
+ function configured(){const f=fixture(),p=f.store.docs.get("projects/p1");Object.assign(p.analysisPlans[0],{statisticalMethod:REPEATED_METHOD,outcomeVariable:"c1",predictorVariables:["c2","c3"],researchQuestionId:"question",assumptions:["Independent matched subjects","Residual normality reviewed; GG always applied"]});return f;}
+ it("exact persisted wide mapping, corrected F reference, scope, review and current wording",async()=>{
+  const f=configured(),p=await proposeAnalysis(f.ctx,{...f.body,csv});expect(p.version).toBe(REPEATED_VERSION);expect(p.rowCount).toBe(7);expect(p.plan.predictorVariables).toEqual(["c2","c3"]);
+  await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
+  await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic exact matched rows and GG assumptions reviewed"});
+  const x=await executeAnalysis(f.ctx,{id:p.id}),r=x.result as any;expect(x.status).toBe("completed");expect(r.conditionColumns).toEqual(["c1","c2","c3"]);expect(r.numericResults.f).toBeCloseTo(46.439306358381494,10);expect(r.numericResults.epsilon).toBeCloseTo(.751135650646254,12);expect(r.numericResults.pValue).toBeCloseTo(.000032222470005770324,12);expect(r.numericResults.measurementCount).toBe(21);expect(r.numericResults.contrastCovariance[0]).toMatchObject({row:0,values:[expect.closeTo(.6428571428571429,10),expect.closeTo(.30242156957551836,10)]});expect(r.assumptionChecks.find((v:any)=>v.assumption==="Sphericity").met).toBe(false);expect(r.pValues).toHaveLength(1);expect(r.numericResults.ciLower).toBeUndefined();
+  expect((await executeAnalysis(f.ctx,{id:p.id})).resultHash).toBe(x.resultHash);
+  await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow(/Reviewed decision/);
+  const review=await reviewAnalysis(f.ctx,{id:p.id,resultHash:x.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic GG result independently reviewed"});expect(review.review.manuscriptApproved).toBe(false);
+  const w=await proposeResultWording(f.ctx,{analysisId:p.id});expect(w.wording.text).toContain("Greenhouse–Geisser");expect(w.wording.text).toContain("Sphericity was not independently verified");expect(w.wording.text).toContain("Synthetic input fixture only");
+  await expect(executeAnalysis({...f.ctx,actor:{...f.ctx.actor,uid:"other",role:"Co-author"}},{id:p.id})).rejects.toThrow(/owner/);
+  f.store.docs.get("projects/p1").analysisPlans[0].predictorVariables.reverse();await expect(proposeResultWording(f.ctx,{analysisId:p.id})).rejects.toThrow(/changed/);expect((await inspectAnalysis(f.ctx,{id:p.id})).current).toBe(false);
+ });
+ it("rejects too few conditions/rows, duplicate/extra/wrong columns, missing and malformed values",async()=>{
+  const f=configured();for(const invalid of ["c1,c2,c3\n1,2,3\n2,3,4\n3,4,5","c1,c2,c3,c4\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7","c1,c2,c3\n1,2,3\n2,3,4\n3,,5\n4,5,6","c1,c2,c3\n1,2,3\n2,3,4\n3,NaN,5\n4,5,6"]){await expect(proposeAnalysis(f.ctx,{...f.body,csv:invalid})).rejects.toThrow();}
+  f.store.docs.get("projects/p1").analysisPlans[0].predictorVariables=["c2","c2"];await expect(proposeAnalysis(f.ctx,{...f.body,csv})).rejects.toThrow(/supported/);
+  f.store.docs.get("projects/p1").analysisPlans[0].predictorVariables=["c2"];await expect(proposeAnalysis(f.ctx,{...f.body,csv})).rejects.toThrow(/supported/);
+ });
+ it("singular covariance fails durably; no result p/effect or review",async()=>{
+  const f=configured(),p=await proposeAnalysis(f.ctx,{...f.body,csv:"c1,c2,c3\n1,3,5\n2,5,8\n3,7,11\n4,9,14"});
+  await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Synthetic design reviewed"});
+  const x=await executeAnalysis(f.ctx,{id:p.id});expect(x.status).toBe("failed");expect((x.result as any).reason).toMatch(/Rank-deficient/);expect((x.result as any).numericResults).toBeUndefined();await expect(reviewAnalysis(f.ctx,{id:p.id,resultHash:x.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Invalid review"})).rejects.toThrow();
+ });
 });

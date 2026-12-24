@@ -301,7 +301,8 @@ with sync_playwright() as pw:
             ("plan-anova-uat","score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C","f",9.729253706889486,.004507609728796469,"omnibus"),
             ("plan-mann-uat","score,group\n1,A\n2,A\n2,A\n4,A\n2,B\n3,B\n3,B\n5,B","u1",4,.2857142857142857,"Mann"),
             ("plan-wilcoxon-uat","first,second\n0,0\n1,0\n0,1\n2,0\n0,2\n3,0","w",5,.6875,"Wilcoxon"),
-            ("plan-kruskal-uat","score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C","h",9.641081081081081,.008062427891900086,"Kruskal")]:
+            ("plan-kruskal-uat","score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C","h",9.641081081081081,.008062427891900086,"Kruskal"),
+            ("plan-repeated-uat","c1,c2,c3\n2,4,8\n3,5,9\n4,5,7\n5,9,12\n6,8,10\n5,7,14\n4,8,11","f",46.439306358381494,3.2222470005770324e-05,"Greenhouse–Geisser")]:
             stats.get_by_label("Persisted analysis plan").select_option(planid)
             stats.get_by_label("CSV file").set_input_files({"name":planid+".csv","mimeType":"text/csv","buffer":csv.encode()})
             stats.get_by_label("Data origin").select_option("Synthetic")
@@ -329,6 +330,9 @@ with sync_playwright() as pw:
             assert word in w["wording"]["text"] and "Synthetic input fixture only" in w["wording"]["text"]
             mp=api(a,OWNER,"manuscript/methods-preview",{"sectionId":"sec-3","questionId":"rq-uat","analysisId":run_id})
             assert ("second matched measurement" in mp["assembly"]["text"])==(stat in ["t","w"])
+            if planid=="plan-repeated-uat":
+                assert "ordered repeated condition columns" in mp["assembly"]["text"] and "sphericity not independently verified" in mp["assembly"]["text"]
+                assert abs(nr["result"]["numericResults"]["epsilon"]-.751135650646254)<1e-10 and nr["result"]["numericResults"]["contrastRank"]==2 and nr["result"]["numericResults"]["measurementCount"]==21 and abs(nr["result"]["numericResults"]["contrastCovariance"][0]["values"][0]-.6428571428571429)<1e-10
             api(b,OWNER,"analysis/execute",{"id":run_id},403)
             check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
             stats.get_by_role("button",name="Start separate proposal").click()

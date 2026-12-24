@@ -41,9 +41,9 @@ it("historical simulation is visible with seed and simulated label but cannot ex
  expect(screen.getByText(/Seed: 12345/)).toHaveTextContent("Replicates: 100");expect(screen.getByText(/Historical only/)).toBeVisible();expect(screen.queryByText("Execute seeded bootstrap")).toBeNull();expect(screen.queryByText("Record review")).toBeNull();
 });
 it("disables ungoverned registry plan and makes paired mapping explicit",()=>{
- const onDraftPlan=vi.fn(),unsupported={...plan,id:"unsupported",title:"Legacy repeated measures",statisticalMethod:"repeated-measures-anova"} as AnalysisPlan;
+ const onDraftPlan=vi.fn(),unsupported={...plan,id:"unsupported",title:"Legacy regression",statisticalMethod:"linear-regression"} as AnalysisPlan;
  render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[plan,unsupported]} onDraftPlan={onDraftPlan}/>);
- expect(screen.getByRole("option",{name:/Legacy repeated measures/})).toBeDisabled();
+ expect(screen.getByRole("option",{name:/Legacy regression/})).toBeDisabled();
  screen.getByText("Create a researcher-draft statistical plan").closest("details")!.open=true;
  fireEvent.change(screen.getByLabelText("Method"),{target:{value:"paired-t"}});
  expect(screen.getByLabelText("Second matched measurement column")).toBeVisible();
@@ -52,4 +52,19 @@ it("disables ungoverned registry plan and makes paired mapping explicit",()=>{
  fireEvent.change(screen.getByLabelText("Second matched measurement column"),{target:{value:"after"}});
  fireEvent.click(screen.getByText("Save draft plan"));
  expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({statisticalMethod:"paired-t",outcomeVariable:"before",predictorVariables:["after"],effectSizeMeasure:"Signed Cohen dz and mean difference"}));
+});
+
+it("repeated-measures draft requires 3–12 explicit distinct condition columns",()=>{
+ const onDraftPlan=vi.fn();render(<GovernedAnalysisView projectId="p1" ownerUid="owner" actorUid="owner" saved plans={[]} onDraftPlan={onDraftPlan}/>);
+ screen.getByText("Create a researcher-draft statistical plan").closest("details")!.open=true;
+ fireEvent.change(screen.getByLabelText("Method"),{target:{value:"repeated-measures-anova"}});
+ fireEvent.change(screen.getByLabelText("Plan title"),{target:{value:"Repeated study"}});
+ fireEvent.change(screen.getByLabelText("First condition column"),{target:{value:"c1"}});
+ fireEvent.change(screen.getByLabelText("Additional condition columns (one per line)"),{target:{value:"c2"}});
+ expect(screen.getByText("Save draft plan")).toBeDisabled();
+ fireEvent.change(screen.getByLabelText("Additional condition columns (one per line)"),{target:{value:"c2\nc2"}});
+ expect(screen.getByText("Save draft plan")).toBeDisabled();
+ fireEvent.change(screen.getByLabelText("Additional condition columns (one per line)"),{target:{value:"c2\nc3\nc4"}});
+ expect(screen.getByText("Save draft plan")).toBeEnabled();fireEvent.click(screen.getByText("Save draft plan"));
+ expect(onDraftPlan).toHaveBeenCalledWith(expect.objectContaining({statisticalMethod:"repeated-measures-anova",outcomeVariable:"c1",predictorVariables:["c2","c3","c4"]}));
 });

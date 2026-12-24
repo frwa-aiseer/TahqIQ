@@ -71,3 +71,29 @@ describe("R13b independent SciPy 1.17.0 nonparametric goldens",()=>{
   expect(()=>kruskalWallisGoverned(make([[1,1,1,1,1],[1,1,1,1,1],[1,1,1,1,1]]))).toThrow(/tied/);expect(()=>kruskalWallisGoverned(make([[1,2],[1,2,3,4,5],[1,2,3,4,5]]))).toThrow(/five/);
  });
 });
+
+import {repeatedMeasuresGG,fUpperTailGreenhouseGeisser} from "../lib/governedStatistics";
+describe("R13b2 independently verified repeated-measures GG omnibus",()=>{
+ const x=[[2,4,8],[3,5,9],[4,5,7],[5,9,12],[6,8,10],[5,7,14],[4,8,11]];
+ it("SciPy independent Helmert eigen covariance gold for 3-condition nonspherical design",()=>{
+  const r=repeatedMeasuresGG(x,["A","B","C"]);expect(r.subjects).toBe(7);expect(r.measurementCount).toBe(21);expect(r.conditionCount).toBe(3);expect(r.contrastRank).toBe(2);expect(r.ssCondition).toBeCloseTo(127.52380952380948,10);expect(r.ssSubject).toBeCloseTo(50.95238095238094,10);expect(r.ssError).toBeCloseTo(16.476190476190474,10);expect(r.contrastCovariance[0][0]).toBeCloseTo(.6428571428571429,12);expect(r.contrastCovariance[0][1]).toBeCloseTo(.30242156957551836,12);expect(r.contrastCovariance[1][1]).toBeCloseTo(2.103174603174603,12);expect(r.epsilon).toBeCloseTo(.751135650646254,12);expect(r.f).toBeCloseTo(46.439306358381494,10);expect(r.correctedDfCondition).toBeCloseTo(1.502271301292508,12);expect(r.correctedDfError).toBeCloseTo(9.013627807755048,12);expect(r.pValue).toBeCloseTo(3.2222470005770324e-5,12);expect(r.partialEtaSquared).toBeCloseTo(.8855820105820106,12);
+  const reversed=repeatedMeasuresGG(x.map(row=>[row[2],row[0],row[1]]),["C","A","B"]);expect(reversed.epsilon).toBeCloseTo(r.epsilon,12);expect(reversed.f).toBeCloseTo(r.f,12);expect(reversed.pValue).toBeCloseTo(r.pValue,12);
+ });
+ it("SciPy 4-condition stronger nonsphericity and spherical/null boundaries",()=>{
+  const r=repeatedMeasuresGG([[1,3,6,8],[2,4,5,11],[3,5,7,9],[5,6,9,15],[6,7,10,12],[7,10,12,18],[8,11,13,14],[9,12,14,20]],["A","B","C","D"]);expect(r.epsilon).toBeCloseTo(.44122464306544257,12);expect(r.f).toBeCloseTo(71.16170212765958,10);expect(r.correctedDfCondition).toBeCloseTo(1.3236739291963278,12);expect(r.correctedDfError).toBeCloseTo(9.265717504374294,12);expect(r.pValue).toBeCloseTo(6.117150971342823e-6,12);expect(r.partialEtaSquared).toBeCloseTo(.9104420731707317,12);
+  const permutations=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+  const nullR=repeatedMeasuresGG(permutations,["A","B","C"]);expect(nullR.epsilon).toBeCloseTo(1,12);expect(nullR.f).toBe(0);expect(nullR.pValue).toBe(1);expect(nullR.partialEtaSquared).toBe(0);
+  const spherical=repeatedMeasuresGG(permutations.map(row=>row.map((v,j)=>v+j)),["A","B","C"]);expect(spherical.epsilon).toBeCloseTo(1,12);expect(spherical.f).toBeCloseTo(5,12);expect(spherical.pValue).toBeCloseTo(.03125,12);expect(spherical.partialEtaSquared).toBeCloseTo(.5,12);
+  expect(fUpperTailGreenhouseGeisser(0,1.5,9)).toBe(1);
+  const wide=Array.from({length:13},(_,i)=>Array.from({length:12},(_,j)=>j*.8+i*.1+(i===j?(j+1)*.2:0)));
+  const max=repeatedMeasuresGG(wide,Array.from({length:12},(_,i)=>"C"+i));expect(max.conditionCount).toBe(12);expect(max.contrastRank).toBe(11);expect(max.epsilon).toBeCloseTo(.5950970473511541,10);expect(max.f).toBeCloseTo(634.0062695924769,8);expect(max.pValue/1.7354023364398e-65).toBeCloseTo(1,8);
+  expect(fUpperTailGreenhouseGeisser(1.2,8.5,5000)).toBeCloseTo(.2922361878311995,9);
+
+ });
+ it("rejects rank deficiency, near singular, invalid design/values and zero residual",()=>{
+  expect(()=>repeatedMeasuresGG([[1,3,5],[2,5,8],[3,7,11],[4,9,14]],["A","B","C"])).toThrow(/Rank-deficient/);
+  expect(()=>repeatedMeasuresGG([[1,2,3],[2,3,4],[3,4,5],[4,5,6]],["A","B","C"])).toThrow(/residual/);
+  expect(()=>repeatedMeasuresGG(x.slice(0,3),["A","B","C"])).toThrow(/requires/);expect(()=>repeatedMeasuresGG(x,["A","A","C"])).toThrow(/distinct/);expect(()=>repeatedMeasuresGG(x.map((r,i)=>i===0?[1,2,NaN]:r),["A","B","C"])).toThrow(/finite/);
+  expect(()=>repeatedMeasuresGG([[1,3,5.00000000001],[2,5,8],[3,7,11],[4,9,14],[5,11,17]],["A","B","C"])).toThrow(/Rank-deficient/);
+ });
+});

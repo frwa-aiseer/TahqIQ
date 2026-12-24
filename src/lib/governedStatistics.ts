@@ -198,3 +198,49 @@ export function kruskalWallisGoverned(groups:readonly {label:string;values:numbe
  const h=Math.max(0,uncorrected)/tieCorrection,df=k-1,pValue=gammaUpperRegularized(df/2,h/2),rankAdjustedEffect=(h-k+1)/(n-k);
  return {totalCount:n,groupCount:k,h,df,pValue,pMethod:"Asymptotic chi-square, tie-corrected omnibus statistic",tieCorrection,tieGroups:rank.tieGroups,tiedObservations:rank.tiedObservations,rankAdjustedEffect,groups:summaries};
 }
+
+export const REPEATED_METHOD="repeated-measures-anova";
+export const REPEATED_VERSION="repeated-measures-gg-helmert-v1";
+/** Fractional corrected F survival; bounded repeated design degrees of freedom. */
+export function fUpperTailGreenhouseGeisser(f:number,df1:number,df2:number){
+ if(!Number.isFinite(f)||f<0||!Number.isFinite(df1)||!Number.isFinite(df2)||df1<1-1e-10||df1>11+1e-10||df2<1||df2>11000)throw Error("Invalid Greenhouse–Geisser F or corrected degrees of freedom.");
+ return beta(df2/(df2+df1*f),df2/2,df1/2);
+}
+/** Require positive definite contrast covariance, not merely positive trace.
+ * Cholesky pivots are relative to maximum diagonal; rank-deficient or near-
+ * singular contrasts are explicitly held, not repaired with ridge/jitter. */
+function requireContrastRank(c:number[][]){
+ const q=c.length,maxDiag=Math.max(...c.map((row,i)=>row[i])),threshold=maxDiag*1e-10;
+ if(!Number.isFinite(maxDiag)||maxDiag<=0)throw Error("Zero contrast covariance; repeated-measures inference unavailable.");
+ const L=Array.from({length:q},()=>Array(q).fill(0) as number[]);
+ for(let i=0;i<q;i++)for(let j=0;j<=i;j++){
+  let v=c[i][j];for(let k=0;k<j;k++)v-=L[i][k]*L[j][k];
+  if(i===j){if(!Number.isFinite(v)||v<=threshold)throw Error("Rank-deficient or near-singular contrast covariance; hold repeated-measures inference rather than inventing correction.");L[i][j]=Math.sqrt(v);}
+  else{L[i][j]=v/L[j][j];if(!Number.isFinite(L[i][j]))throw Error("Invalid contrast covariance factorization.");}
+ }
+ return q;
+}
+/** Balanced one-factor within-subject ANOVA with ALWAYS-applied GG correction.
+ * The researcher confirms pairing, independent units and residual assumptions;
+ * sphericity is never auto-certified. Use exact ordered condition names and
+ * complete numeric rows, not inferred identity. */
+export function repeatedMeasuresGG(matrix:readonly number[][],columns:readonly string[]){
+ const n=matrix.length,k=columns.length,q=k-1;
+ if(k<3||k>12||n<k+1||n>1000||new Set(columns).size!==k||columns.some(c=>!c||typeof c!=="string")||matrix.some(row=>row.length!==k||row.some(x=>!Number.isFinite(x)||Math.abs(x)>1e12)))throw Error("Repeated measures requires 3–12 distinct conditions, at least k+1 complete matched subject rows, at most 1000, finite bounded measurements.");
+ const conditionMeans=columns.map((_,j)=>mean(matrix.map(row=>row[j]))),subjectMeans=matrix.map(mean),grandMean=mean(conditionMeans);
+ const ssCondition=n*conditionMeans.reduce((s,x)=>s+(x-grandMean)**2,0),ssSubject=k*subjectMeans.reduce((s,x)=>s+(x-grandMean)**2,0);
+ let ssError=0,ssTotal=0;
+ for(let i=0;i<n;i++)for(let j=0;j<k;j++){ssError+=(matrix[i][j]-subjectMeans[i]-conditionMeans[j]+grandMean)**2;ssTotal+=(matrix[i][j]-grandMean)**2;}
+ if(!(ssError>0)||!Number.isFinite(ssError)||Math.abs(ssTotal-(ssCondition+ssSubject+ssError))>Math.max(1,ssTotal)*1e-8)throw Error("Zero within-subject residual variance or invalid sums-of-squares decomposition.");
+ // Orthonormal Helmert contrasts, difference-first avoids arbitrary subject offsets.
+ const contrastRows=matrix.map(row=>Array.from({length:q},(_,j)=>row.slice(0,j+1).reduce((s,x)=>s+(x-row[j+1]),0)/Math.sqrt((j+1)*(j+2))));
+ const contrastMeans=Array.from({length:q},(_,i)=>mean(contrastRows.map(row=>row[i])));
+ const covariance=Array.from({length:q},(_,i)=>Array.from({length:q},(_,j)=>contrastRows.reduce((s,row)=>s+(row[i]-contrastMeans[i])*(row[j]-contrastMeans[j]),0)/(n-1)));
+ const contrastRank=requireContrastRank(covariance),trace=covariance.reduce((s,row,i)=>s+row[i],0),traceSquared=covariance.reduce((s,row)=>s+row.reduce((a,v)=>a+v*v,0),0);
+ const estimate=trace*trace/(q*traceSquared);
+ if(!Number.isFinite(estimate)||estimate<1/q-1e-10||estimate>1+1e-10)throw Error("Greenhouse–Geisser epsilon outside theoretical bounds.");
+ const epsilon=Math.min(1,Math.max(1/q,estimate)),dfCondition=q,dfError=(n-1)*q,msCondition=ssCondition/dfCondition,msError=ssError/dfError,f=msCondition/msError,correctedDfCondition=dfCondition*epsilon,correctedDfError=dfError*epsilon,pValue=fUpperTailGreenhouseGeisser(f,correctedDfCondition,correctedDfError),partialEtaSquared=ssCondition/(ssCondition+ssError);
+ const result={subjects:n,conditionCount:k,measurementCount:n*k,grandMean,ssCondition,ssSubject,ssError,ssTotal,dfCondition,dfError,msCondition,msError,f,epsilon,correctedDfCondition,correctedDfError,pValue,partialEtaSquared,contrastRank,contrastTrace:trace,contrastTraceSquared:traceSquared};
+ if(Object.values(result).some(v=>!Number.isFinite(v)))throw Error("Nonfinite repeated-measures result.");
+ return {...result,conditions:columns.map((label,j)=>({label,mean:conditionMeans[j],n})),contrastCovariance:covariance};
+}
