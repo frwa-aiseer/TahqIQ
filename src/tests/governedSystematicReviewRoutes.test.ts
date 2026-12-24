@@ -1,8 +1,9 @@
+import {createHash} from "node:crypto";
 import {describe,it,expect} from "vitest";
 import {createEmptyProject} from "../data/demoProject";
 import {runSearchStrategyAgent} from "../lib/searchStrategyAgent";
-import {approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
-import {createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
+import {recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
+import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
 import {digestWorkflowPayload as digest,deriveWorkflowOperationId,type AtomicWorkflowStore,type WorkflowTransaction} from "../server/durableWorkflowOrchestrator";
 class Store implements AtomicWorkflowStore{
  docs=new Map<string,any>();tail:Promise<unknown>=Promise.resolve();
@@ -45,4 +46,30 @@ describe("R14a1 exact durable systematic metadata review",()=>{
   await expect(createSystematicReview(f.ctx,{...f.body,reviewerUid:"owner"})).rejects.toThrow(/distinct/);
   const c=await fixture(false,true);await expect(createSystematicReview(c.ctx,c.body)).rejects.toThrow(/Conflicting stable/);
  });
+});
+
+it("binds exact imported indexed version, blinds full-text decisions and separates unavailable reports from exclusions",async()=>{
+ const f=await fixture(),r=(await createSystematicReview(f.ctx,f.body)).receipt,ids=r.candidates.map(x=>x.id);
+ const decisions=ids.map((candidateId,i)=>({candidateId,decision:i===2?"Exclude":"Advance",criterionId:i===2?"criterion-2":"criterion-1",reason:"Exact reviewer title reason"}));
+ for(const c of [f.ctx,f.reviewer])await submitSystematicTitleScreen(c,{id:r.id,snapshotDigest:r.snapshotDigest,decisions,confirmedIndependentReview:true});
+ let state=await inspectSystematicReview(f.ctx,{id:r.id});await resolveSystematicTitleScreen(f.ctx,{id:r.id,ownerDigest:state.comparison!.ownerDecision.decisionDigest,reviewerDigest:state.comparison!.reviewerDecision.decisionDigest,resolutions:[],confirmedResolution:true});
+ state=await inspectSystematicReview(f.ctx,{id:r.id});
+ const source=r.candidates[0].records[0].sourceId;
+ await recordLiteratureDisposition(f.ctx,{proposalOperationId:f.op,selectedSourceIds:[source],rationale:"Exact synthetic report selected"});
+ await importReviewedLiterature(f.ctx,{proposalOperationId:f.op,confirmedImport:true,expectedVersion:1,expectedRevision:0});
+ const bytes=Buffer.from("Synthetic report exact full text. This fixture contains no real research data."),d=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v1",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
+ const valid={id:r.id,titleDigest:state.titleResolutionDigest,confirmedLawfulAccess:true,bindings:[{candidateId:ids[0],proposalOperationId:f.op,sourceId:source,documentId:d.document.documentId},{candidateId:ids[1],unavailableReason:"Lawful copy not located"}]};
+ await expect(prepareSystematicFullText(f.reviewer,valid)).rejects.toThrow(/owner/);
+ await expect(prepareSystematicFullText(f.ctx,{...valid,bindings:[{...valid.bindings[0],candidateId:ids[1]}, {...valid.bindings[1],candidateId:ids[0]}]})).rejects.toThrow(/exact returned record/);
+ await prepareSystematicFullText(f.ctx,valid);expect((await prepareSystematicFullText(f.ctx,valid)).replayed).toBe(true);
+ state=await inspectSystematicReview(f.ctx,{id:r.id});const full=state.fullText!;expect(full.receipt.bindings.find(x=>x.document)).toMatchObject({document:{documentHash:d.document.documentHash}});expect(JSON.stringify(full)).not.toContain(bytes.toString());
+ const row={candidateId:ids[0],decision:"Advance",criterionId:"criterion-1",reason:"Exact lawful full-text relevance"};const input={id:r.id,stageDigest:full.receipt.stageDigest,decisions:[row],confirmedIndependentFullText:true};
+ await expect(submitSystematicFullText(f.ctx,{...input,decisions:[{...row,candidateId:ids[1]}]})).rejects.toThrow(/candidate/);
+ await submitSystematicFullText(f.ctx,input);expect((await submitSystematicFullText(f.ctx,input)).replayed).toBe(true);
+ const blind=await inspectSystematicReview(f.reviewer,{id:r.id});expect(blind.fullText!.ownDecision).toBeNull();expect(blind.fullText!.comparison).toBeNull();
+ await submitSystematicFullText(f.reviewer,{...input,decisions:[{...row,decision:"Exclude",criterionId:"criterion-2"}]});state=await inspectSystematicReview(f.ctx,{id:r.id});const comp=state.fullText!.comparison!;
+ const resolve={id:r.id,stageDigest:full.receipt.stageDigest,ownerDigest:comp.ownerDecision.decisionDigest,reviewerDigest:comp.reviewerDecision.decisionDigest,resolutions:[row],confirmedResolution:true};
+ await expect(resolveSystematicFullText(f.reviewer,resolve)).rejects.toThrow(/owner/);
+ await resolveSystematicFullText(f.ctx,resolve);state=await inspectSystematicReview(f.ctx,{id:r.id});expect(state.flow).toMatchObject({reportsSought:2,reportsRetrieved:1,reportsNotRetrieved:1,fullTextAssessed:1,fullTextExcluded:0,includedReports:1,includedStudies:null});
+ await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw search"});await expect(inspectSystematicReview(f.reviewer,{id:r.id})).rejects.toThrow(/revoked/);
 });

@@ -1,4 +1,4 @@
-import {resolveSystematicRetrievalSnapshot} from "./literatureRetrievalRoutes";
+import {resolveSystematicRetrievalSnapshot,resolveSystematicDocument} from "./literatureRetrievalRoutes";
 import {digestWorkflowPayload as digest,isValidWorkflowOperationId,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import type {ProjectState} from "../types";
@@ -116,10 +116,10 @@ export async function resolveSystematicTitleScreen(c:Context,b:unknown){
 export async function inspectSystematicReview(c:Context,b:unknown){
  if(!exact(b,["id"]))return fail("Exact review ID required.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{const r=await load(c,t,id(b.id)),a=await readDecision(c,t,r,r.ownerUid),v=await readDecision(c,t,r,r.reviewerUid),mine=c.actor.uid===r.ownerUid?a:v;
- const raw=await t.get(path(c,r.id)+"/decisions/resolution");let final:Decision[]|null=null,comparison:null|ReturnType<typeof compare>=null;
- if(a&&v){comparison=compare(r,a.decisions,v.decisions);if(raw){if(!obj(raw)||raw.reviewId!==r.id||raw.actorUid!==r.ownerUid||raw.ownerDigest!==a.decisionDigest||raw.reviewerDigest!==v.decisionDigest)return fail("Resolution receipt invalid.");const resolutions=normalizeDecisions(r,raw.resolutions,comparison.disagreements,true);if(raw.resolutionDigest!==digest({ownerDigest:a.decisionDigest,reviewerDigest:v.decisionDigest,resolutions}))return fail("Resolution digest invalid.");final=[...comparison.agreements,...resolutions];}}
+ const {final,comparison,resolutionDigest}=await titleResult(c,t,r,a,v);
+ const fullText=final?await readFullText(c,t,r,final,resolutionDigest!):null;
  const identified=r.snapshots.reduce((n,s)=>n+s.records.length,0),failedProviders=r.snapshots.flatMap(s=>s.providerExecutions.filter(x=>!["Completed","Not Found"].includes(x.status)));
- return {status:"ok",receipt:publicReceipt(r),ownDecision:mine,ownerSubmitted:!!a,reviewerSubmitted:!!v,comparison:a&&v?{...comparison,ownerDecision:a,reviewerDecision:v}:null,resolution:final,flow:{normalizedRecordsReturned:identified,duplicatesRemoved:identified-r.candidates.length,uniqueCandidates:r.candidates.length,independentlyScreened:a&&v?r.candidates.length:0,finalTitleExcluded:final?final.filter(x=>x.decision==="Exclude").length:null,eligibleForFullTextAssessment:final?final.filter(x=>x.decision==="Advance").length:null,fullTextAssessed:null,includedStudies:null,coverageIncomplete:failedProviders.length>0,failedProviders,limitations:"Returned normalized records in this exact bounded cohort only; title/metadata (no abstract) stage, not full-text assessment, PRISMA completion or evidence synthesis."},publicationReady:false};});
+ return {status:"ok",receipt:publicReceipt(r),ownDecision:mine,ownerSubmitted:!!a,reviewerSubmitted:!!v,comparison:a&&v?{...comparison,ownerDecision:a,reviewerDecision:v}:null,resolution:final,titleResolutionDigest:resolutionDigest,fullText,flow:{normalizedRecordsReturned:identified,duplicatesRemoved:identified-r.candidates.length,uniqueCandidates:r.candidates.length,independentlyScreened:a&&v?r.candidates.length:0,finalTitleExcluded:final?final.filter(x=>x.decision==="Exclude").length:null,eligibleForFullTextAssessment:final?final.filter(x=>x.decision==="Advance").length:null,reportsSought:fullText?fullText.receipt.bindings.length:null,reportsNotRetrieved:fullText?fullText.receipt.bindings.filter(x=>!x.document).length:null,reportsRetrieved:fullText?fullText.receipt.bindings.filter(x=>x.document).length:null,fullTextAssessed:fullText?.final?fullText.final.length:null,fullTextExcluded:fullText?.final?fullText.final.filter(x=>x.decision==="Exclude").length:null,includedReports:fullText?.final?fullText.final.filter(x=>x.decision==="Advance").length:null,includedStudies:null,coverageIncomplete:failedProviders.length>0,failedProviders,limitations:"Exact bounded returned records and report-level screening only; unavailable reports are separate from assessed exclusions. No study grouping, evidence synthesis or complete PRISMA claim."},publicationReady:false};});
 }
 export async function currentSystematicReview(c:Context,b:unknown){
  if(!exact(b,[]))return fail("No client parameters accepted.","INVALID_OPERATION_REQUEST");
@@ -130,4 +130,89 @@ export async function revokeSystematicReview(c:Context,b:unknown){
  if(!exact(b,["id","reason"])||!bounded(b.reason,1000))return fail("Explicit revocation reason required.","INVALID_OPERATION_REQUEST");
  return store(c).transaction(async t=>{await project(c,t,true,false);const i=id(b.id),r=await t.get(path(c,i));if(!obj(r)||r.projectId!==c.projectId||r.ownerUid!==c.actor.uid||r.id!==i)return fail("Owner review receipt required.","UNAUTHORIZED_SCOPE");
  const p=path(c,i)+"/decisions/revocation";if(await t.get(p))return {status:"revoked",replayed:true};t.create(p,{id:i,actorUid:c.actor.uid,actorEmail:c.actor.email!,reason:b.reason,createdAt:new Date().toISOString()});return {status:"revoked",replayed:false};});
+}
+
+async function titleResult(c:Context,t:WorkflowTransaction,r:Receipt,a:Awaited<ReturnType<typeof readDecision>>,v:Awaited<ReturnType<typeof readDecision>>){
+ const raw=await t.get(path(c,r.id)+"/decisions/resolution");let final:Decision[]|null=null,comparison:null|ReturnType<typeof compare>=null;
+ if(a&&v){comparison=compare(r,a.decisions,v.decisions);if(raw){if(!obj(raw)||raw.reviewId!==r.id||raw.actorUid!==r.ownerUid||raw.ownerDigest!==a.decisionDigest||raw.reviewerDigest!==v.decisionDigest)return fail("Resolution receipt invalid.");const resolutions=normalizeDecisions(r,raw.resolutions,comparison.disagreements,true);if(raw.resolutionDigest!==digest({ownerDigest:a.decisionDigest,reviewerDigest:v.decisionDigest,resolutions}))return fail("Resolution digest invalid.");final=[...comparison.agreements,...resolutions];}}
+
+ return {final,comparison,resolutionDigest:final&&obj(raw)?String(raw.resolutionDigest):null};
+}
+type Doc=Awaited<ReturnType<typeof resolveSystematicDocument>>;
+type Binding={candidateId:string;document:Doc|null;unavailableReason:string|null};
+type FullReceipt={stageDigest:string;reviewId:string;projectId:string;ownerUid:string;titleDigest:string;bindings:Binding[];createdAt:string};
+const fullPath=(c:Context,r:Receipt,key:string)=>path(c,r.id)+"/fullText/"+key;
+const assessed=(r:FullReceipt)=>r.bindings.filter(x=>x.document).map(x=>x.candidateId);
+async function bindDocument(c:Context,t:WorkflowTransaction,r:Receipt,candidateId:string,op:string,sourceId:string,documentId:string){
+ const candidate=r.candidates.find(x=>x.id===candidateId);
+ if(!candidate)return fail("Candidate not in exact title cohort.");
+ const doc=await resolveSystematicDocument(ownerContext(c,r),t,op,sourceId,documentId);
+ if(!candidate.records.some(x=>x.proposalOperationId===op&&x.sourceId===doc.returnedSourceId&&x.recordDigest===doc.sourceDigest))return fail("Document source is not an exact returned record of this candidate.");
+ return doc;
+}
+async function loadFullReceipt(c:Context,t:WorkflowTransaction,r:Receipt,final:Decision[],titleDigest:string){
+ const raw=await t.get(fullPath(c,r,"receipt"));if(!raw)return null;
+ if(!obj(raw)||raw.reviewId!==r.id||raw.projectId!==c.projectId||raw.ownerUid!==r.ownerUid||raw.titleDigest!==titleDigest||!Array.isArray(raw.bindings))return fail("Full-text cohort provenance invalid.");
+ const f=raw as unknown as FullReceipt,{stageDigest,createdAt,...input}=f;
+ if(digest(input)!==stageDigest)return fail("Full-text receipt integrity invalid.");
+ const ids=final.filter(x=>x.decision==="Advance").map(x=>x.candidateId);
+ if(f.bindings.length!==ids.length||new Set(f.bindings.map(x=>x.candidateId)).size!==ids.length||f.bindings.some(x=>!ids.includes(x.candidateId)))return fail("Full-text cohort no longer matches title eligibility.");
+ for(const b of f.bindings){if(b.document){const d=await bindDocument(c,t,r,b.candidateId,b.document.proposalOperationId,b.document.sourceId,b.document.documentId);if(digest(d)!==digest(b.document)||b.unavailableReason!==null)return fail("Full-text document changed.");}else if(!bounded(b.unavailableReason,1000))return fail("Not retrieved reason required.");}
+ return f;
+}
+export async function prepareSystematicFullText(c:Context,b:unknown){
+ if(!exact(b,["id","titleDigest","bindings","confirmedLawfulAccess"])||b.confirmedLawfulAccess!==true||!Array.isArray(b.bindings))return fail("Exact title resolution and lawful access confirmation required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const r=await load(c,t,id(b.id),true),title=await titleResult(c,t,r,await readDecision(c,t,r,r.ownerUid),await readDecision(c,t,r,r.reviewerUid));
+ if(!title.final||title.resolutionDigest!==b.titleDigest)return fail("Current finalized title screening required.");
+ const ids=title.final.filter(x=>x.decision==="Advance").map(x=>x.candidateId);
+ const rows=b.bindings as unknown[];
+ if(rows.length!==ids.length||new Set(rows.map(x=>obj(x)?x.candidateId:null)).size!==ids.length)return fail("Exactly one retrieval disposition per eligible report.","INVALID_OPERATION_REQUEST");
+ const bindings:Binding[]=[];
+ for(const x of rows){
+ if(!obj(x)||!ids.includes(String(x.candidateId)))return fail("Report not title eligible.");
+ if(exact(x,["candidateId","unavailableReason"])&&bounded(x.unavailableReason,1000))bindings.push({candidateId:String(x.candidateId),document:null,unavailableReason:x.unavailableReason.trim()});
+ else if(exact(x,["candidateId","proposalOperationId","sourceId","documentId"])&&isValidWorkflowOperationId(x.proposalOperationId)&&typeof x.sourceId==="string"&&typeof x.documentId==="string")bindings.push({candidateId:String(x.candidateId),document:await bindDocument(c,t,r,String(x.candidateId),x.proposalOperationId,x.sourceId,x.documentId),unavailableReason:null});
+ else return fail("Exact indexed document or explicit not-retrieved reason is required.","INVALID_OPERATION_REQUEST");
+ }
+ bindings.sort((a,b)=>a.candidateId.localeCompare(b.candidateId));if(new Set(bindings.filter(x=>x.document).map(x=>x.document!.documentId)).size!==bindings.filter(x=>x.document).length)return fail("A document cannot stand for multiple reports.");
+ const input={reviewId:r.id,projectId:c.projectId,ownerUid:r.ownerUid,titleDigest:title.resolutionDigest,bindings},stageDigest=digest(input),old=await loadFullReceipt(c,t,r,title.final,title.resolutionDigest!);
+ if(old){if(old.stageDigest!==stageDigest)return fail("Full-text stage is immutable; revise the cohort.","OPERATION_IDENTITY_CONFLICT");return {status:"prepared",replayed:true};}
+ t.create(fullPath(c,r,"receipt"),{...input,stageDigest,createdAt:new Date().toISOString()});return {status:"prepared",replayed:false};
+ });
+}
+async function readFullDecision(c:Context,t:WorkflowTransaction,r:Receipt,f:FullReceipt,uid:string){
+ const d=await t.get(fullPath(c,r,digest(uid)));if(!d)return null;
+ if(!obj(d)||d.projectId!==c.projectId||d.actorUid!==uid||d.stageDigest!==f.stageDigest||d.decisionDigest!==digest(d.decisions)||digest(normalizeDecisions(r,d.decisions,assessed(f)))!==d.decisionDigest)return fail("Full-text decision integrity invalid.");
+ return d as unknown as {actorUid:string;decisionDigest:string;decisions:Decision[]};
+}
+async function readFullText(c:Context,t:WorkflowTransaction,r:Receipt,final:Decision[],titleDigest:string){
+ const f=await loadFullReceipt(c,t,r,final,titleDigest);if(!f)return null;
+ const a=await readFullDecision(c,t,r,f,r.ownerUid),v=await readFullDecision(c,t,r,f,r.reviewerUid),mine=c.actor.uid===r.ownerUid?a:v,comparison=a&&v?compare(r,a.decisions,v.decisions):null;
+ const raw=await t.get(fullPath(c,r,"resolution"));let result:Decision[]|null=null;
+ if(raw){if(!obj(raw)||!a||!v||!comparison||raw.stageDigest!==f.stageDigest||raw.actorUid!==r.ownerUid||raw.ownerDigest!==a.decisionDigest||raw.reviewerDigest!==v.decisionDigest)return fail("Full-text resolution invalid.");
+ const resolutions=normalizeDecisions(r,raw.resolutions,comparison.disagreements,true);
+ if(raw.resolutionDigest!==digest({stageDigest:f.stageDigest,ownerDigest:a.decisionDigest,reviewerDigest:v.decisionDigest,resolutions}))return fail("Full-text resolution digest invalid.");result=[...comparison.agreements,...resolutions];}
+ return {receipt:f,ownDecision:mine,ownerSubmitted:!!a,reviewerSubmitted:!!v,comparison:a&&v?{...comparison!,ownerDecision:a,reviewerDecision:v}:null,final:result};
+}
+async function fullStage(c:Context,t:WorkflowTransaction,r:Receipt){
+ const title=await titleResult(c,t,r,await readDecision(c,t,r,r.ownerUid),await readDecision(c,t,r,r.reviewerUid));
+ if(!title.final)return fail("Current finalized title screening required.");
+ const f=await loadFullReceipt(c,t,r,title.final,title.resolutionDigest!);if(!f)return fail("Prepare exact full-text stage first.");return f;
+}
+export async function submitSystematicFullText(c:Context,b:unknown){
+ if(!exact(b,["id","stageDigest","decisions","confirmedIndependentFullText"])||b.confirmedIndependentFullText!==true)return fail("Explicit independent lawful full-text review required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const r=await load(c,t,id(b.id)),f=await fullStage(c,t,r);if(b.stageDigest!==f.stageDigest)return fail("Full-text stage digest mismatch.");
+ const decisions=normalizeDecisions(r,b.decisions,assessed(f)),decisionDigest=digest(decisions),old=await readFullDecision(c,t,r,f,c.actor.uid);
+ if(old){if(old.decisionDigest!==decisionDigest)return fail("Immutable full-text review already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"recorded",replayed:true};}
+ t.create(fullPath(c,r,digest(c.actor.uid)),{projectId:c.projectId,stageDigest:f.stageDigest,actorUid:c.actor.uid,actorEmail:c.actor.email!,decisions,decisionDigest,createdAt:new Date().toISOString()});return {status:"recorded",replayed:false};
+ });
+}
+export async function resolveSystematicFullText(c:Context,b:unknown){
+ if(!exact(b,["id","stageDigest","ownerDigest","reviewerDigest","resolutions","confirmedResolution"])||b.confirmedResolution!==true)return fail("Explicit full-text conflict resolution required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{const r=await load(c,t,id(b.id),true),f=await fullStage(c,t,r),a=await readFullDecision(c,t,r,f,r.ownerUid),v=await readFullDecision(c,t,r,f,r.reviewerUid);
+ if(!a||!v||f.stageDigest!==b.stageDigest||a.decisionDigest!==b.ownerDigest||v.decisionDigest!==b.reviewerDigest)return fail("Both exact independent full-text decisions required.");
+ const resolutions=normalizeDecisions(r,b.resolutions,compare(r,a.decisions,v.decisions).disagreements,true),input={stageDigest:f.stageDigest,ownerDigest:a.decisionDigest,reviewerDigest:v.decisionDigest,resolutions},resolutionDigest=digest(input),p=fullPath(c,r,"resolution"),old=await t.get(p);
+ if(old){if(!obj(old)||old.resolutionDigest!==resolutionDigest)return fail("Immutable full-text resolution already recorded.","OPERATION_IDENTITY_CONFLICT");return {status:"resolved",replayed:true};}
+ t.create(p,{...input,projectId:c.projectId,actorUid:c.actor.uid,resolutionDigest,createdAt:new Date().toISOString()});return {status:"resolved",replayed:false};
+ });
 }

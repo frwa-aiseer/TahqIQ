@@ -781,3 +781,11 @@ export async function resolveSystematicRetrievalSnapshot(ctx:Context,tx:Workflow
  const records=result.records.map(r=>({sourceId:r.sourceId,provider:r.provider,providerId:r.providerId,providerRecordId:r.providerRecordId??null,title:r.title??null,year:r.year??null,journal:r.journalOrVenue??null,authors:r.authors??[],identifiers:{doi:normalizeDoi(r.doi||"").toLowerCase()||null,pmid:r.pmid?.trim().match(/^\d+$/)?.[0]??null,pmcid:r.pmcid?.trim().toUpperCase().match(/^PMC\d+$/)?.[0]??null,arxiv:normalizeArxivId(r.arxivId||"").toLowerCase()||null},recordDigest:digest(r)}));
  return {proposalOperationId:op,retrievalOperationId:retrieval.operationId,questionId:raw.prerequisiteArtifactId,questionDigest:approval.questionDigest,planDigest:approval.planDigest,resultDigest:retrieval.resultDigest,status:result.status,providerExecutions:result.searchExecution.providerExecutions.map(x=>({provider:x.provider,status:x.status,reportedNormalizedCount:x.count,errors:x.errors.map(e=>e.slice(0,500)),warnings:x.warnings.map(e=>e.slice(0,500))})),records};
 }
+
+// Server-only full-text identity, never returns bytes, passages or rights disclosures to reviewer.
+export async function resolveSystematicDocument(ctx:Context,tx:WorkflowTransaction,op:string,sourceId:string,documentId:string){
+ if(!docIdPattern.test(documentId)||!boundedId(sourceId))return error("Exact imported source and indexed document ID required.");
+ const doc=await validatedDocument(ctx,tx,op,documentId,await tx.get(documentPath(ctx,documentId)));
+ if(doc.sourceId!==sourceId)return error("Document belongs to a different source.");
+ return {proposalOperationId:op,sourceId,returnedSourceId:doc.returnedSourceId,sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,documentId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkCount:doc.chunks.length};
+}
