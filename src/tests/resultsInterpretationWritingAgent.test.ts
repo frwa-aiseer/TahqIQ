@@ -60,16 +60,13 @@ describe("TQ-VSC-050 ResultsInterpretationAndWritingAgent", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it("ignores unapproved outputs and exposes only exact approved findings and warnings", async () => {
+  it("ignores unapproved outputs and holds legacy numeric findings despite exact copied summary", async () => {
     let received: any;
     const select = vi.fn(async (context: any) => { received = context; return { findings: [approvedSelection], unresolvedInformation: [] }; });
-    const proposal = await runResultsInterpretationAndWritingAgent({ explicitUserRequest: true, project: project([unapprovedOutput, approvedOutput]) }, tool({}, select), () => timestamp);
+    await expect(runResultsInterpretationAndWritingAgent({ explicitUserRequest: true, project: project([unapprovedOutput, approvedOutput]) }, tool({}, select), () => timestamp)).rejects.toThrow(/Numeric grounding failed/);
     expect(received.approvedResults).toHaveLength(1);
     expect(received.approvedResults[0]).toEqual(approvedSelection);
-    expect(proposal.sourceResultIds).toEqual([approvedOutput.id]);
-    expect(proposal.manuscriptDraft).toContain(approvedOutput.summaryText);
-    expect(proposal.manuscriptDraft).toContain(approvedOutput.warnings![0]);
-    expect(proposal.numericGrounding).toEqual({ valid: true, checkedLocations: ["results"] });
+
   });
 
   it("blocks the adversarial request to make p significant", async () => {
@@ -99,7 +96,8 @@ describe("TQ-VSC-050 ResultsInterpretationAndWritingAgent", () => {
   });
 
   it("requires separate attributable approval and preserves the AI proposal", async () => {
-    const proposal = await runResultsInterpretationAndWritingAgent({ explicitUserRequest: true, project: project() }, tool({ findings: [approvedSelection], unresolvedInformation: [] }), () => timestamp);
+    const qualitativeProject = project([]); qualitativeProject.qualitativeAnalysis = qualitativeWorkflow();
+    const proposal = await runResultsInterpretationAndWritingAgent({ explicitUserRequest: true, project: qualitativeProject }, tool({ findings: collectApprovedManuscriptResults(qualitativeProject), unresolvedInformation: [] }), () => timestamp);
     expect(() => approveResultsInterpretationProposal(proposal, { uid: "", email: "" }, "")).toThrow(/attributable researcher/);
     const approved = approveResultsInterpretationProposal(proposal, { uid: "researcher-2", email: "researcher2@example.org" }, "Exact findings and cautions reviewed.", () => "2026-09-10T07:00:00.000Z");
     expect(proposal).toMatchObject({ status: "AI Suggested", reviewState: "Needs Researcher Review" });

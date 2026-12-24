@@ -1,5 +1,6 @@
-import { ProjectState, AnalysisOutput, NumericEvidence, AiLedgerEvent, AiLedgerIntegrity } from "../types";
+import { ProjectState, AnalysisOutput, AiLedgerEvent, AiLedgerIntegrity } from "../types";
 import { hasAttributableManuscriptApproval } from "./analysisLifecycle";
+import { hasNumericWording } from "./governedScientificText";
 
 export interface AIValidationResult {
   valid: boolean;
@@ -32,51 +33,15 @@ export interface NumericValidationTarget {
 const CITATION_PATTERN = /\(([A-Z][a-zA-Z\s\-]+(?:et al\.)?,\s*\d{4})\)|\[(DOI:[^\]]+)\]|\[(\d+(?:\s*[-,]\s*\d+)*)\]/g;
 const NUMBER_PATTERN = /(?<![\w.])-?\d+(?:\.\d+)?(?!\w|\.\d)/g;
 
-function numbersEqual(left: number, right: number): boolean {
-  return Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= 1e-12;
-}
-
-function hasTraceableProvenance(evidence: NumericEvidence, project: ProjectState): boolean {
-  if (evidence.verificationState !== "Verified" || !evidence.id?.trim() || !evidence.sourceId?.trim()) return false;
-  if (!Number.isFinite(evidence.value) || !Number.isFinite(evidence.normalizedValue) || !evidence.createdAt?.trim()) return false;
-
-  switch (evidence.sourceType) {
-    case "DATASET": {
-      const dataset = (project.datasets || []).find((item) => item.id === evidence.sourceId);
-      return Boolean(dataset && evidence.datasetHash && dataset.fileHash === evidence.datasetHash);
-    }
-    case "ANALYSIS_OUTPUT": {
-      const output = (project.analysisOutputs || []).find((item) => item.id === evidence.sourceId);
-      return Boolean(
-        output &&
-        evidence.analysisRunId === output.id &&
-        (!output.datasetHash || evidence.datasetHash === output.datasetHash)
-      );
-    }
-    case "VERIFIED_SOURCE": {
-      const source = (project.sources || []).find((item) => item.id === evidence.sourceId && item.verificationState === "Verified");
-      return Boolean(
-        source && evidence.evidencePassageId &&
-        source.extractedPassages?.some((passage) => passage.id === evidence.evidencePassageId && passage.isVerifiedByHuman)
-      );
-    }
-    case "RESEARCHER_PROTOCOL":
-      return Boolean(project.methodologyWorkspace && evidence.sourceId === project.id);
-    case "USER_CONFIRMED":
-      return evidence.sourceId === project.id;
-    default:
-      return false;
-  }
-}
-
-function isStructuralNumber(text: string, start: number, end: number): boolean {
+// Client snapshots and old NumericEvidence flags are not authoritative receipts.
+// Numeric prose is deliberately held in this legacy validator; real manuscripts
+// use the mounted server-governed section routes and exact reviewed artifacts.
+function isStructuralNumber(text: string, start: number): boolean {
   const before = text.slice(Math.max(0, start - 24), start);
-  const after = text.slice(end, Math.min(text.length, end + 12));
-  return /(?:section|chapter|figure|fig\.?|table|appendix|supplement(?:ary)?(?:\s+(?:figure|table))?)\s*(?:no\.?\s*)?$/i.test(before) ||
-    /^\s*of\s+\d+\b/i.test(after);
+  return /(?:section|chapter|figure|fig\.?|table|appendix|supplement(?:ary)?(?:\s+(?:figure|table))?)\s*(?:no\.?\s*)?$/i.test(before);
 }
 
-function extractNumbers(content: string): { empirical: number[]; nonEmpirical: number[] } {
+function extractNumbers(content: string): { empirical: number[]; nonEmpirical: number[]; unsupportedWording: boolean } {
   const nonEmpirical: number[] = [];
   const scrubbed = content.replace(CITATION_PATTERN, (citation) => {
     for (const match of citation.matchAll(/\b(?:19|20)\d{2}\b/g)) nonEmpirical.push(Number(match[0]));
@@ -88,15 +53,19 @@ function extractNumbers(content: string): { empirical: number[]; nonEmpirical: n
   });
 
   const empirical: number[] = [];
-  for (const match of scrubbed.matchAll(NUMBER_PATTERN)) {
+  let remaining = scrubbed.normalize("NFKC");
+  for (const match of remaining.matchAll(NUMBER_PATTERN)) {
     const value = Number(match[0]);
     const start = match.index || 0;
-    if (isStructuralNumber(scrubbed, start, start + match[0].length)) nonEmpirical.push(value);
-    else empirical.push(value);
+    if (isStructuralNumber(remaining, start)) {
+      nonEmpirical.push(value);
+      remaining = remaining.slice(0,start) + " ".repeat(match[0].length) + remaining.slice(start+match[0].length);
+    } else empirical.push(value);
   }
   return {
     empirical: Array.from(new Set(empirical)),
     nonEmpirical: Array.from(new Set(nonEmpirical)),
+    unsupportedWording: hasNumericWording(remaining),
   };
 }
 
@@ -104,13 +73,12 @@ export function validateManuscriptNumericContent(
   targets: readonly NumericValidationTarget[],
   project: ProjectState
 ): { valid: boolean; failures: Array<{ location: string; label?: string; numbers: number[] }> } {
-  const evidence = (project.numericEvidenceRecords || []).filter((record) => hasTraceableProvenance(record, project));
+  // No caller-supplied value/approval flag establishes contextual source,
+  // measurement, unit or method provenance. Keep legacy numeric text on Hold.
+  void project;
   const failures = targets.flatMap((target) => {
-    const { empirical } = extractNumbers(target.content);
-    const numbers = empirical.filter((value) => !evidence.some((record) =>
-      numbersEqual(record.value, value) || numbersEqual(record.normalizedValue, value)
-    ));
-    return numbers.length ? [{ location: target.location, label: target.label, numbers }] : [];
+    const { empirical, unsupportedWording } = extractNumbers(target.content);
+    return empirical.length || unsupportedWording ? [{ location: target.location, label: target.label, numbers: empirical }] : [];
   });
   return { valid: failures.length === 0, failures };
 }
@@ -119,7 +87,7 @@ export function validateManuscriptNumericContent(
  * Validates AI-generated manuscript prose against project state prior to storage.
  * Enforces:
  * 1. Ungrounded citation rejection (citations not in project.sources are rejected).
- * 2. Ungrounded numerical finding rejection (numbers not in numericEvidenceRecords are rejected).
+ * 2. Legacy numerical prose is held; project-local NumericEvidence is never authoritative.
  * 3. Results section blocking when no approved analysis outputs exist.
  */
 
@@ -201,23 +169,8 @@ export function validateAiGeneratedProse(
   const ungroundedNumbers: number[] = [];
   const nonEmpiricalNumbers: number[] = [];
 
-  // Get provenance-based numerical evidence records
-  const numericEvidenceRecords = (project.numericEvidenceRecords || []).filter((record) => hasTraceableProvenance(record, project));
-
-  extractedNumbers.empirical.forEach((num) => {
-    // Must be traceable to a NumericEvidence record
-    const isGrounded = numericEvidenceRecords.some(
-      (evidence) =>
-        numbersEqual(evidence.value, num) || numbersEqual(evidence.normalizedValue, num)
-    );
-
-    if (isGrounded) {
-      groundedNumbers.push(num);
-    } else {
-      ungroundedNumbers.push(num);
-    }
-  });
-
+  // Even identical numbers may refer to a different measure, unit or method.
+  ungroundedNumbers.push(...extractedNumbers.empirical);
   // Extract missing placeholders
   const placeholderMatches = prose.match(/\[(MISSING SOURCE|DATA REQUIRED|ETHICS REQUIRED|REASONING REQUIRED):[^\]]+\]/g) || [];
 
@@ -241,10 +194,10 @@ export function validateAiGeneratedProse(
   }
 
   // Demo status controls isolation and labeling; it is never numeric provenance.
-  if (ungroundedNumbers.length > 0) {
+  if (ungroundedNumbers.length > 0 || extractedNumbers.unsupportedWording) {
     return {
       valid: false,
-      error: `Validation Failed: Ungrounded numerical findings detected (${ungroundedNumbers.join(", ")}). All empirical numbers must be traceable to a verified NumericEvidence record.`,
+      error: `Validation Failed: Ungrounded numerical findings detected (${ungroundedNumbers.join(", ")}). Legacy numerical prose is on Hold; use current governed source/analysis receipts. Matching client-side values are not provenance.`,
       groundedCitations,
       ungroundedCitations,
       groundedNumbers,

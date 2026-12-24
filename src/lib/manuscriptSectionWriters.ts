@@ -1,3 +1,4 @@
+import { hasNumericWording } from "./governedScientificText";
 import {
   manuscriptSectionContracts,
   validateSectionDraftOutput,
@@ -93,6 +94,7 @@ function validateWriterInput(sectionId: WriterSectionId, input: SectionWriterInp
     if (!artifact.units.length) throw new Error(`${artifact.artifact}: approved input contains no grounded content units.`);
     for (const unit of artifact.units) {
       if (!unit.id?.trim() || !unit.text?.trim() || !Array.isArray(unit.evidenceIds) || !Array.isArray(unit.sourceIds) || !Array.isArray(unit.numericEvidence)) throw new Error(`${artifact.artifact}: malformed grounded content unit.`);
+      if (input.projectMode === "Real" && hasNumericWording(unit.text.replace(/\[src-[\w-]+\]/g, ""))) throw new Error("Legacy numeric input held: use current server-governed receipts, not client-supplied numeric evidence.");
       if (unit.numericEvidence.some(({ id, value }) => !id?.trim() || !Number.isFinite(value))) throw new Error(`${artifact.artifact}: malformed NumericEvidence.`);
     }
   }
@@ -115,10 +117,12 @@ export function validateSectionWriterCandidate(sectionId: WriterSectionId, candi
   const selectedNumbers = new Set(candidate.claimEvidenceMappings.flatMap(({ numericEvidenceIds }) => [...numericEvidenceIds]));
   if (stable(candidate.sourceIds) !== stable([...selectedSources]) || stable(candidate.numericEvidenceIds) !== stable([...selectedNumbers])) throw new Error("Draft-level source or NumericEvidence IDs do not match claim mappings.");
   if (candidate.missingInformation.some((item) => !item.trim() || !MISSING.test(item)) || candidate.warnings.some((item) => !item.trim())) throw new Error("Missing information and warnings must be explicit non-empty states.");
-  const selectedNumericValues = candidate.claimEvidenceMappings.flatMap(({ claimId }) => units.get(claimId)!.numericEvidence.map(({ value }) => value));
-  const scrubbed = candidate.content.replace(/\[src-[\w-]+\]/g, "");
-  const proseNumbers = [...scrubbed.matchAll(/(?<![\w.])-?\d+(?:\.\d+)?(?!\w|\.\d)/g)].map((match) => Number(match[0]));
-  if (proseNumbers.some((value) => !selectedNumericValues.some((allowed) => Math.abs(allowed - value) <= 1e-12))) throw new Error("Draft contains a number without matching NumericEvidence.");
+  for (const mapping of candidate.claimEvidenceMappings) {
+    const unit = units.get(mapping.claimId)!;
+    const scrubbed = unit.text.replace(/\[src-[\w-]+\]/g, "");
+    const proseNumbers = [...scrubbed.matchAll(/(?<![\w.])-?\d+(?:\.\d+)?(?!\w|\.\d)/g)].map((match) => Number(match[0]));
+    if (proseNumbers.some((value) => !unit.numericEvidence.some((record) => record.value === value))) throw new Error("Draft contains a number without matching NumericEvidence in its own exact content unit.");
+  }
   return candidate;
 }
 

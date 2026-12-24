@@ -20,7 +20,15 @@ export function renderComparisonVisuals(w:any){
  const dataKind=w.dataKind==="Synthetic"?"Synthetic fixture, not collected observations":"Researcher-deidentified supplied observations; collection provenance not independently verified";
  const rows=[["Mean difference (first minus second)",estimate],[interval+" lower",lower],[interval+" upper",upper],...(bootstrap?[["Bootstrap standard error",num(n.bootstrapStandardError)],["First-group n",num(n.group1Count)],["Second-group n",num(n.group2Count)],["Simulated resamples",num(w.rawReplicateCount)]]:[["t statistic",num(n.t)],["Degrees of freedom",num(n.df)],["Two-sided p (0 means numerical underflow)",num(n.pValue)],...(w.algorithmVersion===WELCH_VERSION?[["First-group n",num(n.n1)],["Second-group n",num(n.n2)]]:[["Complete matched pairs",num(n.nPairs)]])])];
  const comparison=w.algorithmVersion!==PAIRED_VERSION?"First minus second group (see reviewed Results text)":"First minus second measurement (see reviewed Results text)";
- const body={comparison,title:"Reviewed numerical summary",method,outcome,units:"Input outcome units; no physical unit independently established",dataKind,rows,limitation:(bootstrap?"Simulated resamples are not additional observations. Percentile interval coverage is not guaranteed. ":"")+"Interval relies on researcher-assessed assumptions. Not causal inference or independent replication.",publicationReady:false};
+ const fields=bootstrap?["observedDifference","percentileLower95","percentileUpper95","bootstrapStandardError","group1Count","group2Count","rawReplicateCount"]:w.algorithmVersion===WELCH_VERSION?["meanDifference","ciLower","ciUpper","t","df","pValue","n1","n2"]:["meanDifference","ciLower","ciUpper","t","df","pValue","nPairs"];
+ const numericProvenance=fields.map((field,index)=>{
+  const measure=String(rows[index][0]),value=num(rows[index][1]);
+  const fieldPath=field==="rawReplicateCount"?field:"numericResults."+field;
+  if(num(field==="rawReplicateCount"?w.rawReplicateCount:n[field])!==value)return fail("Comparison numeric field mismatch.");
+  const unit=["meanDifference","ciLower","ciUpper","observedDifference","percentileLower95","percentileUpper95","bootstrapStandardError"].includes(field)?"Input outcome units; physical unit not independently established":["n1","n2","nPairs","group1Count","group2Count","rawReplicateCount"].includes(field)?"Count":"Dimensionless";
+  return {fieldPath,measure,value,unit,outcomeVariable:outcome,algorithmVersion:w.algorithmVersion,analysisRunId:w.analysisId??null,datasetHash:w.datasetHash??null,planHash:w.planHash??null,resultHash:w.resultHash??null,scope:field==="rawReplicateCount"?"Simulated resamples, not observations":"Exact current reviewed comparison value"};
+ });
+ const body={comparison,title:"Reviewed numerical summary",method,outcome,numericProvenance,units:"Input outcome units; no physical unit independently established",dataKind,rows,limitation:(bootstrap?"Simulated resamples are not additional observations. Percentile interval coverage is not guaranteed. ":"")+"Interval relies on researcher-assessed assumptions. Not causal inference or independent replication.",publicationReady:false};
  const table=Buffer.from(JSON.stringify(body,null,2));
  const min=Math.min(0,lower,estimate),max=Math.max(0,upper,estimate),scale=max-min;if(!Number.isFinite(scale)||scale<=0)return fail("Unsupported figure range.");
  const x=(v:number)=>100+600*(v-min)/scale;
@@ -35,7 +43,8 @@ export async function currentComparisonVisuals(c:Ctx,t:WorkflowTransaction,pkg:P
  if(resolved.draft.links.length!==1)return null;
  const link=resolved.draft.links[0],rendered=renderComparisonVisuals(link.wording);
  if(!rendered)return null;
- const binding={projectId:c.projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,draftId:section.draftId,draftDigest:section.draftDigest,reviewDigest:section.reviewDigest,analysisId:link.analysisId,analysisResultHash:link.resultHash,wordingDigest:link.wordingDigest,rendererVersion:1,files:rendered.files.map(f=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)}))};
+ if(rendered.body.numericProvenance.some(record=>record.analysisRunId!==link.analysisId||record.datasetHash!==link.datasetHash||record.planHash!==link.planHash||record.resultHash!==link.resultHash))return fail("Visual numeric provenance differs from current reviewed result.");
+ const binding={projectId:c.projectId,packageId:pkg.id,packageDigest:pkg.packageDigest,draftId:section.draftId,draftDigest:section.draftDigest,reviewDigest:section.reviewDigest,analysisId:link.analysisId,analysisResultHash:link.resultHash,wordingDigest:link.wordingDigest,rendererVersion:2,files:rendered.files.map(f=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)}))};
  const artifactDigest=digest(binding),id="reviewvisuals-"+artifactDigest.slice(0,48),base=publicationRoot(c.projectId)+"/reviewVisuals/"+id;
  const approval:any=await t.get(base),withdrawal=await t.get(base+"/decisions/withdrawal");
  const reviewed=!!approval&&approval.id===id&&approval.actorUid===c.actor.uid&&approval.artifactDigest===artifactDigest&&approval.decision==="Reviewed"&&approval.receiptDigest===digest({id,actorUid:c.actor.uid,artifactDigest,decision:"Reviewed",rationale:approval.rationale,reviewedAt:approval.reviewedAt})&&!withdrawal;

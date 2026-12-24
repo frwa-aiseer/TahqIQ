@@ -84,13 +84,15 @@ describe("evidence-constrained manuscript section writers", () => {
     await expect(runMethodsWriter(input, tool(fabricated))).rejects.toThrow(/copy one supplied grounded content unit exactly/);
   });
 
-  it("rejects altered prose and ungrounded numbers while accepting exact NumericEvidence", async () => {
+  it("holds real legacy numeric input and keeps exact demo selection checks", async () => {
     const baseInput = inputFor("Discussion");
     const grounded = unit("discussion-number", "The approved estimate was 2.5.", [], [{ id: "numeric-1", value: 2.5 }]);
     const input = { ...baseInput, artifacts: [artifact("approvedResults", "Approved for Manuscript", grounded), ...baseInput.artifacts.slice(1)] };
-    await expect(runDiscussionWriter(input, tool(candidateFrom("Discussion", input, grounded)))).resolves.toBeDefined();
+    await expect(runDiscussionWriter(input, tool(candidateFrom("Discussion", input, grounded)))).rejects.toThrow(/Legacy numeric input held/);
+    const demoInput = {...input, projectMode:"Demo" as const};
+    await expect(runDiscussionWriter(demoInput, tool(candidateFrom("Discussion", demoInput, grounded)))).resolves.toBeDefined();
     const base = candidateFrom("Discussion", input, grounded);
-    await expect(runDiscussionWriter(input, tool({ ...base, content: "The approved estimate was 9.9.", claimEvidenceMappings: [{ ...base.claimEvidenceMappings[0], claimText: "The approved estimate was 9.9." }] }))).rejects.toThrow(/copy one supplied grounded content unit exactly/);
+    await expect(runDiscussionWriter(demoInput, tool({ ...base, content: "The approved estimate was 9.9.", claimEvidenceMappings: [{ ...base.claimEvidenceMappings[0], claimText: "The approved estimate was 9.9." }] }))).rejects.toThrow(/copy one supplied grounded content unit exactly/);
   });
 
   it("keeps Results on the existing governed ResultsInterpretationAndWritingAgent path", () => {

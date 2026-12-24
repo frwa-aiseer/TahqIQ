@@ -784,6 +784,13 @@ with sync_playwright() as pw:
             for f in v["files"]:assert hashlib.sha256(visual_archive.read(f["filename"])).hexdigest()==f["sha256"]
             table=json.loads(visual_archive.read("table-comparison-REVIEW-ONLY.json"));assert table==v["summary"] and table["publicationReady"] is False; assert table["rows"][0][1]==ar["result"]["numericResults"]["meanDifference"] and table["rows"][1][1]==ar["result"]["numericResults"]["ciLower"] and table["rows"][2][1]==ar["result"]["numericResults"]["ciUpper"]
             svg=ET.fromstring(visual_archive.read("figure-comparison-REVIEW-ONLY.svg"));assert svg.tag.endswith("svg") and len(svg.findall(".//{http://www.w3.org/2000/svg}circle"))==1
+            for record in table["numericProvenance"]:
+                assert record["analysisRunId"]==ar["id"] and record["algorithmVersion"]==ar["result"]["engineVersion"]
+                assert record["value"]==ar["result"]["numericResults"][record["fieldPath"].split(".")[1]]
+                assert record["datasetHash"]==ar["result"]["datasetHash"] and record["planHash"]==ar["result"]["planHash"]
+            assert table["numericProvenance"][0]["unit"]=="Input outcome units; physical unit not independently established"
+        api(a,OWNER,"publication/visual-review",{**vb,"unit":"invented volts"},403)
+        check("actual table/caption exact field, dataset, plan, method and unit provenance; forged field denied",True)
         check("actual reviewed numerical summary and SVG hashes, exact archive, prior unreviewed and outsider denied",True)
         pub.get_by_label("I reviewed the exact summary and file hashes.").check();pub.get_by_label("Artifact review rationale").fill("Withdraw synthetic artifact review for regression.")
         pub.get_by_role("button",name="Withdraw comparison artifact review").click()

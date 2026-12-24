@@ -15,12 +15,14 @@ describe("TQ-VSC-005 numeric evidence creation", () => {
     assumptionChecks: [],
   } as unknown as AnalysisOutput;
 
-  it("records values with analysis-run and dataset provenance", () => {
+  it("records typed values as unverified legacy preview metadata", () => {
     const records = createNumericEvidenceFromAnalysis(output);
-    expect(records.map((record) => record.value)).toEqual(expect.arrayContaining([4.25, 18, 0.03, 0.7, 0.001]));
+    expect(records.map((record) => record.value)).toEqual(expect.arrayContaining([4.25, 18, 0.03, 0.7]));
+    expect(records.some(r=>r.value===0.001)).toBe(false);
+    expect(new Set(records.map(r=>r.id)).size).toBe(records.length);
     expect(records.every((record) =>
       record.sourceId === "run-1" && record.analysisRunId === "run-1" &&
-      record.datasetHash === "dataset-hash" && record.verificationState === "Verified"
+      record.datasetHash === "dataset-hash" && record.verificationState === "Unverified"
     )).toBe(true);
   });
 

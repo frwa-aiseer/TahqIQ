@@ -73,7 +73,7 @@ describe("Provenance-Based Numerical Grounding Tests", () => {
     ]
   } as ProjectState;
 
-  it("1. Allows grounded empirical numbers and correctly classifies citation years", () => {
+  it("1. Holds client-asserted empirical values and correctly classifies citation years", () => {
     // 18.5 is grounded in DATASET
     // 48 is grounded in RESEARCHER_PROTOCOL
     // 0.05 is grounded in ANALYSIS_OUTPUT
@@ -83,13 +83,11 @@ describe("Provenance-Based Numerical Grounding Tests", () => {
     
     const result = validateAiGeneratedProse(prose, "Results", mockProject);
     
-    expect(result.valid).toBe(true);
-    expect(result.groundedNumbers).toContain(18.5);
-    expect(result.groundedNumbers).toContain(48);
-    expect(result.groundedNumbers).toContain(0.05);
+    expect(result.valid).toBe(false);
+    expect(result.ungroundedNumbers).toEqual(expect.arrayContaining([18.5,48,0.05]));
     expect(result.nonEmpiricalNumbers).toContain(2024);
     expect(result.nonEmpiricalNumbers).toContain(2);
-    expect(result.ungroundedNumbers.length).toBe(0);
+    expect(result.groundedNumbers).toEqual([]);
   });
 
   it("2. Blocks ungrounded numbers in ALL manuscript sections (not just Results)", () => {
@@ -116,11 +114,11 @@ describe("Provenance-Based Numerical Grounding Tests", () => {
     expect(resultDiscussion.error).toContain("Ungrounded numerical findings detected (99)");
   });
 
-  it("3. Validates numbers with decimal precision", () => {
+  it("3. Rejects reused decimal values in a different measurement context", () => {
     const precisionProse = "The mean difference was 18.50 units."; // 18.50 is equivalent to 18.5
     const result = validateAiGeneratedProse(precisionProse, "Discussion", mockProject);
-    expect(result.valid).toBe(true);
-    expect(result.groundedNumbers).toContain(18.5);
+    expect(result.valid).toBe(false);
+    expect(result.ungroundedNumbers).toContain(18.5);
   });
 
   it("4. Distinguishes bibliographic/structural numbers without allowing empirical years", () => {
@@ -151,6 +149,10 @@ describe("Provenance-Based Numerical Grounding Tests", () => {
       createdAt: new Date().toISOString()
     } as NumericEvidence] };
     expect(validateAiGeneratedProse("The baseline was 18.5 units.", "Introduction", project).valid).toBe(false);
+  });
+
+  it.each(["18 of 48 participants", "eighteen participants", "١٨ participants", "18.5% vs 18.5 units", "The mean was 18.5 volts"])("holds numeric context and formats: %s", (content) => {
+    expect(validateManuscriptNumericContent([{location:"caption",content}],mockProject).valid).toBe(false);
   });
 
   it("7. validates every manuscript content surface", () => {
