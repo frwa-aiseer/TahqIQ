@@ -49,7 +49,7 @@ export function findImmutableProjectConflicts(
     const candidateById = new Map(candidateRecords.map((record) => [String(record.id), record]));
 
     for (const currentRecord of currentRecords) {
-      const isLocked = currentRecord.state === "Locked" || currentRecord.locked === true;
+      const isLocked = ["Locked","Approved for Analysis","Approved for Manuscript"].includes(String(currentRecord.state)) || currentRecord.locked === true;
       if (!isLocked) continue;
 
       const id = String(currentRecord.id || "unknown");
@@ -155,10 +155,12 @@ export async function createProjectInFirestore(
 
   if (!newProject.isDemoProject) {
     const docRef = doc(firestore(), "projects", newProject.id);
-    await setDoc(docRef, newProject);
-
-    // Record initial immutable version. Privileged audit events use the trusted server endpoint.
-    await createVersionSnapshot(newProject.id, newProject, ownerUid, ownerEmail, "Initial project baseline creation");
+    const baseline=buildVersionSnapshot(newProject,1,ownerUid,ownerEmail,"Initial project baseline creation");
+    await runTransaction(firestore(),async tx=>{
+      // A unique new ID; rule rejects update at v1 if that ID already exists.
+      tx.set(docRef,newProject);
+      tx.set(doc(collection(firestore(),"projects",newProject.id,"versions"),baseline.id),baseline);
+    });
   }
 
   return newProject;
@@ -196,7 +198,9 @@ export async function saveProjectToFirestore(
         );
       }
 
+      if (project.id!==remoteProject.id || (project.version||1)!==expectedVersion)throw new ProjectVersionConflictError("Candidate version/scope mismatch.",expectedVersion,actualVersion,remoteProject);
       const immutableConflicts = findImmutableProjectConflicts(remoteProject, project);
+      if(JSON.stringify(remoteProject.trustedTransitionIntegrity??null)!==JSON.stringify(project.trustedTransitionIntegrity??null))immutableConflicts.push("trustedTransitionIntegrity");
       if (immutableConflicts.length > 0) {
         throw new ProjectVersionConflictError(
           `Immutable approved artifact conflict: ${immutableConflicts.join(", ")}. The newer approved record was not overwritten.`,
@@ -241,78 +245,32 @@ export async function saveProjectToFirestore(
   }
 }
 
-export async function archiveProjectInFirestore(
-  projectId: string,
-  isArchived: boolean,
-  uid: string,
-  email: string
-): Promise<boolean> {
-  try {
-    const docRef = doc(firestore(), "projects", projectId);
-    await updateDoc(docRef, { isArchived, updatedAt: new Date().toISOString() });
-    return true;
-  } catch (err) {
-    console.error("Error archiving project:", err);
-    return false;
-  }
+async function mutateProjectMetadata(projectId:string,uid:string,email:string,summary:string,patch:(p:ProjectState)=>Partial<ProjectState>):Promise<boolean>{
+ try{
+  const ref=doc(firestore(),"projects",projectId);
+  await runTransaction(firestore(),async tx=>{
+   const snap=await tx.get(ref);if(!snap.exists())throw Error("Project unavailable.");
+   const current=hydrateProjectResearchArtifacts(snap.data() as ProjectState);
+   const version=(current.version||1)+1,updatedAt=new Date().toISOString(),changes=patch(current),updated={...current,...changes,version,updatedAt};
+   const history=buildVersionSnapshot(updated,version,uid,email,summary);
+   tx.set(ref,{...changes,version,updatedAt},{merge:true});tx.set(doc(collection(firestore(),"projects",projectId,"versions"),history.id),history);
+  });return true;
+ }catch{return false;}
 }
-
-export async function deleteProjectInFirestore(
-  projectId: string,
-  softDelete: boolean,
-  uid: string,
-  email: string
-): Promise<boolean> {
-  try {
-    const docRef = doc(firestore(), "projects", projectId);
-    if (softDelete) {
-      await updateDoc(docRef, { isDeleted: true, updatedAt: new Date().toISOString() });
-    } else {
-      await deleteDoc(docRef);
-    }
-    return true;
-  } catch (err) {
-    console.error("Error deleting project:", err);
-    return false;
-  }
+export async function archiveProjectInFirestore(projectId:string,isArchived:boolean,uid:string,email:string):Promise<boolean>{
+ return mutateProjectMetadata(projectId,uid,email,"Archive state changed",p=>{if(p.ownerUid!==uid)throw Error("Owner required.");return {isArchived};});
 }
-
-export async function updateMemberRoleInFirestore(
-  projectId: string,
-  targetUid: string,
-  targetEmail: string,
-  newRole: ProjectRole,
-  executorUid: string,
-  executorEmail: string
-): Promise<boolean> {
-  try {
-    const docRef = doc(firestore(), "projects", projectId);
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return false;
-
-    const currentData = snap.data() as ProjectState;
-    const members = currentData.members || {};
-    members[targetUid] = newRole;
-
-    const memberList = (currentData.memberList || []).map((m) =>
-      m.uid === targetUid ? { ...m, role: newRole } : m
-    );
-
-    if (!memberList.some((m) => m.uid === targetUid)) {
-      memberList.push({
-        uid: targetUid,
-        email: targetEmail,
-        role: newRole,
-        joinedAt: new Date().toISOString(),
-      });
-    }
-
-    await updateDoc(docRef, { members, memberList, updatedAt: new Date().toISOString() });
-    return true;
-  } catch (err) {
-    console.error("Error updating member role:", err);
-    return false;
-  }
+export async function deleteProjectInFirestore(projectId:string,softDelete:boolean,uid:string,email:string):Promise<boolean>{
+ if(!softDelete)return false; // Preserve history; trash only.
+ return mutateProjectMetadata(projectId,uid,email,"Moved to trash",p=>{if(p.ownerUid!==uid)throw Error("Owner required.");return {isDeleted:true};});
+}
+export async function updateMemberRoleInFirestore(projectId:string,targetUid:string,targetEmail:string,newRole:ProjectRole,executorUid:string,executorEmail:string):Promise<boolean>{
+ return mutateProjectMetadata(projectId,executorUid,executorEmail,"Membership role updated",p=>{
+  if(p.ownerUid!==executorUid||targetUid===p.ownerUid||newRole==="Owner")throw Error("Owner-only nonowner role update required.");
+  const members={...p.members,[targetUid]:newRole},memberList=(p.memberList||[]).map(m=>m.uid===targetUid?{...m,role:newRole}:m);
+  if(!memberList.some(m=>m.uid===targetUid))memberList.push({uid:targetUid,email:targetEmail,role:newRole,joinedAt:new Date().toISOString()});
+  return {members,memberList};
+ });
 }
 
 export async function createVersionSnapshot(

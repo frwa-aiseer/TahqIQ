@@ -573,6 +573,11 @@ it("R05a assembles exact sentence spans and direct-only citations without alteri
  expect(await reviewGovernedDraft(f.ctx,draftDecision(d))).toMatchObject({replayed:true});
  const exported=await exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest});expect(exported.export.draft).toEqual(d.draft);expect(exported.export.format).toMatch(/not manuscript approved/);
  const revised=await createGovernedDraft(f.ctx,{...f.request,draftKey:"new-revision-key",parentDraftId:d.draft.id});expect(revised.draft.parentDraftId).toBe(d.draft.id);expect(revised.draft.id).not.toBe(d.draft.id);expect(f.store.docs.get("projects/p1")).toEqual(project);
+ expect(await inspectGovernedDraft(f.ctx,{draftId:d.draft.id})).toMatchObject({current:false,draftDigest:d.draftDigest,review:{decision:"Reviewed"}});
+ await expect(createGovernedDraft(f.ctx,{...f.request,draftKey:"stale-revision",parentDraftId:d.draft.id})).rejects.toThrow(/current literature draft head/);
+ await expect(createGovernedDraft(f.ctx,{...f.request,draftKey:"null-parent-revision",parentDraftId:null})).rejects.toThrow(/current literature draft head/);
+ await expect(exportGovernedDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/superseded/);
+
 });
 it("R05a rejects forged claims, wrong section/project/actor, empirical results, unknown payload, duplicates and stale revision",async()=>{
  const f=await approvedDraftFixture();

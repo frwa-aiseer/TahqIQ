@@ -118,4 +118,35 @@ describe("TQ-VSC-091 truthful autosave states", () => {
     expect(result.current.adoptServerProject({...updated,version:3})).toBe(false);
   });
 
+  it("retains later edits during an in-flight acknowledgment and uses the committed version for the next save",async()=>{
+    const initial=baseProject();let finish:(r:any)=>void=()=>{};
+    projectServiceMocks.saveProjectToFirestore.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    const saved=vi.fn(),{result,rerender}=renderHook(({value})=>useAutosave(value,saved),{initialProps:{value:initial}});
+    rerender({value:{...initial,title:"First pending edit"}});await flushSaveTimer();
+    rerender({value:{...initial,title:"Later pending edit"}});expect(result.current.autosaveState).toBe("Saving");
+    projectServiceMocks.getProjectById.mockResolvedValue({...initial,version:2});
+    await act(async()=>{finish({success:true,status:"Saved",version:2,updatedAt:"2026-12-24"});await Promise.resolve();});
+    expect(result.current.autosaveState).toBe("Saving");
+    rerender({value:{...initial,title:"Later pending edit",version:2}});await flushSaveTimer();
+    expect(projectServiceMocks.saveProjectToFirestore).toHaveBeenLastCalledWith(expect.objectContaining({title:"Later pending edit",version:2}),authUser.uid,authUser.email,2);
+  });
+  it("does not retry failures endlessly; explicit retry only and failed authoritative read never writes",async()=>{
+    const initial=baseProject(),{result,rerender}=renderHook(({value})=>useAutosave(value),{initialProps:{value:initial}});
+    projectServiceMocks.getProjectById.mockResolvedValue(null);
+    rerender({value:{...initial,title:"Unsaved local change"}});await flushSaveTimer();expect(result.current.autosaveState).toBe("Failed");
+    await flushSaveTimer(30000);expect(projectServiceMocks.getProjectById).toHaveBeenCalledOnce();expect(projectServiceMocks.saveProjectToFirestore).not.toHaveBeenCalled();
+    projectServiceMocks.getProjectById.mockResolvedValue(initial);
+    await act(async()=>{await result.current.triggerManualSave();});
+    expect(result.current.autosaveState).toBe("Saved");expect(projectServiceMocks.saveProjectToFirestore).toHaveBeenCalledOnce();
+  });
+  it("isolates new project scope from an old pending save acknowledgement",async()=>{
+    const initial=baseProject();let finish:(r:any)=>void=()=>{};
+    projectServiceMocks.saveProjectToFirestore.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    const saved=vi.fn(),{result,rerender}=renderHook(({value})=>useAutosave(value,saved),{initialProps:{value:initial}});
+    rerender({value:{...initial,title:"Old tab pending"}});await flushSaveTimer();
+    rerender({value:{...initial,id:"new-project",version:7,title:"New project"}});await flushSaveTimer();
+    await act(async()=>{finish({success:true,status:"Saved",version:2,updatedAt:"2026-12-24"});await Promise.resolve();});
+    expect(saved).not.toHaveBeenCalled();expect(result.current.autosaveState).toBe("Saved");expect(projectServiceMocks.saveProjectToFirestore).toHaveBeenCalledOnce();
+  });
+
 });

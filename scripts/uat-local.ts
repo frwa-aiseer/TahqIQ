@@ -1,3 +1,5 @@
+import {hashPrivilegedState} from "../src/server/trustedTransitions";
+import {parseCsvTextToDataset} from "../src/lib/datasetIngestion";
 import {boundAgentRuntime} from "../src/server/agentRuntimeRegistry";
 import {createServer as createHttpServer} from "node:http";
 import {LocalGeneralLlmEndpointAdapter} from "../src/server/localModelProviders";
@@ -37,11 +39,17 @@ for(const [index,u] of [owner,other].entries()){
 const reviewBase=createEmptyProject({title:"UAT Systematic Synthetic Review",discipline:"Agronomy",projectType:"Systematic review"});
 const reviewProject={...reviewBase,id:"uat-review-project",ownerUid:owner.uid,organizationId:"org-example-invalid",members:{[owner.uid]:"Owner",[other.uid]:"Reviewer"},memberList:[{uid:owner.uid,email:owner.email,displayName:owner.displayName,role:"Owner",joinedAt:new Date().toISOString()},{uid:other.uid,email:other.email,displayName:other.displayName,role:"Reviewer",joinedAt:new Date().toISOString()}],version:1,userRole:"Owner",dataSensitivity:"Public",submissionState:"Draft",researchQuestions:[{id:"rq-review",question:"What is the synthetic review screening process?",type:"Primary",isApproved:true,approvalDate:"2026-01-01T00:00:00Z",approvedByUid:owner.uid,dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}]};
 await db.doc("projects/uat-review-project").set(JSON.parse(JSON.stringify(reviewProject)));
+// Independent synthetic concurrency fixture with legacy locked content; not a scientific approval.
+const concurrent=createEmptyProject({id:"uat-concurrency-project",title:"UAT Shared Synthetic Concurrency",projectType:"Original quantitative research",ownerUid:owner.uid,organizationId:"org-example-invalid",members:{[owner.uid]:"Owner",[other.uid]:"Co-author"},memberList:[{uid:owner.uid,email:owner.email,displayName:owner.displayName,role:"Owner",joinedAt:new Date().toISOString()},{uid:other.uid,email:other.email,displayName:other.displayName,role:"Co-author",joinedAt:new Date().toISOString()}],version:1,dataSensitivity:"Public",userRole:"Owner"});
+const shared={...concurrent,id:"uat-concurrency-project",ownerUid:owner.uid,members:{[owner.uid]:"Owner",[other.uid]:"Co-author"},memberList:[{uid:owner.uid,email:owner.email,displayName:owner.displayName,role:"Owner",joinedAt:new Date().toISOString()},{uid:other.uid,email:other.email,displayName:other.displayName,role:"Co-author",joinedAt:new Date().toISOString()}],organizationId:"org-example-invalid",version:1,dataSensitivity:"Public" as const,userRole:"Owner" as const,datasets:[{...parseCsvTextToDataset("synthetic-locked.csv","score,group\n1,A\n2,B"),state:"Locked" as const}],sections:concurrent.sections.map((v,i)=>i===0?{...v,state:"Locked" as const,content:"Synthetic immutable legacy text"}:v)};
+const sealed=JSON.parse(JSON.stringify({...shared,trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"",lastTransitionId:"synthetic-fixture-only",updatedAt:new Date().toISOString(),trustedServerCreated:true}}));
+sealed.trustedTransitionIntegrity.digest=hashPrivilegedState(sealed);
+await db.doc("projects/uat-concurrency-project").set(sealed);
 const bucket=getStorage(app).bucket("demo-tehqiq.appspot.com");
 const legacyBytes=Buffer.from("Legacy synthetic fixture"),legacyHash=createHash("sha256").update(legacyBytes).digest("hex"),legacyPath="projects/uat-owner-project/files/legacy-fixture_fixture.txt";
 await bucket.file(legacyPath).save(legacyBytes,{resumable:false,metadata:{contentType:"text/plain",metadata:{projectId:"uat-owner-project",uploaderUid:owner.uid,sha256:legacyHash,provenance:"Researcher Upload"}}});
 await db.doc("projects/uat-owner-project/files/legacy-fixture").set({id:"legacy-fixture",projectId:"uat-owner-project",storagePath:legacyPath,sha256:legacyHash,sizeBytes:legacyBytes.length,uploadedByUid:owner.uid,downloadUrl:"https://example.invalid/?token=historical-fixture"});
-console.log("UAT seeded exactly two synthetic emulator accounts and three projects.");
+console.log("UAT seeded exactly two synthetic emulator accounts and four projects.");
 let modelCalls=0,retrievalCalls=0,registryCalls=0,suggestionCalls=0;
 const model="uat-fixture-local",provider:AiProvider={id:"gemini",generate:async request=>{modelCalls++;if(request.contents.includes('"maxResultsPerProvider":1'))return {text:"malformed synthetic fixture output",modelVersion:model,usage:{promptTokens:100,outputTokens:4,totalTokens:104}};const systematic=request.contents.includes("synthetic review screening");return {text:JSON.stringify({concepts:[{concept:systematic?"synthetic review screening":"crop irrigation",synonyms:systematic?["review process"]:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:["experimental field"],exclusionConcepts:[],ambiguities:[]}),modelVersion:model,usage:{promptTokens:100,outputTokens:40,totalTokens:140}};}};
 const budget=new InMemoryAiBudgetStore();
@@ -71,6 +79,8 @@ const server=await startServer({
 try{
  const child=spawn("python",["scripts/uat-browser.py"],{stdio:"inherit",env:process.env});
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
+ if(process.env.TEHQIQ_UAT_CONCURRENCY_ONLY==="1"){if(modelCalls||retrievalCalls||registryCalls||suggestionCalls||genericCalls)throw Error("Focused concurrency test called a provider.");console.log("Focused concurrency-only: zero fixture or real provider calls.");}
+ else {
  if(modelCalls!==5||retrievalCalls!==4||registryCalls!==4||suggestionCalls!==1||genericCalls!==4)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls}`);
  const files=await db.collection("projects/uat-owner-project/privateFiles").get();
  if(files.size!==1)throw Error("Expected one real private file receipt.");
@@ -80,6 +90,7 @@ try{
  if(meta.metadata?.firebaseStorageDownloadTokens||(meta as any).downloadTokens)throw Error("Emulator private object token detected.");
  console.log("Actual Admin GCS emulator object metadata without download-token field; two immutable private audits. Production target bucket not verified.");
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}; no real provider requests.`);
+ }
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>localFixture.close(()=>resolve()));await db.terminate();await deleteApp(app);}
 // The test-only launcher owns its process; do not leave Vite/SDK background handles running.
 process.exit(0);

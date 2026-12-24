@@ -349,6 +349,7 @@ function readResultDraft(ctx:Context,raw:unknown,id:string){
  return d;
 }
 async function currentResultDraft(ctx:Context,tx:WorkflowTransaction,p:Record<string,unknown>,d:ResultDraft){
+ const head=await readPublicationDraftHead(ctx,tx,d.sectionId);if(head?.kind!=="Results"||head.draftId!==d.id||head.draftDigest!==digest(d))return fail("Results draft superseded; select latest reviewed version.");
  const next=await assembleResultDraft(ctx,tx,p,d.sectionId,d.approvalIds),old={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,approvalIds:d.approvalIds,text:d.text,links:d.links,limitations:d.limitations};
  if(digest(next)!==digest(old))return fail("Results draft provenance or section changed; revise before use.");
  return next;
@@ -369,6 +370,7 @@ export async function createResultDraft(ctx:Context,body:unknown){
  const parentId=body.parentDraftId as string|null;
  if(parentId){const parent=readResultDraft(ctx,await tx.get(resultDraftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id||!await getResultDraftReview(ctx,tx,parent))return fail("Review the exact same-section parent draft before revising.");}
  const previousHead=await readPublicationDraftHead(ctx,tx,body.sectionId as string);
+ if(previousHead?(previousHead.kind!=="Results"||parentId!==previousHead.draftId):parentId!==null)return fail("Revision must identify the current Results draft head.","OPERATION_IDENTITY_CONFLICT");
  const assembled=await assembleResultDraft(ctx,tx,p,body.sectionId as string,body.approvalIds as string[]);
  const d:ResultDraft={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,version:resultDraftVersion,createdAt:new Date().toISOString(),projectVersion:Number(p.version||1),projectRevision:obj(p.trustedTransitionIntegrity)?Number(p.trustedTransitionIntegrity.revision||0):0,requestDigest,state:"Results draft only"};
  tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});setPublicationDraftHead(ctx,tx,d.sectionId,"Results",d.id,digest(d),d.createdAt,previousHead);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};

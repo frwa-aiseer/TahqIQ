@@ -252,6 +252,63 @@ def route_guard(route):
         blocked.append(u.hostname)
         route.abort()
     else: route.continue_()
+def run_concurrency(a,b,browser):
+    # Dedicated same-project two-tab owner and authorized collaborator autosave tests.
+    CID="uat-concurrency-project";CT="UAT Shared Synthetic Concurrency"; topic="e.g., Application of Machine Learning in Academic Writing Verification"
+    a.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(a,CT)
+    b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,CT)
+    tabctx=browser.new_context(viewport={"width":1400,"height":1000});tabctx.route("**/*",route_guard);tab=tabctx.new_page();signin(tab,"uat-owner@example.invalid",CT)
+    origin=await_saved_project(a,CID,lambda p:p.get("version")==1);seal=origin["trustedTransitionIntegrity"];locked=origin["sections"][0];dataset=origin["datasets"][0]
+    a.get_by_placeholder(topic).fill("Owner first committed edit");expect(a.get_by_text("Saving...",exact=True)).to_be_visible()
+    first=await_saved_project(a,CID,lambda p:p.get("canvas",{}).get("broadTopic")=="Owner first committed edit")
+    expect(a.get_by_text(re.compile(r"^Saved \(")).first).to_be_visible(timeout=30000)
+    tab.get_by_placeholder(topic).fill("Stale same-owner tab edit");expect(tab.get_by_text("Version Conflict",exact=True)).to_be_visible(timeout=30000)
+    expect(tab.get_by_placeholder(topic)).to_have_value("Stale same-owner tab edit")
+    assert await_saved_project(a,CID,lambda p:True)["version"]==first["version"]
+    check("same-owner two live tabs conflict without overwrite, unsaved local edit retained",True)
+    def reload_conflict(page,expected):
+        page.once("dialog",lambda d:d.accept());page.get_by_role("button",name="Discard local edits and reload").click()
+        expect(page.get_by_placeholder(topic)).to_have_value(expected,timeout=30000)
+        expect(page.get_by_text(re.compile(r"^Saved \(")).first).to_be_visible(timeout=30000)
+    reload_conflict(tab,"Owner first committed edit")
+    tabctx.set_offline(True);tab.get_by_placeholder(topic).fill("Offline conflicting edit");expect(tab.get_by_text("Offline",exact=True)).to_be_visible(timeout=30000)
+    a.get_by_placeholder(topic).fill("Owner newer online edit")
+    second=await_saved_project(a,CID,lambda p:p.get("canvas",{}).get("broadTopic")=="Owner newer online edit")
+    tabctx.set_offline(False);expect(tab.get_by_text("Version Conflict",exact=True)).to_be_visible(timeout=30000)
+    expect(tab.get_by_placeholder(topic)).to_have_value("Offline conflicting edit")
+    assert await_saved_project(a,CID,lambda p:True)["version"]==second["version"]
+    check("actual browser offline/reconnect refuses blind overwrite of newer remote edit",True)
+    reload_conflict(tab,"Owner newer online edit")
+    tabctx.set_offline(True);tab.get_by_placeholder(topic).fill("Offline nonconflicting edit");expect(tab.get_by_text("Offline",exact=True)).to_be_visible(timeout=30000)
+    tabctx.set_offline(False);third=await_saved_project(a,CID,lambda p:p.get("canvas",{}).get("broadTopic")=="Offline nonconflicting edit")
+    expect(tab.get_by_text(re.compile(r"^Saved \(")).first).to_be_visible(timeout=30000)
+    check("actual offline nonconflicting draft reconnects and server acknowledges exact next version",third["version"]==second["version"]+1)
+    b.get_by_placeholder(topic).fill("Stale collaborator edit")
+    expect(b.get_by_text("Version Conflict",exact=True)).to_be_visible(timeout=30000)
+    reload_conflict(b,"Offline nonconflicting edit")
+    b.get_by_placeholder(topic).fill("Coauthor saved edit")
+    fourth=await_saved_project(a,CID,lambda p:p.get("canvas",{}).get("broadTopic")=="Coauthor saved edit")
+    expect(b.get_by_text(re.compile(r"^Saved \(")).first).to_be_visible(timeout=30000)
+    assert fourth["version"]==third["version"]+1 and fourth["trustedTransitionIntegrity"]==seal and fourth["sections"][0]==locked and fourth["datasets"][0]==dataset
+    # Real browser SDK transaction/direct rules checks, no forged approvals or role.
+    checks=b.evaluate("""async id=>{
+      const {getFirebaseServices}=await import('/src/lib/firebase.ts');const {getProjectById,saveProjectToFirestore}=await import('/src/lib/projectService.ts');
+      const u=getFirebaseServices().auth.currentUser,p=await getProjectById(id,true),stale=await saveProjectToFirestore({...p,version:p.version-1,title:"Stale service mutation"},u.uid,u.email,p.version-1);
+      const locked=await saveProjectToFirestore({...p,sections:[{...p.sections[0],content:"Forged locked text"},...p.sections.slice(1)]},u.uid,u.email,p.version);
+      const url="http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/"+id,headers={Authorization:"Bearer "+await u.getIdToken(),"Content-Type":"application/json"};
+      const val=x=>x===null?{nullValue:null}:typeof x==="boolean"?{booleanValue:x}:typeof x==="number"?Number.isInteger(x)?{integerValue:String(x)}:{doubleValue:x}:typeof x==="string"?{stringValue:x}:Array.isArray(x)?{arrayValue:{values:x.map(val)}}:{mapValue:{fields:Object.fromEntries(Object.entries(x).filter(([k,v])=>v!==undefined).map(([k,v])=>[k,val(v)]))}};
+      const denied=[];
+      for(const patch of [{version:p.version,title:"Unversioned stale patch"},{version:p.version+1,members:{...p.members,[u.uid]:"Owner"}},{version:p.version+1,datasets:[{...p.datasets[0],fileHash:"forged"}]},{version:p.version+1,sections:[{...p.sections[0],content:"forged"},...p.sections.slice(1)]}]){
+       const params=new URLSearchParams();Object.keys(patch).forEach(k=>params.append("updateMask.fieldPaths",k));
+       const r=await fetch(url+"?"+params,{method:"PATCH",headers,body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,val(v)]))})});denied.push(r.status===403);
+      }
+      const h=await fetch(url+"/versions",{headers});if(!h.ok)throw Error("Authenticated version history unavailable: "+h.status);
+      const docs=(await h.json()).documents||[];
+      return {stale:stale.conflict,locked:locked.conflict,denied,versions:docs.map(x=>Number(x.fields.version.integerValue)).sort((a,b)=>a-b),actors:docs.map(x=>x.fields.createdByUid.stringValue)};
+    }""",CID)
+    check("authorized collaborator next version, immutable seal/dataset/section, stale/direct forged writes denied and exact monotonic version snapshots",checks["stale"] and checks["locked"] and all(checks["denied"]) and checks["versions"]==[2,3,4,5] and "uat-other-synthetic" in checks["actors"])
+    tabctx.close()
+
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("TEHQIQ_UAT_CHROMIUM","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
     ctx=browser.new_context(viewport={"width":1400,"height":1000},accept_downloads=True);ctx.route("**/*",route_guard)
@@ -260,6 +317,11 @@ with sync_playwright() as pw:
     try:
         signin(a,"uat-owner@example.invalid","UAT Owner Synthetic Research")
         signin(b,"uat-other@example.invalid","UAT Other Synthetic Research")
+        if os.environ.get("TEHQIQ_UAT_CONCURRENCY_ONLY")=="1":
+            run_concurrency(a,b,browser)
+            print("UAT_CONCURRENCY_ONLY_PASS",flush=True)
+            raise SystemExit(0)
+
         # The legacy synthetic demo preview is visible, but cannot advertise unsafe downloads.
         a.get_by_role("button",name="Demo Project",exact=True).click();a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         expect(a.get_by_text("Legacy demo downloads are unavailable",exact=False)).to_be_visible(timeout=30000)
@@ -292,7 +354,7 @@ with sync_playwright() as pw:
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
         # Project list and SDK read are genuinely protected by Firestore rules.
         other_list=b.evaluate("""async()=>{const {getUserProjects,getProjectById}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;return {ids:(await getUserProjects(u.uid)).map(p=>p.id),owner:await getProjectById('uat-owner-project',true)};}""")
-        check("other account lists own and explicitly assigned review project only and cannot read owner project",set(other_list["ids"])=={OTHER,REVIEW} and other_list["owner"] is None)
+        check("other account lists own and explicitly assigned projects only and cannot read owner project",set(other_list["ids"])=={OTHER,REVIEW,"uat-concurrency-project"} and other_list["owner"] is None)
         api(b,OWNER,"publication/sections",{},403);api(a,OTHER,"publication/sections",{},403)
         check("two distinct authenticated HTTP users denied cross-project operations",True)
         check("demo-to-real switch shows blank current-project research canvas, no synthetic prior-demo text",a.get_by_placeholder("e.g., Application of Machine Learning in Academic Writing Verification").input_value()=="" and a.get_by_text("Synthetic demonstration suggestions",exact=True).count()==0)
@@ -431,11 +493,22 @@ with sync_playwright() as pw:
         claim=c["disposition"]["claimId"]
         ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-draft","sectionId":"sec-2","claimIds":[claim],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
         api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic literature draft reviewed for UAT",**version(a)})
+        oldld=ld
+        ld=api(a,OWNER,"manuscript/draft",{"draftKey":"uat-literature-revision","sectionId":"sec-2","claimIds":[claim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)})
+        api(a,OWNER,"manuscript/review",{"draftId":ld["draft"]["id"],"draftDigest":ld["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic revised literature draft reviewed",**version(a)})
+        historical_ld=api(a,OWNER,"manuscript/inspect",{"draftId":oldld["draft"]["id"]})
+        api(a,OWNER,"manuscript/draft",{"draftKey":"uat-stale-literature-revision","sectionId":"sec-2","claimIds":[claim],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,**version(a)},409)
+        check("actual concurrent stale manuscript parent denied, immutable old reviewed draft historical",historical_ld["current"] is False and historical_ld["draftDigest"]==oldld["draftDigest"] and ld["draft"]["parentDraftId"]==oldld["draft"]["id"])
         an=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture.csv","csv":"score,group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Synthetic arbitrary score units for fixture analysis"})
         api(a,OWNER,"analysis/approve",{"id":an["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Synthetic exact inputs and assumptions reviewed"})
         ar=api(a,OWNER,"analysis/execute",{"id":an["id"]})
         check("real local Welch fixture numerical result",abs(ar["result"]["numericResults"]["t"]+3.6742346141747673)<1e-9)
         api(a,OWNER,"analysis/review",{"id":an["id"],"resultHash":ar["resultHash"],"confirmedReviewed":True,"decision":"Reviewed","rationale":"Synthetic result explicitly reviewed"})
+        replacement=api(a,OWNER,"analysis/propose",{"planId":"plan-uat","filename":"uat-fixture-replacement.csv","csv":"score,group\n1,A\n2,A\n3,A\n5,B\n6,B\n7,B","dataKind":"Synthetic","confirmedDeidentified":True,"rationale":"Separate synthetic replacement input, original retained."})
+        original_read=api(a,OWNER,"analysis/inspect",{"id":an["id"]})
+        replacement_read=api(a,OWNER,"analysis/inspect",{"id":replacement["id"]})
+        api(a,OWNER,"analysis/approve",{"id":replacement["id"],"datasetHash":an["datasetHash"],"planHash":an["planHash"],"confirmedExactInputs":True,"confirmedAssumptions":True,"rationale":"Incorrect previous dataset hash denied."},403)
+        check("actual synthetic dataset replacement has independent immutable identity/hash, no copied approval",replacement["id"]!=an["id"] and replacement["datasetHash"]!=an["datasetHash"] and replacement_read["approval"] is None and original_read["stored"]["resultHash"]==ar["resultHash"])
         w=api(a,OWNER,"analysis/result-wording",{"analysisId":an["id"]})
         wa=api(a,OWNER,"analysis/result-approve",{"analysisId":an["id"],"wordingDigest":w["wordingDigest"],"resultHash":ar["resultHash"],"confirmedExactWording":True,"confirmedOriginAndLimits":True,"rationale":"Synthetic origin and uncertainty wording reviewed"})
         rd=api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-results-draft","sectionId":"sec-4","approvalIds":[wa["approval"]["approvalId"]],"parentDraftId":None,"confirmedExactAssembly":True,**version(a)})
@@ -1378,6 +1451,7 @@ with sync_playwright() as pw:
         stale_read=api(b,newid,"ai-ledger/inspect",{});check("changed saved scope holds earlier AI adoptions as historical and rejects stale candidate",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in stale_read["rows"]))
         b.set_viewport_size({"width":1400,"height":1000})
 
+        run_concurrency(a,b,browser)
         check("browser external network blocked by route guard",True)
         print("UAT_BROWSER_PASS",flush=True)
     except Exception:

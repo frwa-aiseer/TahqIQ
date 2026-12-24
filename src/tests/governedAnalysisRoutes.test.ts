@@ -132,6 +132,11 @@ describe("R05b exact Results wording and draft",()=>{
  const reviewed=await reviewResultDraft(f.ctx,resultDecision(d));expect(reviewed.review).toMatchObject({decision:"Reviewed",manuscriptApproved:false,publicationReady:false});
  expect(await exportResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).toMatchObject({export:{draft:d.draft,format:expect.stringMatching(/not publication ready/)}});
  const revised=await createResultDraft(f.ctx,{...request,draftKey:"new-revision",parentDraftId:d.draft.id});expect(revised.draft.parentDraftId).toBe(d.draft.id);expect(f.store.docs.get("projects/p1")).toEqual(before);
+ expect(await inspectResultDraft(f.ctx,{draftId:d.draft.id})).toMatchObject({current:false,draftDigest:d.draftDigest,review:{decision:"Reviewed"}});
+ await expect(createResultDraft(f.ctx,{...request,draftKey:"stale-revision",parentDraftId:d.draft.id})).rejects.toThrow(/current Results draft head/);
+ await expect(createResultDraft(f.ctx,{...request,draftKey:"null-parent-revision",parentDraftId:null})).rejects.toThrow(/current Results draft head/);
+ await expect(exportResultDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest})).rejects.toThrow(/superseded/);
+
  });
  it("bootstrap reports simulated values and deidentified input without fabricated p-values or measurements",async()=>{
  const f=await resultDraftFixture(true,"Researcher-deidentified"),d=await f.create(),link=d.draft.links[0];

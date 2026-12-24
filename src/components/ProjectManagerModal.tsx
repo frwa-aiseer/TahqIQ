@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { ProjectState, ProjectRole, ResearchProjectType } from "../types";
 import {
-  getUserProjects,
+  getUserProjects,getProjectById,
   createProjectInFirestore,
   archiveProjectInFirestore,
   deleteProjectInFirestore,
@@ -43,6 +43,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [projectsList, setProjectsList] = useState<ProjectState[]>([]);
   const [filter, setFilter] = useState<"active" | "archived" | "deleted">("active");
   const [loading, setLoading] = useState(false);
+  const [saveError,setSaveError]=useState("");
 
   // New Project Form State
   const [newTitle, setNewTitle] = useState("");
@@ -68,7 +69,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      loadProjects();
+      setActiveTab("list");loadProjects();
     }
   }, [isOpen, user]);
 
@@ -92,7 +93,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     const uid = user?.uid || `user-${Date.now()}`;
     const email = user?.email || "researcher@local";
 
-    const created = await createProjectInFirestore(
+    try{const created = await createProjectInFirestore(
       {
         title: newTitle,
         projectType: newProjectType,
@@ -108,34 +109,35 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     setNewTitle("");
     setLoading(false);
     onSelectProject(created);
-    onClose();
+    onClose();}catch{setLoading(false);setSaveError("Project creation failed. Nothing was acknowledged as saved.");}
   };
 
   const handleRename = async (proj: ProjectState) => {
     if (!renamedTitle.trim() || !user) return;
     const updated = { ...proj, title: renamedTitle };
-    await saveProjectToFirestore(updated, user.uid, user.email || "");
+    const result=await saveProjectToFirestore(updated, user.uid, user.email || "");
+    if(!result.success){setSaveError(result.error||"Rename not saved.");return;}setSaveError("");
     setRenamingId(null);
     loadProjects();
     if (currentProject.id === proj.id) {
-      onSelectProject(updated);
+      const latest=await getProjectById(proj.id,true);if(latest)onSelectProject(latest);else setSaveError("Rename saved, but current version readback unavailable.");
     }
   };
 
   const handleArchiveToggle = async (proj: ProjectState) => {
     if (!user) return;
     const nextState = !proj.isArchived;
-    await archiveProjectInFirestore(proj.id, nextState, user.uid, user.email || "");
+    if(!await archiveProjectInFirestore(proj.id,nextState,user.uid,user.email||"")){setSaveError("Archive change was not saved.");return;}setSaveError("");
     loadProjects();
     if (currentProject.id === proj.id) {
-      onSelectProject({ ...proj, isArchived: nextState });
+      const latest=await getProjectById(proj.id,true);if(latest)onSelectProject(latest);else setSaveError("Archive saved, but current version readback unavailable.");
     }
   };
 
   const handleDelete = async (proj: ProjectState) => {
     if (!user) return;
     if (confirm(`Are you sure you want to move '${proj.title}' to the trash?`)) {
-      await deleteProjectInFirestore(proj.id, true, user.uid, user.email || "");
+      if(!await deleteProjectInFirestore(proj.id,true,user.uid,user.email||"")){setSaveError("Trash change not saved.");return;}setSaveError("");
       loadProjects();
     }
   };
@@ -144,7 +146,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     e.preventDefault();
     if (!memberEmail.trim() || !user) return;
     const dummyUid = `uid-${memberEmail.replace(/[^a-zA-Z0-9]/g, "")}`;
-    await updateMemberRoleInFirestore(
+    const changed=await updateMemberRoleInFirestore(
       currentProject.id,
       dummyUid,
       memberEmail,
@@ -152,6 +154,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
       user.uid,
       user.email || ""
     );
+    if(!changed){setSaveError("Membership change was not saved.");return;}setSaveError("");
     setMemberEmail("");
     loadProjects();
   };
@@ -171,7 +174,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
         className="bg-white border border-stone-200 text-stone-900 max-w-3xl w-full rounded-2xl p-6 shadow-xl relative space-y-5 flex flex-col max-h-[85vh]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-stone-100 pb-3.5 shrink-0">
+        <div className="flex items-center justify-between border-b border-stone-100 pb-3.5 shrink-0">{saveError&&<p role="alert" className="bg-red-50 text-red-900 px-3 py-2 text-sm">{saveError}</p>}
           <div className="flex items-center space-x-3">
             <FolderOpen className="w-5 h-5 text-[#053B2E]" />
             <h2 id="manager-modal-title" className="text-base font-semibold text-stone-900">Project Workspaces & Governance</h2>
@@ -310,8 +313,9 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                         <div className="flex items-center space-x-1.5">
                           {!isCurrent && (
                             <button
-                              onClick={() => {
-                                onSelectProject(proj);
+                              onClick={async() => {
+                                const latest=await getProjectById(proj.id,true);if(!latest){setSaveError("Current project unavailable. Reconnect and retry.");return;}
+                                onSelectProject(latest);
                                 onClose();
                               }}
                               className="bg-[#053B2E] hover:bg-[#053B2E]/90 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition"

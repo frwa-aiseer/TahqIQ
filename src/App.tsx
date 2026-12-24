@@ -65,8 +65,8 @@ function MainAppContent() {
   const [showProjectManagerModal, setShowProjectManagerModal] = useState(false);
 
   // Autosave Engine
-  const { autosaveState, lastSavedTime, adoptServerProject } = useAutosave(project, (updated) => {
-    setProject((prev) => ({ ...prev, version: updated.version, updatedAt: updated.updatedAt }));
+  const { autosaveState, lastSavedTime, errorMessage, triggerManualSave, adoptServerProject, discardAndReload, hasUnsaved } = useAutosave(project, (updated) => {
+    setProject((prev) => prev.id===updated.id?({...prev, version: updated.version, updatedAt: updated.updatedAt}):prev);
   });
 
   const researchProgress=useResearchProgress(project,user?.uid,autosaveState==="Saved",activeStep);
@@ -162,8 +162,10 @@ function MainAppContent() {
     handleSelectStep(step);
   };
 
+  const canLeaveProject=()=>!hasUnsaved()||window.confirm("Unsaved edits exist in this tab. Leave this project and discard unsaved changes?");
   const handleSelectProject = (isDemo: boolean) => {
     if (isDemo) {
+      if(!canLeaveProject())return;
       setProject(createDemoProject());
     } else {
       setShowProjectManagerModal(true);
@@ -171,6 +173,7 @@ function MainAppContent() {
   };
 
   const handleCreateNewProject = async (newProjData: Partial<ProjectState>) => {
+    if(!canLeaveProject())return;
     if (user) {
       const created = await createProjectInFirestore(
         newProjData,
@@ -302,6 +305,7 @@ function MainAppContent() {
         lastSavedTime={lastSavedTime}
       />
 
+      {!project.isDemoProject&&["Failed","Conflict","Offline"].includes(autosaveState)&&<section role="status" className="bg-amber-50 text-amber-950 border border-amber-200 px-4 py-2 text-sm flex flex-wrap gap-2 items-center" aria-label="Project save status"><span>{errorMessage||"Offline: unsaved edits remain in this tab; reconnect before closing."}</span>{autosaveState==="Failed"&&<button className="border rounded-lg px-2 py-1" onClick={()=>void triggerManualSave()}>Retry save</button>}{autosaveState==="Conflict"&&<button className="border rounded-lg px-2 py-1" onClick={async()=>{if(window.confirm("Discard this tab's unsaved edits and reload the current server version?")){const latest=await discardAndReload();if(latest)setProject(latest);}}}>Discard local edits and reload</button>}</section>}
       {/* Shell Container: Left Stepper + Single Main Content Panel */}
       <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col md:flex-row p-2 sm:p-5 lg:p-7 gap-3 sm:gap-5 lg:gap-6">
         {/* Left Workflow Stepper */}
@@ -555,7 +559,7 @@ function MainAppContent() {
         isOpen={showProjectManagerModal}
         onClose={() => setShowProjectManagerModal(false)}
         currentProject={project}
-        onSelectProject={(proj) => setProject(proj)}
+        onSelectProject={async(proj) => {if(!canLeaveProject())return;if(proj.id===project.id){if(adoptServerProject(proj)){setProject(proj);return;}const latest=await discardAndReload();if(latest)setProject(latest);return;}setProject(proj);}}
       />
 
       {/* Floating Quick Actions Menu */}

@@ -830,6 +830,7 @@ function readDraft(ctx:Context,raw:unknown,id:string):DraftDocument{
  return d;
 }
 async function verifyDraftCurrent(ctx:Context,tx:WorkflowTransaction,project:ProjectState,d:DraftDocument,timestamp:string){
+ const head=await readPublicationDraftHead(ctx,tx,d.sectionId);if(head?.kind!=="Literature"||head.draftId!==d.id||head.draftDigest!==digest(d))return error("Draft superseded; select latest reviewed version.");
  const next=await assembleDraft(ctx,tx,project,d.sectionId,d.claimIds,timestamp);
  const recorded={sectionId:d.sectionId,sectionTitle:d.sectionTitle,sectionVersion:d.sectionVersion,claimIds:d.claimIds,spans:d.spans,citations:d.citations,text:d.text,limitations:d.limitations};
  if(digest(next)!==digest(recorded))return error("Draft inputs changed; a new reviewed draft version is required.");
@@ -851,6 +852,7 @@ export async function createGovernedDraft(ctx:Context,body:unknown,now=()=>new D
   const parentId=body.parentDraftId as string|null;
   if(parentId){const parent=readDraft(ctx,await tx.get(draftPath(ctx,parentId)),parentId);if(parent.sectionId!==body.sectionId||parent.id===id)return error("Revision must reference an existing draft for the same section.");const review=await getDraftReview(ctx,tx,parent);if(!review)return error("Review or hold/reject the previous draft before producing a revision.");}
   const previousHead=await readPublicationDraftHead(ctx,tx,body.sectionId as string);
+  if(previousHead?(previousHead.kind!=="Literature"||parentId!==previousHead.draftId):parentId!==null)return error("Revision must identify the current literature draft head.","OPERATION_IDENTITY_CONFLICT");
   const assembled=await assembleDraft(ctx,tx,project,body.sectionId as string,body.claimIds as string[],timestamp);
   const d:DraftDocument={...assembled,id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,parentDraftId:parentId,algorithmVersion:draftVersion,createdAt:timestamp,projectVersion:project.version||1,sealRevision:project.trustedTransitionIntegrity!.revision,sealDigest:project.trustedTransitionIntegrity!.digest,requestDigest,state:"Draft only"};
   tx.create(path,{draft:d,draftDigest:digest(d),immutable:true});

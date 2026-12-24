@@ -42,7 +42,10 @@ service cloud.firestore {
         request.resource.data.members == resource.data.members &&
         request.resource.data.memberList == resource.data.memberList &&
         request.resource.data.organizationId == resource.data.organizationId &&
-        request.resource.data.get('dataSensitivity', null) == resource.data.get('dataSensitivity', null);
+        request.resource.data.get('dataSensitivity', null) == resource.data.get('dataSensitivity', null) &&
+        request.resource.data.get('userRole', null) == resource.data.get('userRole', null) &&
+        request.resource.data.get('isArchived', false) == resource.data.get('isArchived', false) &&
+        request.resource.data.get('isDeleted', false) == resource.data.get('isDeleted', false);
     }
 
     function trustedTransitionFieldsUnchanged() {
@@ -76,7 +79,17 @@ service cloud.firestore {
       allow update: if canWriteProject(resource.data) &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
         hasValidOwnerMembership(request.resource.data) &&
+        request.resource.data.get('version', 0) is int &&
+        request.resource.data.get('version', 0) == resource.data.get('version', 1) + 1 &&
         trustedTransitionFieldsUnchanged() &&
+        (resource.data.get('trustedTransitionIntegrity', null) == null ||
+          (request.resource.data.get('datasets', []) == resource.data.get('datasets', []) &&
+           request.resource.data.get('analysisOutputs', []) == resource.data.get('analysisOutputs', []) &&
+           request.resource.data.get('sections', []) == resource.data.get('sections', []) &&
+           request.resource.data.get('ethicsInfo', {}) == resource.data.get('ethicsInfo', {}) &&
+           request.resource.data.get('authors', []) == resource.data.get('authors', []) &&
+           request.resource.data.get('sources', []) == resource.data.get('sources', []) &&
+           request.resource.data.get('claims', []) == resource.data.get('claims', []))) &&
         (resource.data.get('trustedTransitionIntegrity', null) == null || resource.data.get('trustedTransitionIntegrity', {}).get('schemaVersion', 1) != 2 ||
           (request.resource.data.get('sources', []) == resource.data.get('sources', []) && request.resource.data.get('evidenceRecords', []) == resource.data.get('evidenceRecords', []) &&
            request.resource.data.get('claims', []) == resource.data.get('claims', []) &&
@@ -88,8 +101,11 @@ service cloud.firestore {
 
       match /versions/{versionId} {
         allow read: if isMember(get(/databases/$(database)/documents/projects/$(projectId)).data);
-        allow create: if canWriteProject(get(/databases/$(database)/documents/projects/$(projectId)).data) &&
-          request.resource.data.createdByUid == request.auth.uid;
+        allow create: if canWriteProject(getAfter(/databases/$(database)/documents/projects/$(projectId)).data) &&
+          request.resource.data.createdByUid == request.auth.uid &&
+          request.resource.data.version == getAfter(/databases/$(database)/documents/projects/$(projectId)).data.get('version', 1) &&
+          request.resource.data.titleSnapshot == getAfter(/databases/$(database)/documents/projects/$(projectId)).data.title &&
+          request.resource.data.sectionCountSnapshot == getAfter(/databases/$(database)/documents/projects/$(projectId)).data.get('sections', []).size();
         allow update, delete: if false;
       }
 

@@ -99,13 +99,25 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
   it("allows the Owner to make a valid member-role change without transferring ownership", async () => {
     const firestore = environment.authenticatedContext("owner-a").firestore();
     await assertSucceeds(updateDoc(doc(firestore, "projects/project-a"), {
-      "members.viewer-a": "Reviewer",
+      version:2, "members.viewer-a": "Reviewer",
       memberList: [
         { uid: "owner-a", role: "Owner" },
         { uid: "coauthor-a", role: "Co-author" },
         { uid: "viewer-a", role: "Reviewer" },
       ],
     }));
+  });
+
+  it("rejects unversioned, stale and skipped revisions and collaborator privilege changes",async()=>{
+    const owner=environment.authenticatedContext("owner-a").firestore(),coauthor=environment.authenticatedContext("coauthor-a").firestore();
+    const ref=doc(owner,"projects/project-a"),other=doc(coauthor,"projects/project-a");
+    await assertFails(updateDoc(ref,{title:"Unversioned rewrite"}));
+    await assertSucceeds(updateDoc(ref,{title:"Owner version 2",version:2}));
+    await assertFails(updateDoc(other,{title:"Stale edit",version:2}));
+    await assertFails(updateDoc(other,{title:"Skipped revision",version:4}));
+    await assertFails(updateDoc(other,{version:3,userRole:"Owner"}));
+    await assertSucceeds(updateDoc(other,{title:"Coauthor next",version:3}));
+    expect((await getDoc(ref)).data()?.title).toBe("Coauthor next");
   });
 
   it("keeps finalized version snapshots immutable", async () => {
@@ -142,7 +154,7 @@ emulatorDescribe("Firestore RBAC rules against the emulator", () => {
 
   it("prevents owners and coauthors from rewriting v2 sealed source/evidence fields while permitting ordinary edits",async()=>{
     await environment.withSecurityRulesDisabled(async context=>{await updateDoc(doc(context.firestore(),"projects/project-a"),{trustedTransitionIntegrity:{schemaVersion:2,revision:1,digest:"synthetic-seal",trustedServerCreated:true},sources:[{id:"s1",verificationState:"Verified"}],evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified"}]});});
-    for(const uid of ["owner-a","coauthor-a"]){const db=environment.authenticatedContext(uid).firestore(),ref=doc(db,"projects/project-a");await assertFails(updateDoc(ref,{sources:[{id:"s1",verificationState:"Verified",title:"forged"}]}));await assertFails(updateDoc(ref,{evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified",exactPassage:"forged"}]}));await assertFails(updateDoc(ref,{claims:[{id:"forged",verificationStatus:"Verified"}]}));await assertFails(updateDoc(ref,{claimEvidenceLinks:[{id:"forged",approvalState:"Approved"}]}));await assertFails(updateDoc(ref,{manuscriptSentenceClaimLinks:[{sentenceId:"forged"}]}));await assertSucceeds(updateDoc(ref,{title:"Ordinary edit"}));}
+    for(const uid of ["owner-a","coauthor-a"]){const db=environment.authenticatedContext(uid).firestore(),ref=doc(db,"projects/project-a");await assertFails(updateDoc(ref,{sources:[{id:"s1",verificationState:"Verified",title:"forged"}]}));await assertFails(updateDoc(ref,{evidenceRecords:[{evidenceId:"e1",verification:"Researcher Verified",exactPassage:"forged"}]}));await assertFails(updateDoc(ref,{claims:[{id:"forged",verificationStatus:"Verified"}]}));await assertFails(updateDoc(ref,{claimEvidenceLinks:[{id:"forged",approvalState:"Approved"}]}));await assertFails(updateDoc(ref,{manuscriptSentenceClaimLinks:[{sentenceId:"forged"}]}));const saved=(await getDoc(ref)).data()!;await assertSucceeds(updateDoc(ref,{title:"Ordinary edit",version:(saved.version||1)+1}));}
   });
   it("denies all client access to durable orchestration and spend state", async () => {
     const paths = [
