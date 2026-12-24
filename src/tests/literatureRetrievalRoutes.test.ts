@@ -818,7 +818,7 @@ it("R10b recursively resolves reviewed qualitative Methods/Findings through six-
 import {exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,reviewZip,crc32,escapeReviewLatex} from "../server/governedReviewFormats";
 import JSZip from "jszip";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "../server/governedDeclarationsRoutes";
-import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "../server/governedSpecialistReviewRoutes";
+import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview,inspectSpecialistAvailability} from "../server/governedSpecialistReviewRoutes";
 it("R11a independently attributed scoped specialist review, exact provenance, owner response and re-review of genuinely changed package",async()=>{
  const f=await publicationFixture(true,true),p=f.store.docs.get("projects/p1")!;
  (p.members as Record<string,string>).reviewer="Reviewer";p.memberList=[{uid:"owner",email:"owner@example.org",role:"Owner"},{uid:"reviewer",email:"reviewer@example.invalid",role:"Reviewer"}];
@@ -830,6 +830,9 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  for(const kind of ["Discussion","Conclusion","Abstract"]){const i=await listSynthesisInputs(f.ctx,{kind}),selections=i.dependencies.map(x=>({sectionId:x.sectionId,excerptIndex:x.excerpts[0].index,excerptDigest:x.excerpts[0].digest})),preview=await previewSynthesis(f.ctx,{kind,selections}),d=await createSynthesisDraft(f.ctx,{kind,selections,inputDigest:preview.inputDigest,authorChoice:preview.authorChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:"Exact synthetic selected text.",draftKey:"specialist-"+kind,parentDraftId:null,expectedVersion:6,expectedRevision:5});await reviewSynthesisDraft(f.ctx,draftDecision(d));picked.push({sectionId:d.draft.sectionId,kind,draftId:d.draft.id,draftDigest:d.draftDigest});}
  const pkg=await createPublicationPackage(f.ctx,{...f.packageRequest,selections:picked,packageKey:"specialist-full-six"});await reviewPublicationPackage(f.ctx,packageDecision(pkg));
  const request={...base,packageId:pkg.package.id,packageDigest:pkg.packageDigest};
+ const av=await inspectSpecialistAvailability(f.ctx,{packageId:pkg.package.id,packageDigest:pkg.packageDigest});expect(av.reviewers).toHaveLength(6);expect(av.reviewers.every(r=>r.status==="Reviewer Unavailable"&&!r.issues.length)).toBe(true);
+ await expect(inspectSpecialistAvailability(reviewer,{packageId:pkg.package.id,packageDigest:pkg.packageDigest})).rejects.toThrow(/Owner/);
+ await expect(inspectSpecialistAvailability(f.ctx,{packageId:pkg.package.id,packageDigest:"0".repeat(64)})).rejects.toThrow(/Current/);
  await expect(assignSpecialistReview(f.ctx,{...request,reviewerUid:"owner"})).rejects.toThrow(/Reviewer/);await expect(assignSpecialistReview(f.ctx,{...request,confirmedScopedPublicDisclosure:false})).rejects.toThrow();
  expect((await inspectSpecialistReviewer(reviewer,{assignmentId:null})).status).toBe("none");
  const a=await assignSpecialistReview(f.ctx,request);expect((await assignSpecialistReview(f.ctx,request)).replayed).toBe(true);
@@ -840,7 +843,9 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  const body={assignmentId:a.assignment.id,packageDigest:pkg.packageDigest,checks,confirmedIndependentHumanReview:true,confirmedNotPublicationReady:true};
  await expect(submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],decision:"Pass"},...checks.slice(1)]})).rejects.toThrow(/not verified/);
  await expect(submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],provenanceDigest:"forged"},...checks.slice(1)]})).rejects.toThrow(/provenance/);
- const result=await submitSpecialistReview(reviewer,body);expect(result.review).toMatchObject({reviewerUid:"reviewer",overall:"Hold",publicationReady:false,unresolved:["Originality","Methods","Compliance"]});
+ const issue={severity:"Major",manuscriptLocation:ref.sectionId,problem:"Exact synthetic issue.",rationale:"Exact synthetic rationale.",evidenceOrResultIds:[ref.provenanceDigests[0]],suggestedCorrection:"Obtain independent confirmation.",confidence:"Medium"};
+ await expect(submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],issue:{...issue,evidenceOrResultIds:["forged"]}},...checks.slice(1)]})).rejects.toThrow(/Structured issue/);
+ const result=await submitSpecialistReview(reviewer,{...body,checks:[{...checks[0],issue},...checks.slice(1)]});expect(result.review.checks[0].issue).toEqual(issue);expect(result.review).toMatchObject({reviewerUid:"reviewer",overall:"Hold",publicationReady:false,unresolved:["Originality","Methods","Compliance"]});
  await expect(submitSpecialistReview(reviewer,body)).rejects.toThrow(/already exists/);
  const inspect=await inspectSpecialistOwner(f.ctx,{assignmentId:a.assignment.id});expect(inspect.readiness.publicationReady).toBe(false);
  await expect(assignSpecialistReview(f.ctx,{...request,previousAssignmentId:a.assignment.id})).rejects.toThrow(/owner response/);

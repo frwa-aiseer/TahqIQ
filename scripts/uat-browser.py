@@ -992,14 +992,24 @@ with sync_playwright() as pw:
         reviewer_role={"email":"uat-specialist@example.invalid","role":"Reviewer","expectedVersion":version(a)["expectedVersion"],"rationale":"Synthetic verified separate reviewer for exact scoped quantitative package."}
         api(a,OWNER,"membership/role",reviewer_role)
         current_package=api(a,OWNER,"publication/inspect",{"packageId":package_id})
+        avail=api(a,OWNER,"publication/specialist-availability",{"packageId":package_id,"packageDigest":current_package["packageDigest"]})
+        assert len(avail["reviewers"])==6 and all(x["status"]=="Reviewer Unavailable" and not x["issues"] for x in avail["reviewers"]) and not avail["publicationReady"]
+        api(a,OWNER,"publication/specialist-availability",{"packageId":package_id,"packageDigest":"0"*64},403)
+        availability_panel=a.get_by_role("region",name="Specialist review and owner response")
+        availability_panel.get_by_label("Exact reviewed package ID").fill(package_id)
+        availability_panel.get_by_role("button",name="Check six AI specialist reviewers").click()
+        expect(availability_panel.get_by_text("StatisticalReviewAgent: Reviewer Unavailable")).to_be_visible(timeout=30000)
+        check("actual exact six AI specialist statuses unavailable, no substitute comments or approval",True)
         assignment=api(a,OWNER,"publication/specialist-assign",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Synthetic exact Public quantitative package only."})
         revctx=browser.new_context(viewport={"width":1400,"height":1000});revctx.route("**/*",route_guard);revpage=revctx.new_page();signin(revpage,"uat-specialist@example.invalid","UAT Owner Synthetic Research");revpage.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         api(revpage,OWNER,"publication/declarations-attest",forged_att,403)
         revpanel=revpage.get_by_role("region",name="Independent manuscript reviewer");revpanel.get_by_role("button",name="Load assigned manuscript").click();expect(revpanel.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
         for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
             revpanel.get_by_label(category+" section reference").select_option(sid);revpanel.get_by_label(category+" disposition").select_option(decision);revpanel.get_by_label(category+" critique").fill("Synthetic bounded empirical reviewer assessment; no independent scientific certification.")
+            if decision!="Pass":
+                revpanel.get_by_label(category+" severity").select_option("Major");revpanel.get_by_label(category+" rationale").fill("Synthetic exact section/provenance review rationale.");revpanel.get_by_label(category+" suggested correction").fill("Address the specific reported issue and obtain independent review.");revpanel.get_by_label(category+" confidence").select_option("Medium")
         revpanel.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();revpanel.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check();revpanel.get_by_role("button",name="Record specialist critique").click();expect(revpanel.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000)
-        reviewer=api(a,OWNER,"publication/specialist-owner-inspect",{"assignmentId":assignment["assignment"]["id"]});check("actual third synthetic Reviewer independently reviewed exact empirical package, unresolved originality/compliance Hold",reviewer["current"] and reviewer["review"]["review"]["overall"]=="Hold" and not reviewer["readiness"]["publicationReady"])
+        reviewer=api(a,OWNER,"publication/specialist-owner-inspect",{"assignmentId":assignment["assignment"]["id"]});assert all(x["issue"]["severity"]=="Major" and x["issue"]["confidence"]=="Medium" and x["issue"]["evidenceOrResultIds"]==[x["provenanceDigest"]] for x in reviewer["review"]["review"]["checks"] if x["decision"]!="Pass");check("actual third synthetic Reviewer independently reviewed exact empirical package, unresolved originality/compliance Hold",reviewer["current"] and reviewer["review"]["review"]["overall"]=="Hold" and not reviewer["readiness"]["publicationReady"])
         revctx.close();a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         lg=a.get_by_role("region",name="Server AI assistance ledger")
         lg.get_by_text("Agent availability and limitations",exact=True).click()
@@ -1464,6 +1474,8 @@ with sync_playwright() as pw:
                 independentReview.get_by_label(category+" section reference").select_option(sid)
                 independentReview.get_by_label(category+" disposition").select_option(decision)
                 independentReview.get_by_label(category+" critique").fill("Synthetic section-specific "+category+" structural critique; no independent scientific certification.")
+                if decision!="Pass":
+                    independentReview.get_by_label(category+" severity").select_option("Major");independentReview.get_by_label(category+" rationale").fill("Synthetic exact section/provenance review rationale.");independentReview.get_by_label(category+" suggested correction").fill("Address the specific reported issue and obtain independent review.");independentReview.get_by_label(category+" confidence").select_option("Medium")
             independentReview.get_by_label("I am the separately authenticated human Reviewer",exact=False).check()
             independentReview.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check()
             independentReview.get_by_role("button",name="Record specialist critique").click()
@@ -1780,6 +1792,8 @@ with sync_playwright() as pw:
         ind.get_by_role("button",name="Load assigned manuscript").click();expect(ind.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=60000)
         for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Revise"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Revise"),("Compliance","sec-6","Hold")]:
             ind.get_by_label(category+" section reference").select_option(sid);ind.get_by_label(category+" disposition").select_option(decision);ind.get_by_label(category+" critique").fill("Synthetic section-specific systematic reviewer critique; no scientific certification.")
+            if decision!="Pass":
+                ind.get_by_label(category+" severity").select_option("Major");ind.get_by_label(category+" rationale").fill("Synthetic exact section/provenance review rationale.");ind.get_by_label(category+" suggested correction").fill("Address the specific reported issue and obtain independent review.");ind.get_by_label(category+" confidence").select_option("Medium")
         ind.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();ind.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check()
         ind.get_by_role("button",name="Record specialist critique").click();expect(ind.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=60000)
         check("actual separate systematic reviewer critique on exact package",True)
@@ -2088,6 +2102,8 @@ with sync_playwright() as pw:
         rv=np.get_by_role("region",name="Independent manuscript reviewer");rv.get_by_role("button",name="Load assigned manuscript").click();expect(rv.get_by_text("Exact review-only manuscript",exact=True)).to_be_visible(timeout=30000)
         for category,sid,decision in [("Originality","sec-2","Hold"),("Evidence","sec-2","Pass"),("Methods","sec-3","Pass"),("Analysis","sec-4","Pass"),("Limitations","sec-5","Pass"),("Compliance","sec-6","Hold")]:
             rv.get_by_label(category+" section reference").select_option(sid);rv.get_by_label(category+" disposition").select_option(decision);rv.get_by_label(category+" critique").fill("Synthetic bounded section assessment; no official or independent scientific certification.")
+            if decision!="Pass":
+                rv.get_by_label(category+" severity").select_option("Major");rv.get_by_label(category+" rationale").fill("Synthetic exact section/provenance review rationale.");rv.get_by_label(category+" suggested correction").fill("Address the specific reported issue and obtain independent review.");rv.get_by_label(category+" confidence").select_option("Medium")
         rv.get_by_label("I am the separately authenticated human Reviewer",exact=False).check();rv.get_by_label("I acknowledge this does not establish publication readiness",exact=False).check();rv.get_by_role("button",name="Record specialist critique").click();expect(rv.get_by_text("Reviewer disposition: Hold")).to_be_visible(timeout=30000);nx.close()
         nrev=api(b,newid,"publication/specialist-owner-inspect",{"assignmentId":assign["assignment"]["id"]});assert nrev["current"] and not nrev["readiness"]["publicationReady"] and nrev["review"]["review"]["overall"]=="Hold"
         report,gates=check_preflight(b,newid,nb,"actual newly created empirical package source/analysis exact, ethics/reviewer/synthetic contamination Hold",{"citation-validity":"Current review evidence","analysis-approval":"Current review evidence","applicable-ethics":"Blocked","author-reviewer-signoff":"Blocked","demo-contamination":"Blocked"})

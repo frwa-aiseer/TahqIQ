@@ -2,6 +2,7 @@ import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWo
 import {publicationRoot} from "./publicationDraftHeads";
 import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
 import {validateTrustedTransitionIntegrity,assertTrustedBootstrap} from "./trustedTransitions";
+import {SPECIALIST_REVIEWERS,runSpecialistReview,type StructuredReviewIssue} from "../lib/specialistReviewAgents";
 import type {ProjectState} from "../types";
 type Context={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 type Obj=Record<string,unknown>;
@@ -17,7 +18,7 @@ const head=(c:Context,uid:string)=>root(c)+"/specialistAssignmentHeads/"+digest(
 const store=(c:Context)=>c.store??fail("Durable specialist review store required.","DURABLE_ORCHESTRATION_NOT_CONFIGURED");
 const categories=["Originality","Evidence","Methods","Analysis","Limitations","Compliance"] as const;
 type Category=typeof categories[number];
-type Check={category:Category;sectionId:string;sectionTextSha256:string;provenanceDigest:string;decision:"Pass"|"Hold"|"Revise";comment:string};
+type Check={category:Category;sectionId:string;sectionTextSha256:string;provenanceDigest:string;decision:"Pass"|"Hold"|"Revise";comment:string;issue?:StructuredReviewIssue};
 type Assignment={id:string;projectId:string;ownerUid:string;ownerEmail:string;reviewerUid:string;reviewerEmail:string;packageId:string;packageDigest:string;ownerReviewDigest:string;manifestSha256:string;manuscriptSha256:string;previousAssignmentId:string|null;confirmedScopedPublicDisclosure:true;rationale:string;createdAt:string};
 async function project(c:Context,t:WorkflowTransaction,role:"Owner"|"Reviewer"){
  const raw=await t.get("projects/"+c.projectId);
@@ -90,13 +91,25 @@ export async function inspectSpecialistReviewer(c:Context,b:unknown){
  const {a}=await load(c,t,id,"Reviewer"),pkg=await resolve(c,t,a),r=await readReview(c,t,a),response=await readResponse(c,t,a,r),previous=await previousContext(c,t,a);
  return {status:"ok",assignment:{id:a.id,packageId:a.packageId,packageDigest:a.packageDigest,manifestSha256:a.manifestSha256,manuscriptSha256:a.manuscriptSha256,previousAssignmentId:a.previousAssignmentId},package:pkg,sectionRefs:sectionRefs(pkg),categories,review:r,response,previous,publicationReady:false};});
 }
+/** Six model reviewer contracts are currently unavailable; never substitute human
+ * assessments or canned output. Exact package authorization is checked first. */
+export async function inspectSpecialistAvailability(c:Context,b:unknown){
+ if(!exact(b,["packageId","packageDigest"])||typeof b.packageId!=="string"||!packagePattern.test(b.packageId)||typeof b.packageDigest!=="string"||!sha.test(b.packageDigest))return fail("Exact current package identity required.","INVALID_OPERATION_REQUEST");
+ return store(c).transaction(async t=>{await project(c,t,"Owner");const pkg=await resolveCurrentSpecialistPackage(c,t,b.packageId as string,b.packageDigest as string);
+ return {status:"ok",packageId:pkg.id,packageDigest:pkg.packageDigest,manuscriptSha256:pkg.manuscriptSha256,ownerReviewDigest:pkg.reviewDigest,reviewers:SPECIALIST_REVIEWERS.map(r=>runSpecialistReview(r,false)),reason:"Model specialist routes are not configured or enabled; no model called, no substitute comments.",publicationReady:false};});
+}
 function validateChecks(raw:unknown,pkg:SafePackage):Check[]{
  if(!Array.isArray(raw)||raw.length!==categories.length||new Set(raw.map(x=>x?.category)).size!==categories.length)return fail("Exactly one disposition per specialist review category required.","INVALID_OPERATION_REQUEST");
  const refs=sectionRefs(pkg),checks=raw.map(x=>{
-  if(!exact(x,["category","sectionId","sectionTextSha256","provenanceDigest","decision","comment"])||!categories.includes(x.category as Category)||!text(x.sectionId,200)||!["Pass","Hold","Revise"].includes(String(x.decision))||!reason(x.comment))return fail("Bounded specific section-referenced disposition required.","INVALID_OPERATION_REQUEST");
+  if(!(exact(x,["category","sectionId","sectionTextSha256","provenanceDigest","decision","comment"])||exact(x,["category","sectionId","sectionTextSha256","provenanceDigest","decision","comment","issue"]))||!categories.includes(x.category as Category)||!text(x.sectionId,200)||!["Pass","Hold","Revise"].includes(String(x.decision))||!reason(x.comment))return fail("Bounded specific section-referenced disposition required.","INVALID_OPERATION_REQUEST");
   const s=refs.find(v=>v.sectionId===x.sectionId);
   if(!s||s.textSha256!==x.sectionTextSha256||!s.provenanceDigests.includes(String(x.provenanceDigest)))return fail("Exact current section/provenance reference required.");
   if((x.category==="Originality"||x.category==="Compliance")&&x.decision==="Pass")return fail("Independent originality and official journal/ethics compliance not verified; Hold or Revise required.");
+  if("issue" in x){
+   const i=x.issue;
+   if(!exact(i,["severity","manuscriptLocation","problem","rationale","evidenceOrResultIds","suggestedCorrection","confidence"])||!["Critical","Major","Minor","Recommendation"].includes(String(i.severity))||!["High","Medium","Low"].includes(String(i.confidence))||i.manuscriptLocation!==s.sectionId||!reason(i.problem)||!reason(i.rationale)||!reason(i.suggestedCorrection)||!Array.isArray(i.evidenceOrResultIds)||i.evidenceOrResultIds.length!==1||i.evidenceOrResultIds[0]!==x.provenanceDigest)return fail("Structured issue must refer to exact current section and provenance; severity, rationale, correction and confidence required.","INVALID_OPERATION_REQUEST");
+   if(x.decision==="Pass")return fail("A passing criterion cannot contain an unresolved structured issue.","INVALID_OPERATION_REQUEST");
+  }
   return x as unknown as Check;
  });
  return checks.sort((a,b)=>categories.indexOf(a.category)-categories.indexOf(b.category));

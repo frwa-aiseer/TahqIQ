@@ -12,7 +12,7 @@ import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFull
 import {inspectJournalCompliance,exportReviewFormats,listReviewExportOptions,inspectReviewExportJob,previewReviewCitationStyle} from "./src/server/governedReviewFormats";
 import {saveDeclarations,inspectDeclarations,attestDeclarations,withdrawDeclarations} from "./src/server/governedDeclarationsRoutes";
 import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "./src/server/governedEthicsRoutes";
-import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview} from "./src/server/governedSpecialistReviewRoutes";
+import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview,inspectSpecialistAvailability} from "./src/server/governedSpecialistReviewRoutes";
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
 import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,suggestQualitativeTheme,disposeQualitativeTheme,approveQualitativeQuote,revokeQualitativeQuote,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
 import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft} from "./src/server/governedSynthesisRoutes";
@@ -563,7 +563,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   for(const [name,action] of Object.entries({"synthesis-inputs":listSynthesisInputs,"synthesis-preview":previewSynthesis,"synthesis-draft":createSynthesisDraft,"synthesis-inspect":inspectSynthesisDraft,"synthesis-review":reviewSynthesisDraft})){
     app.post("/api/projects/:projectId/manuscript/"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
   }
-  for(const [name,action] of Object.entries({"specialist-assign":assignSpecialistReview,"specialist-owner-inspect":inspectSpecialistOwner,"specialist-respond":respondSpecialistReview})){
+  for(const [name,action] of Object.entries({"specialist-availability":inspectSpecialistAvailability,"specialist-assign":assignSpecialistReview,"specialist-owner-inspect":inspectSpecialistOwner,"specialist-respond":respondSpecialistReview})){
     app.post("/api/projects/:projectId/publication/"+name,protectedProjectRoute(["Owner"],64*1024,true),literatureRoute(action));
   }
   for(const [name,action] of Object.entries({"specialist-reviewer-inspect":inspectSpecialistReviewer,"specialist-reviewer-submit":submitSpecialistReview})){
