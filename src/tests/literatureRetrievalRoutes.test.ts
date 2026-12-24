@@ -847,6 +847,9 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  expect(await zip.file("references-REVIEW-ONLY.bib")!.async("string")).toContain("10.1234/example");
  expect(await zip.file("manuscript-REVIEW-ONLY.tex")!.async("string")).toContain("\\bibliography{references-REVIEW-ONLY}");
  expect(index.formatValidation.jats).toEqual({structure:"Structural Check Passed",schema:"Validator Not Configured",publicationReady:false});
+ expect(index.formatValidation.pdf.status).toBe("Generated review-only PDF");
+ expect(index.formatValidation.pdf.pageCount).toBeGreaterThan(0);
+ const pdf=await zip.file("manuscript-REVIEW-ONLY.pdf")!.async("nodebuffer");expect(pdf.subarray(0,5).toString()).toBe("%PDF-");expect(pdf.length).toBeGreaterThan(1000);
  const ris=await zip.file("references-REVIEW-ONLY.ris")!.async("string");expect(ris).toContain("TY  - GEN");expect(ris).toContain("DO  - 10.1234/example");
  const csl=JSON.parse(await zip.file("references-CSL-REVIEW-ONLY.json")!.async("string"));expect(csl).toHaveLength(1);expect(csl[0]).toMatchObject({type:"document",DOI:"10.1234/example"});expect(csl[0].author[0]).toHaveProperty("literal");
  const jats=await zip.file("manuscript-REVIEW-ONLY.xml")!.async("string");const parsed=new DOMParser().parseFromString(jats,"application/xml");

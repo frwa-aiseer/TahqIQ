@@ -17,11 +17,51 @@ def api(page,project,suffix,body=None,expected=200):
     ledger.append({"check":suffix,"http":expected,"status":"PASS"})
     print("PASS API",suffix,expected,flush=True)
     return response["data"]
+def verify_review_pdf(pdf_bytes,archive,mode,render=False):
+    import io, pypdf, fitz, xml.etree.ElementTree as ET
+    reader=pypdf.PdfReader(io.BytesIO(pdf_bytes),strict=True)
+    idx=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
+    meta=idx["formatValidation"]["pdf"]
+    assert meta["status"]=="Generated review-only PDF" and meta["publicationReady"] is False and len(reader.pages)==meta["pageCount"] and len(reader.pages)>0
+    actual=[]
+    for i,page in enumerate(reader.pages,1):
+        txt=page.extract_text()
+        assert "TEHQIQ | REVIEW ONLY - NOT FOR SUBMISSION" in txt and f"Page {i} of {len(reader.pages)}" in txt
+        assert len(txt)>100
+        assert abs(float(page.mediabox.width)-595.28)<1 and abs(float(page.mediabox.height)-841.89)<1
+        actual.extend(line for line in txt.splitlines() if not line.startswith("TEHQIQ | REVIEW ONLY") and not line.startswith("Review copy | package "))
+    compact=lambda v:"".join(v.split())
+    pdf_text="\n".join(actual);joined=compact(pdf_text)
+    jats=ET.fromstring(archive.read("manuscript-REVIEW-ONLY.xml"));expected=jats.findall(".//p[@content-type='reviewed-section-text']")
+    assert len(expected)==6 and all(compact(p.text or "") in joined for p in expected)
+    manifest=json.loads(archive.read("manifest-REVIEW-ONLY.json"))
+    assert all(s["textSha256"] in joined for s in manifest["selectedSections"])
+    assert idx["sourceManifestSha256"] in joined and idx["sourceManuscriptSha256"] in joined and idx["packageDigest"] in joined
+    assert all(c["doi"].lower() in joined.lower() for s in manifest["selectedSections"] for c in s["citations"])
+    assert "NOTFORSUBMISSION" in joined and "publication" in pdf_text.lower() and "score,group" not in pdf_text and "Synthetic supportive tool statement." not in pdf_text and "uat-other@example.invalid" not in pdf_text
+    # Independent layout and embedded-font inspection using PyMuPDF.
+    d=fitz.open(stream=pdf_bytes,filetype="pdf")
+    for page in d:
+        assert page.get_fonts()
+        for x0,y0,x1,y1,*_ in page.get_text("blocks"):
+            assert x0>=15 and x1<=page.rect.width-10 and y0>=0 and y1<=page.rect.height-5,(mode,x0,y0,x1,y1,page.rect)
+    if render:
+        d[0].get_pixmap(matrix=fitz.Matrix(1.1,1.1)).save(str(OUT/f"{mode}-review-pdf-page1.png"))
+        d[-1].get_pixmap(matrix=fitz.Matrix(1.1,1.1)).save(str(OUT/f"{mode}-review-pdf-last.png"))
+    d.close()
+    return len(reader.pages)
+
+def verify_standalone_pdf(path,archive_path,mode):
+    import zipfile
+    with zipfile.ZipFile(archive_path) as archive:
+        pages=verify_review_pdf(path.read_bytes(),archive,mode)
+    check("actual "+mode+" standalone PDF parsed with all exact approved text, provenance, no private raw data",pages>0)
+
 def verify_review_archive(path,mode):
     import zipfile, io, xml.etree.ElementTree as ET, subprocess, tempfile, shutil, re
     with zipfile.ZipFile(path) as archive:
         names=archive.namelist()
-        assert len(names)==len(set(names))==10 and archive.testzip() is None
+        assert len(names)==len(set(names))==11 and archive.testzip() is None
         index=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"))
         assert index["publicationReady"] is False
         assert set(names)=={x["filename"] for x in index["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
@@ -51,6 +91,8 @@ def verify_review_archive(path,mode):
         assert tex.startswith("\\documentclass") and tex.count("\\begin{document}")==tex.count("\\end{document}")==1 and "\\bibliography{references-REVIEW-ONLY}" in tex
         assert len(re.findall(r"@misc\{ref[a-f0-9]{24},",bib))==(2 if mode=="systematic" else 1) and expected_doi in bib
         if mode=="systematic":assert all(x in bib and x in text for x in expected_dois)
+        pdf_pages=verify_review_pdf(archive.read("manuscript-REVIEW-ONLY.pdf"),archive,mode,render=True)
+        check("actual "+mode+" archive review PDF independently parsed, all six reviewed sections and citations, readable bounds",pdf_pages>0)
         # Independent parsing, preserving exact DOI/source identities and text hashes.
         expected={x["doi"].lower():x for s in manifest["selectedSections"] for x in s["citations"]}
         ris=archive.read("references-REVIEW-ONLY.ris").decode()
@@ -459,6 +501,8 @@ with sync_playwright() as pw:
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-review-package.zip"))
         verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
+        with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review PDF",exact=True).click()
+        item.value.save_as(str(OUT/"quantitative-review.pdf"));verify_standalone_pdf(OUT/"quantitative-review.pdf",OUT/"quantitative-review-package.zip","quantitative")
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review DOCX").click()
         item.value.save_as(str(OUT/"quantitative-review.docx"))
         check("actual individual DOCX download valid ZIP signature",(OUT/"quantitative-review.docx").read_bytes().startswith(b"PK"))
@@ -762,6 +806,8 @@ with sync_playwright() as pw:
         with b.expect_download(timeout=30000) as item:qpub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"qualitative-review-package.zip"))
         verify_review_archive(OUT/"qualitative-review-package.zip","qualitative")
+        with b.expect_download(timeout=60000) as item:qpub.get_by_role("button",name="Download review PDF",exact=True).click()
+        item.value.save_as(str(OUT/"qualitative-review.pdf"));verify_standalone_pdf(OUT/"qualitative-review.pdf",OUT/"qualitative-review-package.zip","qualitative")
         b.goto(BASE+"/#step-6",wait_until="domcontentloaded")
         qual=b.get_by_role("region",name="Governed qualitative coding")
         expect(qual).to_be_visible(timeout=20000)
@@ -993,6 +1039,8 @@ with sync_playwright() as pw:
         api(b,REVIEW,"publication/formats",{"packageId":spkgid,"packageDigest":spkgdigest},403)
         with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"systematic-review-package.zip"));verify_review_archive(OUT/"systematic-review-package.zip","systematic")
+        with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name="Download review PDF",exact=True).click()
+        item.value.save_as(str(OUT/"systematic-review.pdf"));verify_standalone_pdf(OUT/"systematic-review.pdf",OUT/"systematic-review-package.zip","systematic")
         for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)"),("docx","Download review DOCX"),("bib","Download review BibTeX"),("tex","Download review LaTeX")]:
             with a.expect_download(timeout=60000) as item:spub.get_by_role("button",name=button).click()
             item.value.save_as(str(OUT/("systematic-review."+ext)))

@@ -3,6 +3,7 @@ import {Document,Packer,Paragraph,TextRun,HeadingLevel} from "docx";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {resolveCurrentSpecialistPackage} from "./governedPublicationRoutes";
 import {resolveDeclarationExportSummary} from "./governedDeclarationsRoutes";
+import {generateGovernedReviewPdf,ReviewPdfUnavailableError} from "./governedReviewPdf";
 import {generateReviewRIS,generateReviewCSL,generateReviewJats} from "./governedStructuredFormats";
 import {resolveSpecialistExportSummary} from "./governedSpecialistReviewRoutes";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
@@ -19,7 +20,7 @@ const latexMap:Record<string,string>={"\\":"\\textbackslash{}","{":"\\{","}":"\\
 export const escapeReviewLatex=(s:string)=>clean(s).replace(/[\\{}$&#%_^~<>]/g,c=>latexMap[c]);
 const csvFree=(s:string)=>s.replace(/[\r\n\t]+/g," ");
 const file=(filename:string,mime:string,bytes:Buffer|string):File=>({filename,mime,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes,"utf8")});
-const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex",ris:"application/x-research-info-systems;charset=utf-8",jats:"application/xml;charset=utf-8"};
+const mime={text:"text/plain;charset=utf-8",json:"application/json;charset=utf-8",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",zip:"application/zip",bib:"application/x-bibtex",latex:"application/x-tex",ris:"application/x-research-info-systems;charset=utf-8",jats:"application/xml;charset=utf-8",pdf:"application/pdf"};
 function references(s:Snapshot){
  const unique=new Map<string,Citation>(),mapping:{sectionId:string;sourceScope?:string;label:string;key:string;sourceId:string;sourceDigest:string}[]=[];
  for(const section of s.package.manifest.selectedSections)for(const raw of section.citations){
@@ -75,9 +76,17 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
  if(!r.entries.length)return fail("No bound literature references; review bibliography cannot be exported.");
  let structured:ReturnType<typeof generateReviewJats>;
  try{structured=generateReviewJats({title:s.package.manifest.title,packageDigest:s.package.packageDigest,exactReviewText:s.exactReviewText,sections:s.package.manifest.selectedSections,entries:r.entries,mapping:r.mapping});}catch(e){return fail("Structured review XML failed exact content/structural checks: "+(e instanceof Error?e.message:"Invalid structure."));}
- const formatValidation={jats:structured.validation,ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
+ let reviewPdf:ReturnType<typeof generateGovernedReviewPdf>|undefined,pdfValidation:Record<string,unknown>;
+ try{
+  reviewPdf=generateGovernedReviewPdf({title:s.package.manifest.title,packageDigest:s.package.packageDigest,manifestSha256:s.package.manifestSha256,manuscriptSha256:s.package.manuscriptSha256,sections:s.package.manifest.selectedSections,exactReviewText:s.exactReviewText,references:r.entries,mapping:r.mapping,governanceLines:reviewText(s)});
+  const {bytes:_,...validation}=reviewPdf;pdfValidation=validation;
+ }catch(e){
+  if(!(e instanceof ReviewPdfUnavailableError))return fail("Review PDF failed exact content validation.");
+  pdfValidation={status:"Unavailable",reason:e.message,publicationReady:false};
+ }
+ const formatValidation={pdf:pdfValidation,jats:structured.validation,ris:"Bound general RIS records; line-break/control characters flattened to one line; no publication type inferred.",csl:"Bound CSL-compatible document records with literal author names; no schema/style or publication type inferred."};
  const gov=file("governance-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageDigest:s.package.packageDigest,declarations:s.declarations,specialist:s.specialist,citationMapping:r.mapping,formatValidation,scope:"Review only; no raw inputs, reviewer comments, official compliance or final submission."}));
- const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r)),file("references-REVIEW-ONLY.ris",mime.ris,generateReviewRIS(r.entries)),file("references-CSL-REVIEW-ONLY.json",mime.json,json(generateReviewCSL(r.entries))),file("manuscript-REVIEW-ONLY.xml",mime.jats,structured.xml)];
+ const files=[md,manifest,gov,file("manuscript-REVIEW-ONLY.docx",mime.docx,await docx(s,r)),file("references-REVIEW-ONLY.bib",mime.bib,bib(r.entries)),file("manuscript-REVIEW-ONLY.tex",mime.latex,tex(s,r)),file("references-REVIEW-ONLY.ris",mime.ris,generateReviewRIS(r.entries)),file("references-CSL-REVIEW-ONLY.json",mime.json,json(generateReviewCSL(r.entries))),file("manuscript-REVIEW-ONLY.xml",mime.jats,structured.xml),...(reviewPdf?[file("manuscript-REVIEW-ONLY.pdf",mime.pdf,reviewPdf.bytes)]:[])];
  const info=(f:File)=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)});
  const index=file("archive-manifest-REVIEW-ONLY.json",mime.json,json({publicationReady:false,packageId:s.package.id,packageDigest:s.package.packageDigest,ownerReviewDigest:s.package.reviewDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,governanceDigest:digest({declarations:s.declarations,specialist:s.specialist}),formatValidation,files:files.map(info),note:"This manifest lists actual archive payload files, excluding itself. ZIP hash is provided separately by export response."}));
  const zip=file("manuscript-package-REVIEW-ONLY.zip",mime.zip,reviewZip([...files,index]));
