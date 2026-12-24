@@ -1,3 +1,5 @@
+import {OperationFeedback} from "./OperationFeedback";
+import {authenticationFailure,safeOperationMessage,type OperationState} from "../lib/operationState";
 import React, { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import { LogIn, UserPlus, Mail, Lock, User, ShieldCheck, CheckCircle, AlertCircle } from "lucide-react";
@@ -16,6 +18,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [messageState,setMessageState]=useState<OperationState>("Completed");
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -42,40 +45,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
           setLoading(false);
           return;
         }
-        await signUpWithEmail(email, password, displayName);
-        setMessage("Account created successfully! A verification email has been sent.");
+        const result=await signUpWithEmail(email, password, displayName);
+        setMessageState(result.verificationRequested?"Needs Review":"Partial");setMessage(result.verificationRequested?"Account created. Verification email requested; delivery not confirmed.":"Account created, but verification email request failed. Resend when ready.");
       } else {
         await signInWithEmail(email, password);
         onClose();
       }
     } catch (err: any) {
-      setError(err.message || "Authentication failed. Please check your credentials.");
+      setError(safeOperationMessage(err,"Authentication failed. Please check your credentials."));
     } finally {
       setLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
-    setError(null);
+    setError(null);setMessage(null);
     setLoading(true);
     try {
       await signInWithGoogle();
       onClose();
     } catch (err: any) {
-      setError(err.message || "Google Sign-In failed.");
+      const failure=authenticationFailure(err);if(failure.state==="Pending"){setMessageState("Pending");setMessage(failure.message);}else setError(failure.message);
     } finally {
       setLoading(false);
     }
   };
 
   const handleResendVerification = async () => {
-    try {
-      await sendVerificationEmail();
-      setMessage("Verification email sent! Please check your inbox.");
-    } catch (err: any) {
-      setError("Failed to send verification email. " + err.message);
-    }
+    setError(null);setMessage(null);setLoading(true);
+    try {await sendVerificationEmail();setMessageState("Needs Review");setMessage("Verification email requested; delivery not confirmed. Check your inbox.");}
+    catch(err){setError(safeOperationMessage(err,"Failed to request verification email."));}finally{setLoading(false);}
   };
+  const handleLogout=async()=>{setError(null);setMessage(null);setLoading(true);try{await logout();onClose();}catch(err){setError(safeOperationMessage(err,"Sign-out failed; session state not confirmed."));}finally{setLoading(false);}};
 
   return (
     <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
@@ -146,7 +147,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
             {!user.emailVerified && (
               <button
-                onClick={handleResendVerification}
+                onClick={handleResendVerification} disabled={loading}
                 className="w-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium py-2 rounded-lg transition flex items-center justify-center space-x-2"
               >
                 <Mail className="w-4 h-4" />
@@ -154,17 +155,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
               </button>
             )}
 
-            {message && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg font-medium">
-                {message}
-              </div>
-            )}
+            <OperationFeedback busy={loading} error={error||undefined} notice={message||undefined} state={messageState}/>
 
             <button
-              onClick={() => {
-                logout();
-                onClose();
-              }}
+              onClick={handleLogout} disabled={loading}
               className="w-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium py-2.5 rounded-lg transition"
             >
               Sign Out
@@ -258,17 +252,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                 </div>
               </div>
 
-              {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-lg">
-                  {error}
-                </div>
-              )}
-
-              {message && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg">
-                  {message}
-                </div>
-              )}
+              <OperationFeedback busy={loading} error={error||undefined} notice={message||undefined} state={messageState}/>
 
               <button
                 type="submit"

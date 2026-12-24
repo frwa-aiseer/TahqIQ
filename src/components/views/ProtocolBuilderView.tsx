@@ -137,49 +137,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   };
 
   const requestAiProposal = async () => {
-    setIsRequestingAi(true);
-    setNotice(null);
-    try {
-      const response = await authenticatedProjectFetch("/api/gemini/methodology-proposal", project.id, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectId: project.id,
-          projectContext: {
-            title: project.title || "Researcher input required",
-            discipline: project.discipline || "Researcher input required",
-            projectType: project.projectType || "Researcher input required",
-            researchQuestion: project.researchQuestions?.[0]?.question || "Researcher input required",
-            canvas: project.canvas,
-          },
-        }),
-      });
-      const payload = await readOperationResponse(response);
-      if (!response.ok || payload.status !== "completed" || !payload.proposal) {
-        throw new Error(payload.error || "AI methodology proposal failed.");
-      }
-
-      persistWorkspace({
-        ...createMethodologyWorkspace("AI Proposal", "AI Suggested"),
-        fields: { ...createMethodologyWorkspace().fields, ...payload.proposal },
-        aiProposal: {
-          generatedAt: payload.timestamp,
-          model: payload.model,
-          promptVersion: payload.promptVersion,
-        },
-      }, true);
-      setNotice({
-        type: "success",
-        message: "AI proposal received as AI Suggested. Review and edit every field before researcher approval.",
-      });
-    } catch (error) {
-      setNotice({
-        type: "error",
-        message: safeOperationMessage(error,"AI methodology proposal failed. No fallback content was generated."),
-      });
-    } finally {
-      setIsRequestingAi(false);
-    }
+    setIsRequestingAi(false);setNotice({type:"error",message:"Demo AI methodology is Not Configured. No provider call or substitute fields. Use the governed local proposal in a saved Public project."});
   };
 
   const approveWorkspace = () => {

@@ -1,4 +1,6 @@
-import React, { useState } from "react";
+import {OperationFeedback} from "./OperationFeedback";
+import {safeOperationMessage} from "../lib/operationState";
+import React, { useRef,useState } from "react";
 import { EntityType } from "../lib/stateMachines";
 import { ShieldCheck, CheckCircle2, AlertTriangle, X, FileText, Link, Lock } from "lucide-react";
 
@@ -30,30 +32,32 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const lock=useRef(false);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(lock.current)return;
     if (!reason.trim()) {
       setErrorNotice("Approval reason or justification is required for server auditing.");
       return;
     }
     setErrorNotice(null);
-    setIsSubmitting(true);
+    lock.current=true;setIsSubmitting(true);
     try {
       await onConfirmApproval(reason.trim(), evidenceRecordIds);
       onClose();
     } catch (err: any) {
-      setErrorNotice(err?.message || "Failed to record approval on server.");
+      setErrorNotice(safeOperationMessage(err,"Failed to record approval on server."));
     } finally {
-      setIsSubmitting(false);
+      lock.current=false;setIsSubmitting(false);
     }
   };
 
   return (
     <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-      <div className="bg-white border border-stone-200 text-stone-900 max-w-lg w-full rounded-2xl p-6 shadow-xl space-y-4 relative">
+      <div role="dialog" aria-label="Scholarly approval" aria-modal="true" className="bg-white border border-stone-200 text-stone-900 max-w-lg w-full rounded-2xl p-6 shadow-xl space-y-4 relative">
         {/* Modal Header */}
         <div className="flex items-start justify-between border-b border-stone-100 pb-3.5">
           <div className="flex items-center space-x-3">
@@ -70,7 +74,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={onClose} disabled={isSubmitting} aria-label="Close approval"
             className="p-1.5 rounded-lg bg-stone-100 text-stone-500 hover:text-stone-800 transition min-h-[36px] min-w-[36px] flex items-center justify-center"
           >
             <X className="w-4 h-4" />
@@ -118,15 +122,11 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
         <div className="bg-amber-50 border border-amber-200/80 p-3 rounded-xl text-xs text-amber-900 flex items-start space-x-2.5">
           <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
-            By confirming approval, you log an attributable project state transition certifying that this {entityType.toLowerCase()} has been reviewed according to TehqIQ scholarly research integrity guidelines.
+            Confirmation requests the specified attributable transition. It does not establish independent scientific validity, and the operation must explicitly acknowledge the result.
           </p>
         </div>
 
-        {errorNotice && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs p-3 rounded-xl">
-            {errorNotice}
-          </div>
-        )}
+        <OperationFeedback busy={isSubmitting} error={errorNotice||undefined}/>
 
         {/* Approval Reason Form */}
         <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -147,7 +147,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
           <div className="flex items-center justify-end space-x-2 pt-1">
             <button
               type="button"
-              onClick={onClose}
+              onClick={onClose} disabled={isSubmitting}
               className="px-3.5 py-2 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-medium transition"
             >
               Cancel

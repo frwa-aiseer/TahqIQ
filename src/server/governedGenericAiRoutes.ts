@@ -1,6 +1,6 @@
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type WorkflowTransaction,type AtomicWorkflowStore,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
 import {gatewayBinding,exactGatewayOutput,prepareAiDisposition,parseAiDisposition,dispositionPath,type AiDispositionRecord,type AiReceiptBinding} from "./governedAiDisposition";
-import type {AiGateway,AiGatewayAttempt} from "./aiGateway";
+import {AiGatewayError,type AiGateway,type AiGatewayAttempt} from "./aiGateway";
 import {METHODOLOGY_FIELD_KEYS,createBlankMethodologyFields} from "../lib/methodologyWorkspace";
 import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import type {ProjectState,MethodologyWorkspace,MethodologyFields} from "../types";
@@ -77,7 +77,18 @@ export async function generateGenericProposal(c:Ctx,b:unknown,makeGateway:()=>Pr
   const g=await gateway.execute({projectId:c.projectId,actor:c.actor,agentId:agent(kind),promptVersion:"governed-generic-local-v1",responseSchemaId:kind+"-bounded-v1",responseSchema:schemas[kind],systemInstruction,contents,inputArtifacts:kind==="methodology"?[{id:id+"-saved-facts",type:"researcherFacts"}]:[{id:id+"-saved-canvas",type:"researchDescription"},{id:id+"-saved-classification",type:"statedClassification"}],privacy:{sensitivity:"Public",includesRawUploads:false,permittedProviders:["local-general-llm"],preferredTier:kind==="intake"?"FAST":"MAIN"},budget:{estimatedInputTokens:Math.ceil((contents.length+systemInstruction.length)/4),maxOutputTokens:1200,loopId:id,loopIteration:1,premiumReview:false},validateResponse:(raw)=>{try{return {valid:true as const,value:candidate(kind,JSON.parse(raw),prepared.a)};}catch{return {valid:false as const,errors:["Unsupported or malformed local planning proposal; no output accepted."]};}}});
   binding=gatewayBinding(g);if(!binding||g.provider!=="local-general-llm")return fail("Exact attributable local gateway output required.");
   output=g.outputArtifact.data;model=g.model;promptVersion=g.promptVersion;
- }catch{/* no raw model response, input or fallback */}
+ }catch(error){
+  // Persist only allowlisted diagnostic categories, never provider response, key,
+  // endpoint, raw exception, user prompt or stack trace.
+  const code=error instanceof AiGatewayError?error.code:"";
+  if(code==="PROVIDER_NOT_CONFIGURED"||error instanceof Error&&/\bnot configured\b/i.test(error.message))failed="Local model Not Configured. Check the approved local service configuration; no fallback content.";
+  else if(code==="PRIVACY_MODE_BLOCKED")failed="Local proposal blocked by current privacy/provider policy. Review saved classification and configured local service.";
+  else if(code==="PROVIDER_RATE_LIMITED")failed="Local provider rate limited. Inspect this failed receipt before creating a new proposal.";
+  else if(["INVALID_PROVIDER_RESPONSE","SCHEMA_VALIDATION_FAILED","EMPTY_PROVIDER_OUTPUT","INVALID_PROVIDER_USAGE"].includes(code))failed="Local model returned incomplete or invalid bounded output. No proposal accepted.";
+  else if(["LEDGER_ATTEMPT_UNAVAILABLE","LEDGER_WRITE_FAILED","DURABLE_SETTLEMENT_UNCERTAIN"].includes(code))failed="Durable AI audit outcome unavailable. No proposal accepted; inspect the saved attempt before retrying.";
+  else if(["HARD_BUDGET_EXCEEDED","BUDGET_ROUTING_THRESHOLD","BUDGET_CONFIGURATION_ERROR","AGENT_LOOP_LIMIT_REACHED"].includes(code))failed="Local AI budget or run policy blocked this request. No proposal accepted.";
+  else if(code==="PROVIDER_NETWORK_ERROR")failed="Local provider connection failed or timed out. No proposal accepted.";
+ }
  return store(c).transaction(async t=>{
   const p=await project(c,t),claim=await t.get(base+"/decisions/claim"),prior=await t.get(base);if(!obj(claim)||claim.actorUid!==c.actor.uid||digest(claim.snapshot)!==digest(prepared.snapshot)||prior)return fail("Exact unique proposal claim invalid.");
   if(version(p)!==prepared.snapshot.projectVersion||revision(p)!==prepared.snapshot.projectRevision||digest(facts(p))!==prepared.snapshot.factsDigest||digest(p.methodologyWorkspace??null)!==prepared.snapshot.workspaceDigest){output=null;binding=undefined;failed="Saved project changed while generating; proposal withheld.";}

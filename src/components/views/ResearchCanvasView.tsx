@@ -1,8 +1,8 @@
+import {OperationFeedback} from "../OperationFeedback";
 import {GovernedGenericProposalView} from "./GovernedGenericProposalView";
 import React, { useState } from "react";
 import { ResearchCanvas } from "../../types";
 import { Sparkles, Lightbulb, ShieldCheck, FileText, Target, BookOpen } from "lucide-react";
-import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
 
 interface ResearchCanvasViewProps {
   canvas: ResearchCanvas;
@@ -29,31 +29,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
   };
 
   const handleGenerateAiSuggestions = async () => {
-    setIsGeneratingAi(true);
-    setAiNotice(null);
-    try {
-      const res = await authenticatedProjectFetch("/api/gemini/agent", projectId || "", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          agentId: "research-intake",
-          context: {
-            researchDescription: [formData.broadTopic, formData.practicalProblem, formData.population].filter(Boolean).join("\n"),
-            statedClassification: formData.studyType || "Missing",
-          },
-        }),
-      });
-
-      if (res.ok) {
-        setAiNotice("AI suggestions returned as proposals only. Inspect the AI-use ledger and review exact content before accepting anything.");
-      } else {
-        setAiNotice("AI suggestions were unavailable. No substitute suggestions were generated.");
-      }
-    } catch (e) {
-      setAiNotice("AI suggestions were unavailable. No substitute suggestions were generated.");
-    } finally {
-      setIsGeneratingAi(false);
-    }
+    setIsGeneratingAi(false);setAiNotice("Demo AI refinement is Not Configured. No provider call, substitute suggestion or change to the research canvas.");
   };
 
   return (
@@ -83,12 +59,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
       </div>
 
       {!isDemoProject&&showLocal&&projectId&&<div key={"local-intake:"+projectId+":"+actorUid}><GovernedGenericProposalView kind="intake" projectId={projectId} ownerUid={ownerUid} actorUid={actorUid} publicProject={publicProject} saved={saved} version={version} revision={revision}/></div>}
-      {aiNotice && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center space-x-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{aiNotice}</span>
-        </div>
-      )}
+      <OperationFeedback busy={isGeneratingAi} notice={aiNotice||undefined} state="Not Configured"/>
 
       {/* Main Content Area */}
       <div className="space-y-6">

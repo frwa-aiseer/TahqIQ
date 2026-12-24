@@ -1,8 +1,8 @@
+import {safeOperationMessage} from "../../lib/operationState";
 import React, { useState } from "react";
 import { ClaimItem, SourceRecord, ClaimState, LinkedEvidenceItem, EvidenceRecord, ClaimEvidenceLink, ClaimEvidenceRelationship, ManuscriptSentenceClaimLink, ProjectState } from "../../types";
 import { createEvidenceRecord } from "../../lib/evidenceRecords";
 import { createClaimEvidenceLink, reviewClaimEvidenceLink, upsertClaimEvidenceLink } from "../../lib/claimEvidenceGraph";
-import { requestTrustedTransition } from "../../lib/trustedTransitionsClient";
 import { performStateTransition, CLAIM_TRANSITIONS } from "../../lib/stateMachines";
 import { ApprovalModal } from "../ApprovalModal";
 import { useAuth } from "../../context/AuthContext";
@@ -222,7 +222,7 @@ export const ClaimMatrixView: React.FC<ClaimMatrixViewProps> = ({
       return;
     }
 
-    executeTransition(claim, targetState, `Transitioned claim state to ${targetState}`, claimEvidenceLinks.filter((link) => link.claimId === claim.id).map((link) => link.evidenceId));
+    void executeTransition(claim, targetState, `Transitioned claim state to ${targetState}`, claimEvidenceLinks.filter((link) => link.claimId === claim.id).map((link) => link.evidenceId)).catch(error=>alert(safeOperationMessage(error)));
   };
 
   const executeTransition = async (
@@ -231,13 +231,7 @@ export const ClaimMatrixView: React.FC<ClaimMatrixViewProps> = ({
     reason: string,
     evidenceRecordIds: string[]
   ) => {
-    if (targetState === "Verified") {
-      try {
-        const result = await requestTrustedTransition({ projectId, transitionType: "CLAIM_VERIFIED", entityId: claim.id, rationale: reason, evidenceIds: evidenceRecordIds, expectedRevision: trustedTransitionRevision });
-        onTrustedProjectUpdate(result.project);
-      } catch (error) { alert(error instanceof Error ? error.message : "Trusted claim verification failed."); }
-      return;
-    }
+    if (targetState === "Verified") throw Error("Trusted claim verification is Not Configured for this legacy demonstration. Use the governed exact evidence claim path; no claim verified.");
 
     const actor = {
       uid: user?.uid || "user-local",
@@ -250,7 +244,7 @@ export const ClaimMatrixView: React.FC<ClaimMatrixViewProps> = ({
       const updatedClaims = claims.map((c) => (c.id === claim.id ? (result.entity as ClaimItem) : c));
       onUpdateClaims(updatedClaims);
     } else {
-      alert(result.error || "Prohibited transition failed.");
+      throw Error(result.error || "Prohibited transition failed.");
     }
   };
 
@@ -630,13 +624,12 @@ export const ClaimMatrixView: React.FC<ClaimMatrixViewProps> = ({
           evidenceRecordIds={claimEvidenceLinks.filter((link) => link.claimId === approvalModalConfig.claim?.id).map((link) => link.evidenceId)}
           onConfirmApproval={(reason, evidenceRecordIds) => {
             if (approvalModalConfig.claim) {
-              executeTransition(
+              return executeTransition(
                 approvalModalConfig.claim,
                 approvalModalConfig.targetState,
                 reason,
                 evidenceRecordIds
               );
-              setApprovalModalConfig({ isOpen: false, claim: null, targetState: "Verified" });
             }
           }}
         />

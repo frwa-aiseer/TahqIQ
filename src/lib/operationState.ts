@@ -35,3 +35,17 @@ export async function readOperationResponse(response: Response, options:{allowDu
   if(options.expected&&!options.expected.includes(d.status))throw Error("Unexpected operation receipt. Check the saved record before retrying.");
   return d;
 }
+
+export type BatchItemState = "Completed"|"Needs Review"|"Failed"|"Not Configured"|"Cancelled"|"Pending";
+/** Every requested item contributes; skipped/failed/cancelled work is never counted as completed. */
+export function summarizeOperationBatch(items:readonly BatchItemState[]):{state:OperationState;eligible:number;processed:number;held:number}{
+ const processed=items.filter(s=>s==="Completed"||s==="Needs Review").length,held=items.length-processed;
+ return {state:!items.length?"Pending":processed===items.length?items.includes("Needs Review")?"Needs Review":"Completed":processed>0?"Partial":items.every(s=>s==="Not Configured")?"Not Configured":items.every(s=>s==="Cancelled"||s==="Pending")?"Pending":"Failed",eligible:items.length,processed,held};
+}
+/** Known popup cancellation is not authentication failure or success. Other errors
+ * may have an unknown remote outcome and must not claim cancellation. */
+export function authenticationFailure(error:unknown):{state:"Pending"|"Failed";message:string}{
+ const code=error&&typeof error==="object"&&"code" in error?String(error.code):"";
+ if(["auth/popup-closed-by-user","auth/cancelled-popup-request","auth/user-cancelled"].includes(code))return {state:"Pending",message:"Sign-in was cancelled before confirmation. Retry when ready."};
+ return {state:"Failed",message:safeOperationMessage(error,"Authentication failed. Check your credentials and retry.")};
+}

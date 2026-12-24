@@ -30,7 +30,7 @@ interface AuthContextType {
   configurationStatus: "Configured" | "Not Configured";
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (e: string, p: string) => Promise<void>;
-  signUpWithEmail: (e: string, p: string, name: string) => Promise<void>;
+  signUpWithEmail: (e: string, p: string, name: string) => Promise<{verificationRequested:boolean}>;
   sendVerificationEmail: () => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -42,7 +42,7 @@ const AuthContext = createContext<AuthContextType>({
   configurationStatus: firebaseStatus,
   signInWithGoogle: async () => {},
   signInWithEmail: async () => {},
-  signUpWithEmail: async () => {},
+  signUpWithEmail: async () => ({verificationRequested:false}),
   sendVerificationEmail: async () => {},
   logout: async () => {},
 });
@@ -117,20 +117,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signUpWithEmail = async (e: string, p: string, name: string) => {
     const { auth } = getFirebaseServices();
     const res = await createUserWithEmailAndPassword(auth, e, p);
-    if (res.user) {
-      try {
-        await sendEmailVerification(res.user);
-      } catch (err) {
-        console.warn("Could not send verification email immediately:", err);
-      }
-    }
+    if(!res.user)throw Error("Account creation was not confirmed.");
+    try{await sendEmailVerification(res.user);return {verificationRequested:true};}catch{return {verificationRequested:false};}
   };
 
   const sendVerificationEmail = async () => {
     const { auth } = getFirebaseServices();
-    if (auth.currentUser) {
-      await sendEmailVerification(auth.currentUser);
-    }
+    if(!auth.currentUser)throw Error("Sign-in required before requesting verification email.");
+    await sendEmailVerification(auth.currentUser);
   };
 
   const logout = async () => {

@@ -1,6 +1,6 @@
 import { getFirebaseServices } from "./firebase";
 import {authenticatedProjectFetch} from "./authenticatedFetch";
-import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc, runTransaction } from "firebase/firestore";
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, getDocsFromServer, query, where, addDoc, runTransaction } from "firebase/firestore";
 import { ProjectState, ProjectRole, ProjectMember, ProjectVersionSnapshot } from "../types";
 import { createEmptyProject, isDemoRecord } from "../data/demoProject";
 import { hydrateProjectResearchArtifacts } from "./researchArtifacts";
@@ -88,7 +88,7 @@ export async function getUserProjects(uid: string): Promise<ProjectState[]> {
     const projectsRef = collection(firestore(), "projects");
     // Fetch user projects where members[uid] exists or ownerUid == uid
     const q = query(projectsRef, where(`members.${uid}`, "!=", null));
-    const snap = await getDocs(q);
+    const snap = await getDocsFromServer(q);
     
     const projects: ProjectState[] = [];
     snap.forEach((docSnap) => {
@@ -99,8 +99,7 @@ export async function getUserProjects(uid: string): Promise<ProjectState[]> {
     });
     return projects;
   } catch (err) {
-    console.warn("Firestore getUserProjects notice:", err);
-    return [];
+    throw new Error("Current project list unavailable. Reconnect and retry; absence of projects is not established.");
   }
 }
 

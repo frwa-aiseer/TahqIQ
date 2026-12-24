@@ -19,7 +19,6 @@ import { createNumericEvidenceFromAnalysis } from "../../lib/numericEvidence";
 import { hasAttributableManuscriptApproval, isResearcherApprovedAnalysisPlan, transitionAnalysisOutput } from "../../lib/analysisLifecycle";
 import { ApprovalModal } from "../ApprovalModal";
 import { useAuth } from "../../context/AuthContext";
-import { requestTrustedTransition } from "../../lib/trustedTransitionsClient";
 import {
   FileSpreadsheet,
   Play,
@@ -214,7 +213,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
         itemRef: ds,
       });
     } else {
-      executeDatasetTransition(ds, targetState, `Transitioned dataset state to ${targetState}`, [ds.fileHash]);
+      void executeDatasetTransition(ds, targetState, `Transitioned dataset state to ${targetState}`, [ds.fileHash]).catch(e=>setParseFailure(safeOperationMessage(e)));
     }
   };
 
@@ -224,16 +223,9 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
     reason: string,
     evidenceRecordIds: string[]
   ) => {
-    if (!project || !onUpdateProject) return;
+    if (!project || !onUpdateProject) throw Error("Current project not available.");
 
-    if (targetState === "Approved for Analysis" || targetState === "Locked") {
-      try {
-        const result = await requestTrustedTransition({ projectId: project.id, transitionType: "DATASET_APPROVED", entityId: ds.id, rationale: reason, evidenceIds: evidenceRecordIds, expectedRevision: project.trustedTransitionIntegrity?.revision || 0 });
-        onUpdateProject(result.project);
-        setParsedMessage(`Dataset '${ds.filename}' state transitioned to '${result.project.datasets.find((item) => item.id === ds.id)?.state}'.`);
-      } catch (error) { alert(error instanceof Error ? error.message : "Trusted dataset transition failed."); }
-      return;
-    }
+    if (targetState === "Approved for Analysis" || targetState === "Locked") throw Error("Trusted dataset approval is Not Configured in the demo. Use the governed saved analysis workflow; no approval was recorded.");
 
     const actor = {
       uid: user?.uid || "user-local",
@@ -249,7 +241,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       onUpdateProject({ ...project, datasets: updatedDatasets, updatedAt: new Date().toISOString() });
       setParsedMessage(`Dataset '${ds.filename}' state transitioned to '${targetState}'.`);
     } else {
-      alert(result.error || "Prohibited dataset transition failed.");
+      throw Error(result.error || "Prohibited dataset transition failed.");
     }
   };
 
@@ -259,20 +251,12 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
     rationale: string,
     actorType: "human" | "system"
   ) => {
-    if (!project || !onUpdateProject) return;
+    if (!project || !onUpdateProject) throw Error("Current project not available.");
     if (actorType === "human" && (!user?.uid || !user.email)) {
       throw new Error("An authenticated researcher is required for review and manuscript approval.");
     }
-    if (targetState === "Approved for Manuscript") {
-      try {
-        const result = await requestTrustedTransition({ projectId: project.id, transitionType: "ANALYSIS_APPROVED_FOR_MANUSCRIPT", entityId: output.id, rationale, evidenceIds: [output.datasetHash, output.planId || output.analysisPlanId].filter((id): id is string => Boolean(id)), expectedRevision: project.trustedTransitionIntegrity?.revision || 0 });
-        onUpdateProject(result.project);
-        const trustedOutput = result.project.analysisOutputs.find((item) => item.id === output.id);
-        if (trustedOutput) setLatestOutput(trustedOutput);
-        setParsedMessage(`Analysis output '${output.id}' transitioned to 'Approved for Manuscript'.`);
-      } catch (error) { alert(error instanceof Error ? error.message : "Trusted analysis approval failed."); }
-      return;
-    }
+    if(targetState==="Approved for Manuscript")throw Error("Trusted manuscript analysis approval is Not Configured in the demo. No analysis result was promoted.");
+
     const actor = actorType === "human"
       ? { uid: user!.uid, email: user!.email! }
       : { uid: "tehqiq-qc", email: "system@tehqiq.local" };
@@ -338,7 +322,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       };
     });
 
-    const updatedDataset = await updateDatasetVariableDictionary(
+    setParseFailure("");setParsedMessage(null);
+    try{const updatedDataset = await updateDatasetVariableDictionary(
       activeDataset,
       updatedVars,
       `Updated variable metadata dictionary for '${editingVariable.name}'.`
@@ -350,7 +335,8 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
 
     onUpdateProject({ ...project, datasets: updatedProjectDatasets, updatedAt: new Date().toISOString() });
     setEditingVariable(null);
-    setParsedMessage(`Variable dictionary for '${editingVariable.name}' updated. Version updated to v${updatedDataset.version}.`);
+    setParsedMessage(`Variable dictionary for '${editingVariable.name}' updated in demo preview. Version v${updatedDataset.version}.`);
+    }catch(error){setParseFailure(safeOperationMessage(error,"Variable dictionary update failed."));}
   };
 
   // ==========================================
@@ -363,7 +349,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
     }
 
     setIsExecuting(true);
-    setParsedMessage(null);
+    setParsedMessage(null);setParseFailure("");
 
     try {
       let runOutput: AnalysisOutput;
@@ -389,7 +375,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       setLatestOutput(runOutput);
 
       if (runOutput.executionStatus === "Failed") {
-        setParsedMessage(`Execution Blocked/Failed: ${runOutput.summaryText}`);
+        setParseFailure(safeOperationMessage(runOutput.summaryText,"Demo analysis execution failed. No result approved."));
         return;
       }
 
@@ -424,7 +410,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       );
     } catch (err: any) {
       setIsExecuting(false);
-      setParsedMessage(`Execution Blocked/Failed: ${err.message}`);
+      setParseFailure(safeOperationMessage(err,"Demo analysis execution failed. No result approved."));
     }
   };
 
@@ -474,7 +460,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
         </div>
       )}
 
-      <OperationFeedback busy={isIngesting} error={parseFailure} notice={parsedMessage||undefined} state="Needs Review"/>
+      <OperationFeedback busy={isIngesting||isExecuting} error={parseFailure} notice={parsedMessage||undefined} state="Needs Review"/>
 
       {/* Datasets Selector & State Bar */}
       {datasets.length > 0 && (
@@ -806,7 +792,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
                     {latestOutput.state === "Completed" && (
                       <button
                         type="button"
-                        onClick={() => persistAnalysisTransition(latestOutput, "QC Passed", "Automated deterministic QC checks recorded; no researcher approval granted.", "system")}
+                        onClick={() => void persistAnalysisTransition(latestOutput, "QC Passed", "Automated deterministic QC checks recorded; no researcher approval granted.", "system").catch(e=>setParseFailure(safeOperationMessage(e)))}
                         className="bg-sky-700 hover:bg-sky-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold"
                       >Record QC Passed</button>
                     )}
@@ -1340,14 +1326,14 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
           evidenceRecordIds={[]}
           onConfirmApproval={(reason, evidenceRecordIds) => {
             if (approvalModalConfig.entityType === "Dataset") {
-              executeDatasetTransition(
+              return executeDatasetTransition(
                 approvalModalConfig.itemRef as DatasetRecord,
                 approvalModalConfig.targetState as DatasetState,
                 reason,
                 evidenceRecordIds
               );
             } else {
-              persistAnalysisTransition(
+              return persistAnalysisTransition(
                 approvalModalConfig.itemRef as AnalysisOutput,
                 approvalModalConfig.targetState as AnalysisState,
                 reason,

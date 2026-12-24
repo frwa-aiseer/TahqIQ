@@ -23,7 +23,6 @@ import {
   Database
 } from "lucide-react";
 import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
-import { requestTrustedTransition } from "../../lib/trustedTransitionsClient";
 
 interface SourceLibraryViewProps {
   sources: SourceRecord[];
@@ -85,9 +84,9 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
         const newSource: SourceRecord = {
           id: sourceId,
           title: data.title,
-          authors: data.authors,
+          authors: data.authors.filter((a:unknown)=>typeof a==="string"),
           year: data.year,
-          journalOrVenue: data.journalOrVenue,
+          journalOrVenue: typeof data.journalOrVenue==="string"?data.journalOrVenue:"",
           volume: data.volume,
           issue: data.issue,
           pages: data.pages,
@@ -163,25 +162,15 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
     const reason = `Transitioned source state to ${targetState}`;
     const evidenceRecordIds = source.doi ? [`doi:${source.doi}`] : [];
 
-    if (targetState === "Metadata Verified") {
-      if (!projectId) return alert("A persisted project is required for trusted source verification.");
-      try {
-        const result = await requestTrustedTransition({ projectId, transitionType: "SOURCE_VERIFIED", entityId: source.id, rationale: reason, evidenceIds: evidenceRecordIds, expectedRevision: trustedTransitionRevision });
-        const updated = result.project.sources.find((item) => item.id === source.id);
-        if (onTrustedProjectUpdate) onTrustedProjectUpdate(result.project);
-        else if (updated) onUpdateSource(updated);
-        setNotice(`Source '${source.title.substring(0, 30)}...' verified by the trusted transition service.`);
-      } catch (error) { alert(error instanceof Error ? error.message : "Trusted source verification failed."); }
-      return;
-    }
+    if(targetState==="Metadata Verified"){setNotice(null);setFailure("Legacy source verification is Not Configured. Use the governed exact registry and researcher review; no source was verified.");return;}
 
     const result = performStateTransition("Source", source, targetState, actor, reason, evidenceRecordIds);
 
     if (result.success) {
       onUpdateSource(result.entity);
-      setNotice(`Source '${source.title.substring(0, 30)}...' state updated to '${targetState}'.`);
+      setFailure("");setNoticeState("Needs Review");setNotice(`Source '${source.title.substring(0, 30)}...' local state changed to '${targetState}'; verify project save.`);
     } else {
-      alert(result.error || "Prohibited transition failed.");
+      setNotice(null);setFailure(safeOperationMessage(result.error,"Prohibited source transition failed."));
     }
   };
 

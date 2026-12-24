@@ -283,6 +283,12 @@ def signin(page,email,title):
     page.get_by_role("button",name="Sign In",exact=True).first.click(timeout=30000)
     dialog=page.get_by_role("dialog")
     dialog.get_by_placeholder("researcher@university.edu").fill(email)
+    if email.startswith("uat-owner") and not os.environ.get("TEHQIQ_UAT_CONCURRENCY_ONLY"):
+        dialog.locator("input[type=password]").fill("Synthetic-deliberately-invalid-password")
+        dialog.get_by_role("button",name="Sign In",exact=True).click()
+        expect(dialog.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+        expect(dialog.locator('[data-operation-state="Completed"]')).to_have_count(0)
+        check("actual emulator invalid sign-in displays failed, then permits authorized retry",True)
     dialog.locator("input[type=password]").fill("Synthetic-test-password-2026")
     dialog.get_by_role("button",name="Sign In",exact=True).click()
     expect(dialog).not_to_be_visible(timeout=30000)
@@ -417,10 +423,63 @@ with sync_playwright() as pw:
             print("UAT_CONCURRENCY_ONLY_PASS",flush=True)
             raise SystemExit(0)
 
+        # Actual offline project list is unknown, not an empty workspace; reconnect and retry.
+        ctx.set_offline(True)
+        a.get_by_role("button",name="My Projects",exact=True).click()
+        pd=a.get_by_role("dialog")
+        try:
+            expect(pd.get_by_text("Current project list unavailable.",exact=False)).to_be_visible(timeout=30000)
+            expect(pd.get_by_text("No active projects found",exact=False)).to_have_count(0)
+        finally:ctx.set_offline(False)
+        pd.get_by_role("button",name="Retry project list").click()
+        expect(pd.get_by_text("UAT Owner Synthetic Research",exact=True).first).to_be_visible(timeout=30000)
+        a.keyboard.press("Escape")
+        check("actual offline project list unknown rather than no projects; reconnect exact readback",True)
         # The legacy synthetic demo preview is visible, but cannot advertise unsafe downloads.
         a.get_by_role("button",name="Demo Project",exact=True).click();a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
         expect(a.get_by_text("Legacy demo downloads are unavailable",exact=False)).to_be_visible(timeout=30000)
         check("mounted demo export preview explicitly unavailable without trusted receipts",a.get_by_role("button",name=re.compile("Export (Genuine|PDF|JATS|BibTeX|RIS|CSL)|Download (DOCX|PDF)",re.I)).count()==0)
+        blocked_demo=[]
+        def no_legacy_model(route):
+            blocked_demo.append(route.request.url);route.fulfill(status=409,content_type="application/json",body='{"status":"failed"}')
+        legacy_url=re.compile(re.escape(BASE)+r"/api/gemini/.*")
+        a.route(legacy_url,no_legacy_model)
+        try:
+            a.get_by_role("button",name="Run Separate Reviewer Calls").click()
+            expect(a.get_by_text("Demo reviewer execution unavailable:",exact=False)).to_be_visible(timeout=30000)
+            a.goto(BASE+"/#step-4",wait_until="domcontentloaded")
+            a.get_by_role("button",name=re.compile("Draft Full Paper with Assistant")).click()
+            expect(a.get_by_text(re.compile(r"Demo batch unavailable: 0 of \d+ requested sections generated"))).to_be_visible(timeout=30000)
+            a.get_by_role("button",name=re.compile("Evidence-Grounded Section Draft")).click()
+            expect(a.get_by_text("Demo section AI drafting is unavailable.",exact=False)).to_be_visible(timeout=30000)
+            # Synthetic demonstration section state only, never a real manuscript approval.
+            for target in ["Draft","Under Review"]:
+                btn=a.get_by_role("button",name="Advance to '"+target+"'",exact=True)
+                if btn.count():btn.click()
+            btn=a.get_by_role("button",name="Advance to 'Approved'",exact=True)
+            if btn.count():
+                btn.click();demo_approval=a.get_by_role("dialog",name="Scholarly approval")
+                demo_approval.get_by_role("button",name="Confirm & Record Approval").click()
+                expect(demo_approval).not_to_be_visible(timeout=30000)
+            a.get_by_role("button",name="Advance to 'Locked'",exact=True).click()
+            demo_approval=a.get_by_role("dialog",name="Scholarly approval")
+            demo_approval.get_by_role("button",name="Confirm & Record Approval").click()
+            expect(demo_approval.locator('[data-operation-state="Not Configured"]')).to_be_visible(timeout=30000)
+            expect(demo_approval).to_be_visible()
+            demo_approval.get_by_role("button",name="Cancel",exact=True).click()
+            expect(demo_approval).not_to_be_visible(timeout=30000)
+            check("actual demo trusted lock denied and approval dialog remains open until deliberate cancel",True)
+
+            a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+            a.get_by_role("button",name="AI Refinement").click()
+            expect(a.get_by_text("Demo AI refinement is Not Configured.",exact=False)).to_be_visible(timeout=30000)
+            a.goto(BASE+"/#step-5",wait_until="domcontentloaded")
+            demo_methods=a.get_by_test_id("methodology-workspace")
+            demo_methods.get_by_role("button",name="Request AI proposal",exact=False).first.click()
+            demo_methods.get_by_role("button",name="Request AI proposal",exact=True).last.click()
+            expect(demo_methods.get_by_text("Demo AI methodology is Not Configured.",exact=False)).to_be_visible(timeout=30000)
+            check("actual demo single/batch drafting, peer review, intake and methodology unavailable; no fake result or legacy model request",not blocked_demo)
+        finally:a.unroute(legacy_url,no_legacy_model)
         open_project(a,"UAT Owner Synthetic Research")
         # Exercise each mounted workspace at real mobile width before any data mutation.
         for step in range(1,11):
@@ -1624,12 +1683,30 @@ with sync_playwright() as pw:
         assert rejected_decision["decision"]=="Rejected"
         unavailable=api(b,newid,"ai-proposals/generate",{"kind":"intake","requestKey":"uat-unavailable-local","confirmedLocalProcessing":True,**version(b,newid)})
         check("actual unconfigured local model fails truthfully without fallback or proposal",unavailable["status"]=="failed" and unavailable["proposal"] is None)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+        b.get_by_role("button",name="AI Refinement").click();recovery=b.get_by_role("region",name="Governed local intake proposal")
+        recovery.get_by_label("Recover intake proposal ID").fill(unavailable["id"])
+        recovery.get_by_role("button",name="Inspect local proposal").click()
+        expect(recovery.locator('[data-operation-state="Not Configured"]')).to_be_visible(timeout=30000)
+        expect(recovery.get_by_label("Planning summary")).to_have_count(0)
+        expect(recovery.get_by_role("button",name="Adopt reviewed planning proposal")).to_have_count(0)
+        check("actual durable failed local proposal reinspection preserves failure reason and never fabricates output",True)
+        failed_ui(b,recovery,recovery.get_by_role("button",name="Inspect local proposal"),"ai-proposals/inspect",200,{"status":"ok","id":unavailable["id"],"kind":"intake","scientificApproval":False})
+        recovery.get_by_role("button",name="Inspect local proposal").click()
+        expect(recovery.locator('[data-operation-state="Not Configured"]')).to_be_visible(timeout=30000)
         stale_local=api(b,newid,"ai-proposals/generate",{"kind":"intake","requestKey":"uat-local-stale","confirmedLocalProcessing":True,**version(b,newid)})
         assert stale_local["status"]=="proposed"
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded")
         b.get_by_placeholder("e.g., Application of Machine Learning in Academic Writing Verification").fill("Changed synthetic topic")
         await_saved_project(b,newid,lambda p:p.get("canvas",{}).get("broadTopic")=="Changed synthetic topic")
         api(b,newid,"ai-proposals/decide",{"id":stale_local["id"],"proposalDigest":stale_local["proposalDigest"],"decision":"Adopt","adopted":stale_local["proposal"],"confirmedExact":True,"confirmedReportedOnly":True,"rationale":"Stale proposal denied after exact saved context changed.",**version(b,newid)},409)
+        stale_view=b.get_by_role("region",name="Governed local intake proposal")
+        if not stale_view.count():b.get_by_role("button",name="AI Refinement").click()
+        stale_view.get_by_label("Recover intake proposal ID").fill(stale_local["id"])
+        stale_view.get_by_role("button",name="Inspect local proposal").click()
+        expect(stale_view.get_by_text("Historical only; current saved inputs changed.",exact=True)).to_be_visible(timeout=30000)
+        expect(stale_view.get_by_label("Planning summary")).to_have_count(0)
+        check("actual stale receipt reinspection does not display adoptable proposal",True)
         stale_read=api(b,newid,"ai-ledger/inspect",{});check("changed saved scope holds earlier AI adoptions as historical and rejects stale candidate",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in stale_read["rows"]))
         b.set_viewport_size({"width":1400,"height":1000})
 
@@ -1653,6 +1730,21 @@ with sync_playwright() as pw:
             expect(manual.get_by_text("All selected providers failed; no records available.",exact=False)).to_be_visible()
             check("actual manual discovery all-provider failed receipt never displays successful empty execution",True)
         finally:b.unroute(path,manual_failure)
+        manual.get_by_role("button",name="Crossref",exact=True).click()
+        manual.get_by_role("button",name="Design provider queries").click()
+        manual.get_by_label("Manual discovery only:",exact=False).check()
+        def manual_partial(route):
+            q=route.request.post_data_json
+            execution={**q,"status":"Review","providerSyntax":{p:"Synthetic query" for p in q["providers"]},"providerExecutions":[{"provider":p,"status":"Completed" if p=="Crossref" else "Error","count":0,"warnings":[],"errors":[] if p=="Crossref" else ["Synthetic provider timeout"],"returnedSourceIds":[]} for p in q["providers"]],"results":[],"returnedSourceIds":[],"counts":{"total":0,"byProvider":{p:0 for p in q["providers"]}},"warnings":[],"errors":["Synthetic failure"],"designedAt":"2026-01-01T00:00:00.000Z","executedAt":"2026-01-01T00:00:01.000Z"}
+            execution.pop("confirmedPublicExternalSearch",None)
+            route.fulfill(status=200,content_type="application/json",body=json.dumps({"status":"partial","outcome":"Partial","execution":execution}))
+        b.route(path,manual_partial)
+        try:
+            manual.get_by_role("button",name="Execute 2 provider(s)").click()
+            expect(manual.locator('[data-operation-state="Partial"]')).to_be_visible(timeout=30000)
+            expect(manual.locator('[data-operation-state="Completed"]')).to_have_count(0)
+            check("actual mixed provider partial search never claims successful complete coverage",True)
+        finally:b.unroute(path,manual_partial)
         lib=b.get_by_role("region",name="Literature source library")
         lib.get_by_placeholder("e.g. 10.1016/j.jbiomech.2023.102345...").fill("10.1234/synthetic-missing")
         doi_url=BASE+"/api/sources/doi"

@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from "react";
+import {OperationFeedback} from "./OperationFeedback";
+import {safeOperationMessage} from "../lib/operationState";
+import React, { useState, useEffect,useRef } from "react";
 import { ProjectState, ProjectRole, ResearchProjectType } from "../types";
 import {
   getUserProjects,getProjectById,
@@ -44,6 +46,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [filter, setFilter] = useState<"active" | "archived" | "deleted">("active");
   const [loading, setLoading] = useState(false);
   const [saveError,setSaveError]=useState("");
+  const [listError,setListError]=useState("");const [listKnown,setListKnown]=useState(false);const listRequest=useRef(0);
 
   // New Project Form State
   const [newTitle, setNewTitle] = useState("");
@@ -62,16 +65,14 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   const loadProjects = async () => {
     if (!user) return;
-    setLoading(true);
-    const projs = await getUserProjects(user.uid);
-    setProjectsList(projs);
-    setLoading(false);
+    const request=++listRequest.current;setLoading(true);setListError("");setListKnown(false);
+    try{const projs=await getUserProjects(user.uid);if(request!==listRequest.current)return;setProjectsList(projs);setListKnown(true);}catch(error){if(request!==listRequest.current)return;setProjectsList([]);setListError(safeOperationMessage(error,"Current project list unavailable. Reconnect and retry."));}finally{if(request===listRequest.current)setLoading(false);}
   };
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab("list");loadProjects();
-    }
+    }else{listRequest.current++;setListKnown(false);setProjectsList([]);}
   }, [isOpen, user]);
 
   useEffect(() => {
@@ -243,7 +244,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   <RefreshCw className="w-4 h-4 animate-spin text-[#053B2E]" />
                   <span>Loading projects...</span>
                 </div>
-              ) : filteredProjects.length === 0 ? (
+              ) : !listKnown ? (<div className="space-y-2"><OperationFeedback error={listError||"Current project list not established."}/><button onClick={loadProjects} className="rounded-lg border px-3 py-2 text-sm">Retry project list</button></div>) : filteredProjects.length === 0 ? (
                 <div className="bg-stone-50 p-8 rounded-xl border border-stone-200/80 text-center space-y-2">
                   <p className="text-xs font-semibold text-stone-700">No {filter} projects found in your workspace.</p>
                   <p className="text-xs text-stone-500">Create a new project or select the demonstration project.</p>

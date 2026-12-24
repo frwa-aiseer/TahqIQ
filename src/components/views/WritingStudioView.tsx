@@ -1,3 +1,5 @@
+import {OperationFeedback} from "../OperationFeedback";
+import {summarizeOperationBatch,safeOperationMessage,type OperationState} from "../../lib/operationState";
 import React, { useState } from "react";
 import { ManuscriptSection, SourceRecord, CSLStyleOption, TargetOutlet, ProjectState, SectionState, AiLedgerEvent } from "../../types";
 import { performStateTransition, SECTION_TRANSITIONS } from "../../lib/stateMachines";
@@ -5,8 +7,6 @@ import { ApprovalModal } from "../ApprovalModal";
 import { AiProposalModal } from "../AiProposalModal";
 import { validateAiGeneratedProse, AIValidationResult, isAnalysisOutputApproved } from "../../lib/aiValidationService";
 import { useAuth } from "../../context/AuthContext";
-import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
-import { requestTrustedTransition } from "../../lib/trustedTransitionsClient";
 import { formatInTextCitation, formatBibliographyEntry, CSL_STYLES } from "../../lib/cslStyles";
 import { applyToneAndComplexity } from "../../lib/manuscriptTone";
 import {
@@ -89,6 +89,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
   const [selectedSectionId, setSelectedSectionId] = useState<string>(sections[0]?.id || "");
   const [rightDrawerTab, setRightDrawerTab] = useState<"evidence" | "outlet" | "integrity" | "csl" | "config">("evidence");
   const [isExpanding, setIsExpanding] = useState<boolean>(false);
+  const [draftNotice,setDraftNotice]=useState("");const [draftState,setDraftState]=useState<OperationState>("Pending");
   const [showAssistantHelpModal, setShowAssistantHelpModal] = useState<boolean>(false);
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
 
@@ -112,7 +113,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
         targetState,
       });
     } else {
-      executeSectionTransition(sec, targetState, `Transitioned manuscript section state to ${targetState}`, sec.citationIds || []);
+      void executeSectionTransition(sec, targetState, `Transitioned manuscript section state to ${targetState}`, sec.citationIds || []).catch(e=>{setDraftState("Failed");setDraftNotice(safeOperationMessage(e));});
     }
   };
 
@@ -122,14 +123,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
     reason: string,
     evidenceRecordIds: string[]
   ) => {
-    if (targetState === "Locked") {
-      if (!onUpdateProject) return;
-      try {
-        const result = await requestTrustedTransition({ projectId: project.id, transitionType: "MANUSCRIPT_LOCKED", entityId: sec.id, rationale: reason, evidenceIds: evidenceRecordIds, expectedRevision: project.trustedTransitionIntegrity?.revision || 0 });
-        onUpdateProject(result.project);
-      } catch (error) { alert(error instanceof Error ? error.message : "Trusted manuscript lock failed."); }
-      return;
-    }
+    if (targetState === "Locked") throw Error("Trusted manuscript locking is Not Configured for the synthetic demonstration. Use governed saved drafts; nothing was locked.");
 
     const actor = {
       uid: user?.uid || "user-local",
@@ -141,7 +135,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
     if (result.success) {
       onUpdateSection(result.entity as ManuscriptSection);
     } else {
-      alert(result.error || "Prohibited transition failed.");
+      throw Error(result.error || "Prohibited transition failed.");
     }
   };
 
@@ -326,80 +320,10 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
     await triggerAiDraftProposal(targetSec);
   };
 
-  const triggerAiDraftProposal = async (targetSec: ManuscriptSection) => {
-    setIsExpanding(true);
-
-    // Check Results section blocking rule first
-    if (targetSec.title.toLowerCase().includes("result")) {
-      const hasApprovedAnalysis =
-        project.analysisOutputs &&
-        project.analysisOutputs.length > 0 &&
-        project.analysisOutputs.some(
-          (out) => isAnalysisOutputApproved(out)
-        );
-
-      if (!hasApprovedAnalysis) {
-        setIsExpanding(false);
-        alert(
-          "Drafting Results section blocked: No approved analysis outputs exist in project. Upload dataset and execute an approved analysis plan first."
-        );
-        return;
-      }
-    }
-
-    let generatedText = "";
-    let generatedModel: string | undefined;
-    let generatedPromptVersion: string | undefined;
-    try {
-      const res = await authenticatedProjectFetch("/api/gemini/draft-section", project.id, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sectionTitle: targetSec.title,
-          canvas: project.canvas,
-          sources: project.sources,
-          claims: project.claims,
-          analysisOutputs: project.analysisOutputs,
-          targetWordCount: targetSec.targetWordLimit || 1200,
-          focusStyle,
-        }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok || data.status === "failed") {
-        alert(`AI Drafting Unavailable: ${data.error || "Failed to generate section."}`);
-        setIsExpanding(false);
-        return;
-      }
-
-      generatedText = data.draft?.content || "";
-      if (!generatedText.trim()) {
-        throw new Error("AI drafting returned no content. No fallback prose was generated.");
-      }
-      generatedModel = typeof data.model === "string" ? data.model : undefined;
-      generatedPromptVersion = typeof data.promptVersion === "string" ? data.promptVersion : undefined;
-    } catch (err: any) {
-      alert(`AI Drafting Service Unavailable: ${err?.message || "Could not reach drafting server."}. Local substitution of synthetic content is disabled to protect scientific integrity.`);
-      setIsExpanding(false);
-      return;
-    }
-
-    setIsExpanding(false);
-
-    // Validate prose before storage
-    const grounding = validateAiGeneratedProse(generatedText, targetSec.title, project);
-
-    setAiProposalState({
-      isOpen: true,
-      title: `AI Proposed Section: ${targetSec.title}`,
-      featureUsed: "Evidence-First Section Drafting",
-      targetSection: targetSec,
-      proposedContent: generatedText,
-      groundingStatus: grounding,
-      model: generatedModel,
-      promptVersion: generatedPromptVersion,
-    });
+  const triggerAiDraftProposal = async (_targetSec: ManuscriptSection) => {
+    // The legacy freeform route is intentionally deny-only. A demonstration must
+    // not invoke a real model, fabricate a proposal or alter a manuscript.
+    setIsExpanding(false);setDraftState("Not Configured");setDraftNotice("Demo section AI drafting is unavailable. Existing synthetic content is unchanged; use governed exact-evidence drafting for a saved project.");
   };
 
   const handleAcceptProposal = () => {
@@ -444,68 +368,8 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
   };
 
   const handleExpandFullPaper = async () => {
-    if (!sections || sections.length === 0) return;
-    setIsExpanding(true);
-
-    let draftedCount = 0;
-    const errors: string[] = [];
-
-    for (const sec of sections) {
-      // Check Results section blocking rule
-      if (sec.title.toLowerCase().includes("result")) {
-        const hasApprovedAnalysis =
-          project.analysisOutputs &&
-          project.analysisOutputs.length > 0 &&
-          project.analysisOutputs.some(
-            (out) => isAnalysisOutputApproved(out)
-          );
-        if (!hasApprovedAnalysis) {
-          continue;
-        }
-      }
-
-      try {
-        const res = await authenticatedProjectFetch("/api/gemini/draft-section", project.id, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sectionTitle: sec.title,
-            canvas: project.canvas,
-            sources: project.sources,
-            claims: project.claims,
-            analysisOutputs: project.analysisOutputs,
-            targetWordCount: sec.targetWordLimit || 1200,
-            focusStyle,
-          }),
-        });
-
-        const data = await res.json();
-        if (res.ok && data.status !== "failed" && data.draft?.content) {
-          const words = data.draft.content.trim().split(/\s+/).filter(Boolean).length;
-          onUpdateSection({
-            ...sec,
-            content: data.draft.content,
-            currentWordCount: words,
-            status: "AI Suggested",
-            state: "AI Suggested",
-            lastEditedTimestamp: new Date().toISOString(),
-          });
-          draftedCount++;
-        } else {
-          errors.push(`${sec.title}: ${data.error || "Draft generation failed"}`);
-        }
-      } catch (err: any) {
-        errors.push(`${sec.title}: ${err?.message || "Service unavailable"}`);
-        break;
-      }
-    }
-
-    setIsExpanding(false);
-    if (errors.length > 0 && draftedCount === 0) {
-      alert(`AI Drafting Service Unavailable: ${errors.join("; ")}. Local substitution of synthetic content is disabled to protect scientific integrity.`);
-    } else if (draftedCount > 0) {
-      alert(`Evidence-Grounded Assistant: Successfully drafted ${draftedCount} section(s) with 'AI Suggested' status for researcher review.`);
-    }
+    const summary=summarizeOperationBatch(sections.map(()=>"Not Configured"));
+    setIsExpanding(false);setDraftState(summary.state);setDraftNotice(`Demo batch unavailable: ${summary.processed} of ${summary.eligible} requested sections generated; ${summary.held} held. No model calls, generated prose or manuscript changes.`);
   };
 
   // Literature Evidence & Statistical Findings Modal and Selection States
@@ -611,6 +475,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
           </div>
         </div>
 
+        <OperationFeedback busy={isExpanding} notice={draftNotice} state={draftState}/>
         {/* Deep Context Indicators & Controls */}
         <div className="bg-stone-50/80 p-3.5 rounded-xl border border-stone-200/80 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center space-x-4">
@@ -1786,7 +1651,7 @@ const DemoWritingStudioView: React.FC<WritingStudioViewProps> = ({
           evidenceRecordIds={sectionApprovalModalConfig.section.citationIds}
           onConfirmApproval={(reason, evidenceRecordIds) => {
             if (sectionApprovalModalConfig.section) {
-              executeSectionTransition(
+              return executeSectionTransition(
                 sectionApprovalModalConfig.section,
                 sectionApprovalModalConfig.targetState,
                 reason,

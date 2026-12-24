@@ -1,7 +1,8 @@
+import {OperationFeedback} from "../OperationFeedback";
+import {summarizeOperationBatch,type OperationState} from "../../lib/operationState";
 import React, { useState } from "react";
 import { ReviewerComment, ProjectState, AiLedgerEvent } from "../../types";
 import { Users, CheckCircle2, AlertTriangle, Sparkles, X, Check, ShieldAlert, Sliders } from "lucide-react";
-import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
 import { useAuth } from "../../context/AuthContext";
 
 interface PeerReviewViewProps {
@@ -29,6 +30,7 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
   const [comments, setComments] = useState<ReviewerComment[]>(initialComments || []);
   const [isRunning, setIsRunning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeState,setNoticeState]=useState<OperationState>("Pending");
 
   // Configuration state for each reviewer agent
   const [configuredReviewers, setConfiguredReviewers] = useState<Record<string, boolean>>({
@@ -48,104 +50,11 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
   };
 
   const handleRunSeparatePeerReviews = async () => {
-    setIsRunning(true);
-    setNotice(null);
-
-    const activeRoles = REVIEWER_ROLES.filter((r) => configuredReviewers[r]);
-
-    if (activeRoles.length === 0) {
-      setNotice("All reviewer agents are set to Unconfigured. Enable at least one reviewer agent to execute peer review.");
-      setIsRunning(false);
-      return;
-    }
-
-    const newCommentsList: ReviewerComment[] = [];
-
-    for (const role of REVIEWER_ROLES) {
-      if (!configuredReviewers[role]) {
-        // Requirement 10: If a reviewer is not configured, display Unavailable rather than a fixed comment
-        newCommentsList.push({
-          id: `unavail-${role}-${Date.now()}`,
-          agentRole: role,
-          severity: "Minor Concern",
-          manuscriptSection: "General Manuscript",
-          commentText: `Unavailable: Reviewer agent '${role}' is unconfigured. Enable agent in configuration settings to generate review.`,
-          suggestedAction: "Configure reviewer agent parameters.",
-          status: "Pending",
-          timestamp: new Date().toISOString(),
-          isUnavailable: true,
-        } as any);
-        continue;
-      }
-
-      try {
-        const res = await authenticatedProjectFetch("/api/gemini/peer-review", project?.id || "", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            reviewerRole: role,
-            sections: project?.sections || [],
-            sources: project?.sources || [],
-            analysisOutputs: project?.analysisOutputs || [],
-          }),
-        });
-
-        const data = await res.json();
-
-        if (!res.ok || data.status === "failed" || data.unavailable) {
-          newCommentsList.push({
-            id: `unavail-${role}-${Date.now()}`,
-            agentRole: role,
-            severity: "Minor Concern",
-            manuscriptSection: "General Manuscript",
-            commentText: `Unavailable: Reviewer agent '${role}' call failed or backend endpoint unavailable (${data.error || "Execution failed"}).`,
-            suggestedAction: "Check server API key or network connection.",
-            status: "Pending",
-            timestamp: new Date().toISOString(),
-            isUnavailable: true,
-          } as any);
-          continue;
-        }
-
-        const roleComments = data.comments || [];
-        roleComments.forEach((cm: any, idx: number) => {
-          newCommentsList.push({
-            id: `rev-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
-            agentRole: cm.agentRole || role,
-            severity: cm.severity || "Recommendation",
-            manuscriptSection: cm.manuscriptSection || "Introduction",
-            commentText: cm.commentText || "Reviewer comment unavailable — researcher review required.",
-            suggestedAction: cm.suggestedAction || "Researcher review required.",
-            status: "AI Suggested" as any,
-            timestamp: new Date().toISOString(),
-            aiModel: typeof data.aiGateway?.model === "string" ? data.aiGateway.model : undefined,
-            aiPromptVersion: typeof data.aiGateway?.promptVersion === "string" ? data.aiGateway.promptVersion : undefined,
-          });
-        });
-      } catch (err: any) {
-        newCommentsList.push({
-          id: `unavail-${role}-${Date.now()}`,
-          agentRole: role,
-          severity: "Minor Concern",
-          manuscriptSection: "General Manuscript",
-          commentText: `Unavailable: Reviewer agent '${role}' failed (${err.message}).`,
-          suggestedAction: "Ensure Gemini server endpoint is active.",
-          status: "Pending",
-          timestamp: new Date().toISOString(),
-          isUnavailable: true,
-        } as any);
-      }
-    }
-
-    setComments(newCommentsList);
-    setIsRunning(false);
-
-    if (onUpdateProject && project) {
-      onUpdateProject({
-        ...project,
-        reviewerComments: newCommentsList,
-      });
-    }
+    // UI toggles describe the demonstration, not provider availability. The
+    // legacy freeform review route is disabled; never create fake reviewer comments.
+    const roles=REVIEWER_ROLES.filter(r=>configuredReviewers[r]);
+    const summary=summarizeOperationBatch(roles.map(()=>"Not Configured"));
+    setIsRunning(false);setNoticeState(roles.length?summary.state:"Not Configured");setNotice(`Demo reviewer execution unavailable: ${summary.processed} of ${summary.eligible} selected roles executed. Existing synthetic comments unchanged. Use the governed independent specialist review in a saved project.`);
   };
 
   const handleDecisionOnComment = (commentId: string, decision: "Accepted" | "Rejected") => {
@@ -202,7 +111,7 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
             6 Separate Schema-Validated Reviewer Agents
           </h2>
           <p className="text-xs text-zinc-400 mt-1">
-            Real separate schema-validated API calls for Methodology, Statistical, Subject-Matter, Editor, Citation, and Language reviewers.
+            Synthetic reviewer examples only. Legacy AI reviewer execution is unavailable; configuration toggles do not establish provider access.
           </p>
         </div>
 
@@ -216,21 +125,16 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
         </button>
       </div>
 
-      {notice && (
-        <div className="bg-amber-950/40 border border-amber-500/40 text-amber-300 p-4 rounded-2xl text-xs font-semibold flex items-center space-x-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-          <span>{notice}</span>
-        </div>
-      )}
+      <OperationFeedback busy={isRunning} notice={notice||undefined} state={noticeState}/>
 
       {/* Reviewer Agent Configuration & Availability Grid */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center space-x-1.5">
             <Sliders className="w-4 h-4 text-indigo-400" />
-            <span>Reviewer Agent Configuration Status</span>
+            <span>Demo reviewer selection (provider unavailable)</span>
           </span>
-          <span className="text-[11px] text-zinc-500">Unconfigured agents display "Unavailable" during review runs</span>
+          <span className="text-[11px] text-zinc-500">Selections are illustrative; every real reviewer endpoint is unavailable.</span>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center text-xs">
@@ -258,7 +162,7 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
                         : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
                     }`}
                   >
-                    {isConfigured ? "Configured" : "Unavailable"}
+                    {isConfigured ? "Selected demo role" : "Not selected"}
                   </span>
                 </div>
               </div>
@@ -270,7 +174,7 @@ export const PeerReviewView: React.FC<PeerReviewViewProps> = ({
       {/* Actionable Reviewer Reports */}
       <div className="space-y-3">
         <h3 className="font-bold text-base text-white flex items-center justify-between">
-          <span>Schema-Validated Reviewer Reports ({comments.length})</span>
+          <span>Existing synthetic reviewer examples ({comments.length})</span>
           <span className="text-xs text-amber-400 font-mono">Status: AI Suggested (Proposals require author decision)</span>
         </h3>
 
