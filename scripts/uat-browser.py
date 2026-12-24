@@ -112,6 +112,28 @@ def verify_review_archive(path,mode,selected=False):
         check("actual "+mode+" archive review PDF independently parsed, all six reviewed sections and citations, readable bounds",pdf_pages>0)
         # All exact reviewed section text is independently checked in Word XML, not just its ZIP signature.
         exact_sections=ET.fromstring(archive.read("manuscript-REVIEW-ONLY.xml")).findall(".//p[@content-type='reviewed-section-text']")
+        assert manifest["schemaVersion"]==2
+        assert len(manifest["selectedSections"])==len(exact_sections)==6
+        ledger=[]
+        for sec,para in zip(manifest["selectedSections"],exact_sections):
+            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==1
+            assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
+            raw=(para.text or "").encode("utf-16-le")
+            ids=set()
+            for r in n["records"]:
+                assert r["id"] not in ids;ids.add(r["id"])
+                assert raw[r["start"]*2:r["end"]*2].decode("utf-16-le")==r["rawToken"]
+                assert r["value"]==r["normalizedValue"] and r["sourceId"] and r["receiptDigest"] and r["unit"] and r["createdAt"]
+                if r["sourceType"]=="ADMINISTRATIVE":assert r["value"] is None
+                if r["sourceType"] in ("RESEARCHER_PROTOCOL","REVIEWED_DRAFT_EXCERPT","UNCLASSIFIED"):assert r["verificationState"]=="Unverified"
+                if r["sourceType"]=="ANALYSIS_OUTPUT":assert any(x.get("analysisId")==r["analysisRunId"] and x.get("datasetHash")==r["datasetHash"] and x.get("resultHash")==r["receiptDigest"] for x in sec["evidenceLinks"])
+            ledger.extend(n["records"])
+        if mode=="quantitative":
+            assert any(r["value"]==12 and r["sourceType"]=="VERIFIED_SOURCE" and r["evidencePassageId"] for r in ledger)
+            assert any(r["sourceType"]=="ANALYSIS_OUTPUT" for r in ledger)
+        if mode=="systematic":assert any(r["sourceType"]=="SYSTEMATIC_FLOW" for r in ledger)
+        assert "exactPassage" not in json.dumps(manifest)
+        check("actual "+mode+" six-section numeric ledger exact byte-offset context and immutable reviewed receipt binding",True)
         norm=lambda v:" ".join(v.split())
         assert len(exact_sections)==6 and all(norm(p.text or "") in norm(text) for p in exact_sections)
         assert all(s["textSha256"] in text and s["textSha256"] in tex for s in manifest["selectedSections"])
