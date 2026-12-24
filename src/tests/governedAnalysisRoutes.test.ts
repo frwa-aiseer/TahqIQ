@@ -169,3 +169,51 @@ it("R06 permits owner-only local private Results review package without exportin
  const exported=await exportPublicationPackage(f.ctx,{packageId:p.package.id,packageDigest:p.packageDigest});expect(exported.files).toHaveLength(2);expect(JSON.stringify(exported)).not.toContain(f.body.csv);expect(JSON.stringify(exported)).not.toContain("replicateDifferences");
  await expect(exportPublicationPackage({...f.ctx,actor:{...f.ctx.actor,role:"Co-author"}},{packageId:p.package.id,packageDigest:p.packageDigest})).rejects.toThrow(/owner/);
 });
+
+import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft,resolvePublicationMethodsDraft} from "../server/governedMethodsRoutes";
+import {createBlankMethodologyFields} from "../lib/methodologyWorkspace";
+describe("exact reviewed Methods drafts",()=>{
+ async function ready(){
+  const f=fixture(),p=f.store.docs.get("projects/p1");
+  p.version=1;p.sections=[{id:"methods",title:"Methods",order:1,version:1,status:"Not started"}];
+  p.researchQuestions=[{id:"rq",question:"Compare supplied input groups?",isApproved:true,approvalDate:"2026-01-01",approvedByUid:"owner"}];
+  p.methodologyWorkspace={sourceMode:"Researcher Entered",reviewState:"Researcher Approved",researcherApproval:{approvedByUid:"owner",approvedAt:"2026-01-01"},fields:{...createBlankMethodologyFields(),design:"Planned synthetic group comparison",populationOrDataSource:"Supplied synthetic input fixture",analysisPlan:"Planned independent comparison"}};
+  p.analysisPlans[0].researchQuestionId="rq";p.analysisPlans[0].assumptions=["Independent groups"];
+  const a=await f.propose();await approveAnalysis(f.ctx,{id:a.id,datasetHash:a.datasetHash,planHash:a.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Exact synthetic plan reviewed."});
+  const ex=await executeAnalysis(f.ctx,{id:a.id});await reviewAnalysis(f.ctx,{id:a.id,resultHash:ex.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Synthetic fixture computation reviewed."});
+  const ids={sectionId:"methods",questionId:"rq",analysisId:a.id},preview=await previewMethods(f.ctx,ids);
+  const body={...ids,inputDigest:preview.inputDigest,confirmedExactInputs:true,confirmedReportedNotPerformed:true,rationale:"Exact reported protocol reviewed.",draftKey:"methods-key-1",parentDraftId:null,expectedVersion:1,expectedRevision:0};
+  return {...f,a,ids,preview,body};
+ }
+ it("preserves planned protocol, synthetic local computation, exact links, no raw CSV/results; separate review and package",async()=>{
+  const f=await ready();expect(f.preview.assembly.text).toContain("not independently verified as performed");expect(f.preview.assembly.text).toContain("Synthetic input only");expect(f.preview.assembly.text).toContain("Researcher input required");expect(JSON.stringify(f.preview)).not.toContain("score,group");expect(JSON.stringify(f.preview)).not.toContain("numericResults");
+  const d=await createMethodsDraft(f.ctx,f.body);
+  await expect(f.store.transaction(tx=>resolvePublicationMethodsDraft(f.ctx,tx,d.draft.id,d.draftDigest))).rejects.toThrow(/reviewed/);
+  const r={draftId:d.draft.id,draftDigest:d.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Separately reviewed exact Methods and limits.",expectedVersion:1,expectedRevision:0};
+  expect((await reviewMethodsDraft(f.ctx,r)).review.publicationReady).toBe(false);
+  expect((await f.store.transaction(tx=>resolvePublicationMethodsDraft(f.ctx,tx,d.draft.id,d.draftDigest))).draft.id).toBe(d.draft.id);
+  expect((await createMethodsDraft(f.ctx,f.body)).replayed).toBe(true);
+  const pkg=await createPublicationPackage(f.ctx,{packageKey:"methods-package",selections:[{sectionId:"methods",kind:"Methods",draftId:d.draft.id,draftDigest:d.draftDigest}],profileId:null,confirmedDraftOnly:true,expectedVersion:1,expectedRevision:0});
+  expect(pkg.package.manifest.publicationReady).toBe(false);expect(pkg.package.manifest.selectedSections[0].kind).toBe("Methods");expect(pkg.package.markdown).toContain("Researcher-reported protocol");expect(JSON.stringify(pkg.package)).not.toContain("score,group");
+ });
+ it("denies forged exact digest, extra content, other role, absent question approval and changed methodology",async()=>{
+  const f=await ready();await expect(createMethodsDraft(f.ctx,{...f.body,inputDigest:"a".repeat(64)})).rejects.toThrow(/digest/);
+  await expect(createMethodsDraft(f.ctx,{...f.body,text:"Invented participants"})).rejects.toThrow(/confirmation/);
+  await expect(previewMethods({...f.ctx,actor:{...f.ctx.actor,role:"Viewer"}},f.ids)).rejects.toThrow(/owner/);
+  const d=await createMethodsDraft(f.ctx,f.body);
+  f.store.docs.get("projects/p1").methodologyWorkspace.fields.design="Changed plan";
+  expect((await inspectMethodsDraft(f.ctx,{draftId:d.draft.id})).current).toBe(false);
+  f.store.docs.get("projects/p1").researchQuestions[0].isApproved=false;
+  await expect(previewMethods(f.ctx,f.ids)).rejects.toThrow(/question/);
+ });
+ it("requires current analysis before draft/review and new revision points to latest",async()=>{
+  const f=await ready(),d=await createMethodsDraft(f.ctx,f.body);
+  await reviewMethodsDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest,confirmedExactDraft:true,decision:"Hold",rationale:"Prepare separate revised draft.",expectedVersion:1,expectedRevision:0});
+  const second=await createMethodsDraft(f.ctx,{...f.body,draftKey:"methods-key-2",parentDraftId:d.draft.id});
+  expect((await inspectMethodsDraft(f.ctx,{draftId:d.draft.id})).current).toBe(false);
+  expect(second.draft.parentDraftId).toBe(d.draft.id);
+  await revokeAnalysis(f.ctx,{id:f.a.id,rationale:"Withdraw prior analysis."});
+  expect((await inspectMethodsDraft(f.ctx,{draftId:second.draft.id})).current).toBe(false);
+  await expect(reviewMethodsDraft(f.ctx,{draftId:second.draft.id,draftDigest:second.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Should not approve revoked input.",expectedVersion:1,expectedRevision:0})).rejects.toThrow(/approval/);
+ });
+});

@@ -1,3 +1,4 @@
+import {resolvePublicationMethodsDraft} from "./governedMethodsRoutes";
 import {createHash} from "node:crypto";
 import type {ProjectState,ManuscriptSection,VersionedRequirementRecord,OutletRequirementField} from "../types";
 import {OUTLET_REQUIREMENT_FIELDS,OUTLET_REQUIREMENT_LABELS,validateOutletRequirement} from "../lib/outletRequirements";
@@ -91,7 +92,7 @@ export async function listPublicationSections(ctx:Context,body:unknown){
  return {status:"ok",projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,sections};
  });
 }
-type Selection={sectionId:string;kind:"Literature"|"Results";draftId:string;draftDigest:string};
+type Selection={sectionId:string;kind:"Literature"|"Results"|"Methods";draftId:string;draftDigest:string};
 type Blocker={key:string;status:"Hold"|"Needs review";detail:string;action:string};
 type SafeSection={sectionId:string;title:string;order:number;kind:Selection["kind"];draftId:string;draftDigest:string;reviewDigest:string;textSha256:string;wordCount:number;citations:unknown[];evidenceLinks:unknown[];limitations:string[]};
 function md(s:string){
@@ -113,6 +114,11 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    const citations=d.citations.map(c=>({...c})),evidenceLinks=d.spans.map(span=>({sentenceId:span.sentenceId,start:span.start,end:span.end,claimId:span.claimId,claimDigest:span.claimDigest,claimProposalId:span.claimProposalId,citationLabels:span.citationLabels,directEvidence:span.directEvidence.map(safeEvidence),contextEvidence:span.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}));
    sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped literature citations\n\n`+d.citations.map(c=>`- ${md("["+c.label+"]")} ${md(c.authors.join(", "))} (${c.year??"year unavailable"}). ${md(c.title)}. ${md(c.venue)}. DOI: ${md(c.doi)}`).join("\n")+"\n\n");
+  }else if(selection.kind==="Methods"){
+   const {draft:d,draftDigest,reviewDigest}=await resolvePublicationMethodsDraft(ctx,tx,selection.draftId,selection.draftDigest);
+   if(d.assembly.sectionId!==s.id)return fail("Selected Methods draft belongs to a different section.");
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Methods",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations});
+   markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`);
   }else{
    const {draft:d,draftDigest,reviewDigest}=await resolvePublicationResultDraft(ctx,tx,selection.draftId,selection.draftDigest);
    if(d.sectionId!==s.id)return fail("Selected Results draft belongs to a different section.");
@@ -165,7 +171,7 @@ async function readPackageReview(ctx:Context,tx:WorkflowTransaction,pkg:Package)
  return r;
 }
 export async function createPublicationPackage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
- if(!exact(body,["packageKey","selections","profileId","confirmedDraftOnly","expectedVersion","expectedRevision"])||typeof body.packageKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.packageKey)||!Array.isArray(body.selections)||body.selections.length<1||body.selections.length>12||body.selections.some(s=>!exact(s,["sectionId","kind","draftId","draftDigest"])||!bounded(s.sectionId)||!["Literature","Results"].includes(String(s.kind))||typeof s.draftId!=="string"||! /^(draft|resultdraft)-[a-f0-9]{48}$/.test(s.draftId)||typeof s.draftDigest!=="string"||!shaPattern.test(s.draftDigest))||new Set(body.selections.map(s=>(s as Selection).sectionId)).size!==body.selections.length||!(body.profileId===null||typeof body.profileId==="string"&&outletPattern.test(body.profileId))||body.confirmedDraftOnly!==true)return fail("Select 1–12 distinct latest draft receipts and explicit draft-only confirmation.","INVALID_OPERATION_REQUEST");
+ if(!exact(body,["packageKey","selections","profileId","confirmedDraftOnly","expectedVersion","expectedRevision"])||typeof body.packageKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.packageKey)||!Array.isArray(body.selections)||body.selections.length<1||body.selections.length>12||body.selections.some(s=>!exact(s,["sectionId","kind","draftId","draftDigest"])||!bounded(s.sectionId)||!["Literature","Results","Methods"].includes(String(s.kind))||typeof s.draftId!=="string"||! /^(draft|resultdraft|methoddraft)-[a-f0-9]{48}$/.test(s.draftId)||typeof s.draftDigest!=="string"||!shaPattern.test(s.draftDigest))||new Set(body.selections.map(s=>(s as Selection).sectionId)).size!==body.selections.length||!(body.profileId===null||typeof body.profileId==="string"&&outletPattern.test(body.profileId))||body.confirmedDraftOnly!==true)return fail("Select 1–12 distinct latest draft receipts and explicit draft-only confirmation.","INVALID_OPERATION_REQUEST");
  const id="reviewpackage-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.packageKey}).slice(0,48),timestamp=now(),requestDigest=digest({selections:body.selections,profileId:body.profileId});
  return requireStore(ctx).transaction(async tx=>{
  const p=await project(ctx,tx),path=packagePath(ctx,id),old=await tx.get(path);

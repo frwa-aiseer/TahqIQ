@@ -628,6 +628,7 @@ function draftingSection(project:ProjectState,id:string){
  if(sections.length!==1||!boundedId(sections[0].title)||sections[0].state==="Locked"||sections[0].status==="Approved"||sections[0].isDemo||sections[0].isSynthetic)return error("Exact unlocked manuscript section required.");
  const section=sections[0];
  if(/\bresults?\b/i.test(section.title))return error("Empirical Results drafting requires separately governed analysis-to-manuscript approval; not enabled here.");
+ if(/^(methods|materials and methods|methodology)$/i.test(section.title.trim()))return error("Methods requires separately governed protocol and analysis approval; use Methods workflow.");
  return section;
 }
 async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:ProjectState,id:string,sectionTitle:string,timestamp:string){

@@ -12,7 +12,7 @@ export function GovernedWritingView({projectId,ownerUid,actorUid,publicProject,s
  const selected=sections.find(s=>s.id===sectionId),normalize=(x:string)=>x.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
  const sectionClaims=claims.filter(c=>selected&&normalize(c.manuscriptSection)===normalize(selected.title));
  const available=sectionClaims.filter(c=>c.governedApproval&&c.state==="Verified"&&c.verificationStatus==="Verified"&&c.isResearcherApproved&&c.claimType!=="Researcher result"&&!c.isDemo&&!c.isSynthetic);
- const sectionAllowed=!!selected&&selected.state!=="Locked"&&selected.status!=="Approved"&&!selected.isDemo&&!selected.isSynthetic&&!/\bresults?\b/i.test(selected.title);
+ const sectionAllowed=!!selected&&selected.state!=="Locked"&&selected.status!=="Approved"&&!selected.isDemo&&!selected.isSynthetic&&!/\bresults?\b/i.test(selected.title)&&!/^(methods|materials and methods|methodology)$/i.test(selected.title.trim());
  const run=async(fn:()=>Promise<void>)=>{if(!enabled||lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Operation failed safely.");}finally{setBusy(false);lock.current=false;}};
  const call=async(route:string,body:Record<string,unknown>)=>{const r=await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/manuscript/${route}`,projectId,{method:"POST",body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||"Server refused operation.");return d;};
  const reset=()=>{setDraft(null);setCritique(null);setDigest("");setReview(null);setCurrent(true);setChecked(false);setReason("");setConfirmed(false);key.current=null;};
@@ -29,7 +29,7 @@ export function GovernedWritingView({projectId,ownerUid,actorUid,publicProject,s
  {!draft?<div className="space-y-3">
  {parentId&&<p className="text-sm break-all">Revising immutable parent: {parentId}</p>}
  <label className="text-sm">Manuscript section<select className={field} disabled={!!parentId} value={sectionId} onChange={e=>{setSectionId(e.target.value);setClaimIds([]);setConfirmed(false);key.current=null;}}><option value="">Choose existing section</option>{sections.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
- {!sectionAllowed&&selected&&<p className="text-sm text-amber-800">Section not available in literature drafting: locked/approved, demo, or empirical Results (use the separate Results draft workflow).</p>}
+ {!sectionAllowed&&selected&&<p className="text-sm text-amber-800">Section not available in literature drafting: locked/approved, demo, or Methods/empirical Results (use their separate evidence draft workflows).</p>}
  {sectionAllowed&&<><h3 className="font-semibold">Select 1–8 approved claims, in intended paragraph order</h3><p className="text-xs">Only currently verified claims may be used. Server rechecks direct support, exact passage, registry freshness and reported conflicts. Unselected/missing evidence remains unresolved.</p>
  {!available.length&&<p className="text-sm text-amber-800">Missing evidence: no governed approved literature claims for this section. Use Claims & evidence review first.</p>}
  {sectionClaims.length>available.length&&<p className="text-xs text-amber-800">{sectionClaims.length-available.length} unsupported, legacy or empirical claim(s) excluded.</p>}

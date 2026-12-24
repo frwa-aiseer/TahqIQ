@@ -10,6 +10,7 @@ import {createHash} from "node:crypto";
 import {getFirestore} from "firebase-admin/firestore";
 import {startServer} from "../server";
 import {assertLocalEmulatorEnvironment} from "../src/server/localEmulatorPolicy";
+import {createBlankMethodologyFields} from "../src/lib/methodologyWorkspace";
 import {createEmptyProject} from "../src/data/demoProject";
 import {AiGateway,type AiProvider} from "../src/server/aiGateway";
 import {AiBudgetGuard,InMemoryAiBudgetStore} from "../src/server/aiBudgetGuard";
@@ -24,7 +25,7 @@ for(const u of [owner,other]){await auth.createUser(u);}
 const projectIds=["uat-owner-project","uat-other-project"];
 for(const [index,u] of [owner,other].entries()){
  const base=createEmptyProject({title:index===0?"UAT Owner Synthetic Research":"UAT Other Synthetic Research",discipline:"Agronomy",projectType:"Original quantitative research"});
- const p={...base,id:projectIds[index],ownerUid:u.uid,organizationId:"org-example-invalid",members:{[u.uid]:"Owner"},memberList:[{uid:u.uid,email:u.email,displayName:u.displayName,role:"Owner",joinedAt:new Date().toISOString()}],version:1,userRole:"Owner",dataSensitivity:"Public",submissionState:"Draft",researchQuestions:[{id:"rq-uat",question:"What is the crop response to irrigation?",type:"Primary",isApproved:true,approvalDate:"2026-01-01T00:00:00Z",dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}],analysisPlans:[{id:"plan-uat",title:"UAT synthetic Welch",researchQuestionId:"rq-uat",outcomeVariable:"score",predictorVariables:["group"],statisticalMethod:"independent-t",assumptions:["Independent groups"],effectSizeMeasure:"Difference of means",significanceThreshold:.05,missingDataStrategy:"Complete cases",status:"Draft",isPreregistered:false}]};
+ const p={...base,id:projectIds[index],ownerUid:u.uid,organizationId:"org-example-invalid",members:{[u.uid]:"Owner"},memberList:[{uid:u.uid,email:u.email,displayName:u.displayName,role:"Owner",joinedAt:new Date().toISOString()}],version:1,userRole:"Owner",dataSensitivity:"Public",submissionState:"Draft",researchQuestions:[{id:"rq-uat",question:"What is the crop response to irrigation?",type:"Primary",isApproved:true,approvalDate:"2026-01-01T00:00:00Z",approvedByUid:u.uid,dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}],methodologyWorkspace:{sourceMode:"Researcher Entered",reviewState:"Researcher Approved",researcherApproval:{approvedByUid:u.uid,approvedAt:"2026-01-01T00:00:00Z"},updatedAt:"2026-01-01T00:00:00Z",fields:{...createBlankMethodologyFields(),design:"Planned synthetic group comparison",populationOrDataSource:"Synthetic fixture inputs",analysisPlan:"Planned independent comparison"}},analysisPlans:[{id:"plan-uat",title:"UAT synthetic Welch",researchQuestionId:"rq-uat",outcomeVariable:"score",predictorVariables:["group"],statisticalMethod:"independent-t",assumptions:["Independent groups"],effectSizeMeasure:"Difference of means",significanceThreshold:.05,missingDataStrategy:"Complete cases",status:"Draft",isPreregistered:false}]};
  await db.doc("projects/"+p.id).set(JSON.parse(JSON.stringify(p)));
 }
 const bucket=getStorage(app).bucket("demo-tehqiq.appspot.com");

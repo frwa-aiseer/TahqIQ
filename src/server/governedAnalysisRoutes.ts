@@ -336,3 +336,9 @@ export async function resolvePublicationResultDraft(ctx:Context,tx:WorkflowTrans
  await currentResultDraft(ctx,tx,p,d);
  return {draft:d,draftDigest:expectedDigest,reviewDigest:digest(review),head};
 }
+
+/** Exact reviewed execution evidence for Methods, never raw observations or numerical outcomes. */
+export async function resolveMethodsAnalysis(ctx:Context,tx:WorkflowTransaction,id:string){
+ const b=await exactReviewedAnalysis(ctx,tx,idFrom(id)),r=b.r;
+ return {analysisId:r.id,questionId:r.plan.researchQuestionId,planId:r.plan.id,planHash:r.planHash,datasetHash:r.datasetHash,algorithmVersion:r.version,dataKind:r.dataKind,method:String(b.result.method),outcome:r.plan.outcomeVariable,group:r.plan.predictorVariables[0],assumptions:Array.isArray(r.plan.assumptions)?r.plan.assumptions:[],alpha:r.plan.significanceThreshold,missingDataStrategy:r.plan.missingDataStrategy,parameters:b.result.parameters,resultHash:b.resultHash,inputApprovalDigest:b.inputApprovalDigest,reviewDigest:b.reviewDigest,software:b.result.software};
+}
