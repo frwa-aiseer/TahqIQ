@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright, expect
 OUT=pathlib.Path(os.environ.get("TEHQIQ_UAT_OUTPUT","/tmp/ilmora-uat-local"))
 OUT.mkdir(parents=True,exist_ok=True)
 BASE="http://127.0.0.1:3000"
-OWNER="uat-owner-project"; OTHER="uat-other-project"
+OWNER="uat-owner-project"; OTHER="uat-other-project"; REVIEW="uat-review-project"
 blocked=[]; ledger=[]
 def check(label,condition):
     assert condition,label
@@ -94,7 +94,7 @@ with sync_playwright() as pw:
         signin(b,"uat-other@example.invalid","UAT Other Synthetic Research")
         # Project list and SDK read are genuinely protected by Firestore rules.
         other_list=b.evaluate("""async()=>{const {getUserProjects,getProjectById}=await import('/src/lib/projectService.ts');const {getFirebaseServices}=await import('/src/lib/firebase.ts');const u=getFirebaseServices().auth.currentUser;return {ids:(await getUserProjects(u.uid)).map(p=>p.id),owner:await getProjectById('uat-owner-project',true)};}""")
-        check("other account can list only own project and cannot read owner project",other_list["ids"]==[OTHER] and other_list["owner"] is None)
+        check("other account lists own and explicitly assigned review project only and cannot read owner project",set(other_list["ids"])=={OTHER,REVIEW} and other_list["owner"] is None)
         api(b,OWNER,"publication/sections",{},403);api(a,OTHER,"publication/sections",{},403)
         check("two distinct authenticated HTTP users denied cross-project operations",True)
         base="agents/literature-retrieval"
@@ -599,6 +599,57 @@ with sync_playwright() as pw:
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)
         check("actual revoked package blocks scoped independent reviewer access",True)
+        # Actual systematic review: two provider fixture, immutable dedup cohort, two authenticated reviewers.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(a,"UAT Systematic Synthetic Review")
+        proposal=api(a,REVIEW,base+"/propose",{"researchQuestionId":"rq-review","expectedQuestionText":"What is the synthetic review screening process?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref","OpenAlex"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-systematic-001","confirmedPublicModelProcessing":True})
+        review_op=proposal["orchestration"]["operationId"]
+        api(a,REVIEW,base+"/approve",{"proposalOperationId":review_op,"proposalId":proposal["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Synthetic exact review search approved"})
+        retrieved=api(a,REVIEW,base,{"proposalOperationId":review_op})
+        check("actual systematic two-provider synthetic retrieval",retrieved["status"]=="Completed" and len(retrieved["result"]["records"])==4)
+        a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        sr=a.get_by_role("region",name="Governed systematic review");expect(sr).to_be_visible(timeout=30000)
+        sr.get_by_text("Create or revise screening cohort").click()
+        sr.get_by_label("Completed proposal operation IDs",exact=False).fill(review_op)
+        sr.get_by_label("Independent existing Reviewer").select_option("uat-other-synthetic")
+        sr.get_by_label("Title screening inclusion criterion").fill("Relevant synthetic review title")
+        sr.get_by_label("Title screening exclusion criterion").fill("Unrelated synthetic review title")
+        sr.get_by_label("I reviewed exact bounded search scope",exact=False).check()
+        sr.get_by_role("button",name="Create immutable cohort").click()
+        expect(sr.get_by_text("Recorded flow (not full PRISMA)")).to_be_visible(timeout=30000)
+        review_id=sr.get_by_label("Review cohort ID").input_value()
+        st=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
+        ids=[c["id"] for c in st["receipt"]["candidates"]]
+        check("actual systematic cohort four records deduplicate to three candidates",st["flow"]["duplicatesRemoved"]==1 and len(ids)==3 and st["flow"]["includedStudies"] is None)
+        for n,i in enumerate(ids):
+            sr.get_by_label("Decision "+i).select_option("Advance" if n==0 else "Exclude")
+            sr.get_by_label("Criterion "+i).select_option("criterion-1" if n==0 else "criterion-2")
+            sr.get_by_label("Reason "+i).fill("Owner independently reviewed synthetic metadata")
+        sr.get_by_label("I independently reviewed exact returned",exact=False).check()
+        sr.get_by_role("button",name="Submit independent screening").click()
+        expect(sr.get_by_text("Your immutable screening is recorded.",exact=False)).to_be_visible(timeout=30000)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Systematic Synthetic Review")
+        b.goto(BASE+"/#step-2",wait_until="domcontentloaded");br=b.get_by_role("region",name="Governed systematic review");expect(br).to_be_visible(timeout=30000)
+        br.get_by_label("Review cohort ID").fill(review_id);br.get_by_role("button",name="Inspect current or exact cohort").click()
+        expect(br.get_by_text("Recorded flow (not full PRISMA)")).to_be_visible(timeout=30000)
+        blinded=api(b,REVIEW,"systematic-review/inspect",{"id":review_id})
+        check("actual independent reviewer blind to first decision",blinded["ownDecision"] is None and blinded["comparison"] is None)
+        for n,i in enumerate(ids):
+            br.get_by_label("Decision "+i).select_option("Advance" if n<2 else "Exclude")
+            br.get_by_label("Criterion "+i).select_option("criterion-1" if n<2 else "criterion-2")
+            br.get_by_label("Reason "+i).fill("Reviewer independently reviewed synthetic metadata")
+        br.get_by_label("I independently reviewed exact returned",exact=False).check()
+        br.get_by_role("button",name="Submit independent screening").click()
+        expect(br.get_by_text("Your immutable screening is recorded.",exact=False)).to_be_visible(timeout=30000)
+        api(b,REVIEW,"systematic-review/resolve",{"id":review_id},403)
+        sr.get_by_role("button",name="Inspect current or exact cohort").click()
+        expect(sr.get_by_text("Independent comparison: 2 agreements, 1 requiring resolution")).to_be_visible(timeout=30000)
+        sr.get_by_label("Decision "+ids[1]).select_option("Advance");sr.get_by_label("Criterion "+ids[1]).select_option("criterion-1");sr.get_by_label("Reason "+ids[1]).fill("Owner resolved reviewed discrepancy")
+        sr.get_by_label("I reviewed both independent decisions",exact=False).check();sr.get_by_role("button",name="Finalize title screening").click()
+        expect(sr.get_by_text("Title screening finalized.",exact=False)).to_be_visible(timeout=30000)
+        final=api(a,REVIEW,"systematic-review/inspect",{"id":review_id})
+        check("actual systematic final metadata flow, no invented fulltext inclusion",final["flow"]["independentlyScreened"]==3 and final["flow"]["finalTitleExcluded"]==1 and final["flow"]["eligibleForFullTextAssessment"]==2 and final["flow"]["fullTextAssessed"] is None and final["publicationReady"] is False)
+        api(a,REVIEW,base+"/revoke",{"proposalOperationId":review_op,"reason":"Synthetic review scope withdrawn"})
+        api(b,REVIEW,"systematic-review/inspect",{"id":review_id},403)
         # Real project creation through the second authenticated browser's UI.
         b.get_by_role("button",name="My Projects",exact=True).click()
         b.get_by_role("button",name="Create New Project",exact=True).click()

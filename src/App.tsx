@@ -19,6 +19,7 @@ import { QuestionBuilderView } from "./components/views/QuestionBuilderView";
 import { SourceLibraryView } from "./components/views/SourceLibraryView";
 import { SearchPlannerView } from "./components/views/SearchPlannerView";
 import { GovernedLiteratureView } from "./components/views/GovernedLiteratureView";
+import { GovernedSystematicReviewView } from "./components/views/GovernedSystematicReviewView";
 import { LiteratureScreeningWorkbench } from "./components/views/LiteratureScreeningWorkbench";
 import { DocumentReaderModal } from "./components/views/DocumentReaderModal";
 import { GovernedClaimView } from "./components/views/GovernedClaimView";
@@ -347,7 +348,7 @@ function MainAppContent() {
                   onSaveExecution={handleSaveSearchExecution}
                   onImportSources={handleImportSearchSources}
                 />
-                <LiteratureScreeningWorkbench
+                {project.projectType==="Systematic review"&&!project.isDemoProject?<div key={project.id+":"+(user?.uid||"anonymous")}><GovernedSystematicReviewView projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} reviewerRole={!!user?.uid&&project.members?.[user.uid]==="Reviewer"} reviewers={Object.entries(project.members||{}).filter(([uid,role])=>role==="Reviewer"&&uid!==project.ownerUid).map(([uid])=>({uid,label:project.memberList?.find(m=>m.uid===uid)?.displayName||uid}))} saved={autosaveState==="Saved"}/></div>:<LiteratureScreeningWorkbench
                   projectId={project.id}
                   sources={project.sources}
                   criteria={project.screeningCriteria || []}
@@ -355,7 +356,7 @@ function MainAppContent() {
                   actor={{ uid: user?.uid || "user-local", email: user?.email || "researcher@local" }}
                   onChangeCriteria={(screeningCriteria) => setProject((prev) => ({ ...prev, screeningCriteria }))}
                   onChangeRecords={(literatureScreening) => setProject((prev) => ({ ...prev, literatureScreening }))}
-                />
+                />}
                 <SourceLibraryView
                   sources={project.sources}
                   onAddSource={handleAddSource}

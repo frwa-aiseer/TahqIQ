@@ -1,0 +1,48 @@
+import {describe,it,expect} from "vitest";
+import {createEmptyProject} from "../data/demoProject";
+import {runSearchStrategyAgent} from "../lib/searchStrategyAgent";
+import {approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
+import {createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
+import {digestWorkflowPayload as digest,deriveWorkflowOperationId,type AtomicWorkflowStore,type WorkflowTransaction} from "../server/durableWorkflowOrchestrator";
+class Store implements AtomicWorkflowStore{
+ docs=new Map<string,any>();tail:Promise<unknown>=Promise.resolve();
+ transaction<T>(f:(t:WorkflowTransaction)=>Promise<T>):Promise<T>{const p=this.tail.then(async()=>{const n=structuredClone(this.docs);const v=await f({get:async k=>n.get(k)??null,create:(k,x)=>{if(n.has(k))throw Error("exists");n.set(k,structuredClone(x));},set:(k,x)=>n.set(k,structuredClone(x))});this.docs=n;return v;});this.tail=p.catch(()=>undefined);return p;}
+}
+async function fixture(partial=false,conflict=false){
+ const store=new Store(),projectId="sys",ctx={projectId,actor:{uid:"owner",email:"owner@example.invalid",role:"Owner" as const},store},reviewer={...ctx,actor:{uid:"reviewer",email:"reviewer@example.invalid",role:"Reviewer" as const}},other={...ctx,actor:{uid:"other",email:"other@example.invalid",role:"Reviewer" as const}};
+ const p=createEmptyProject({id:projectId,ownerUid:"owner",members:{owner:"Owner",reviewer:"Reviewer",other:"Reviewer"},dataSensitivity:"Public",discipline:"Agronomy",projectType:"Systematic review",researchQuestions:[{id:"q",question:"Synthetic review scope",type:"Primary",isApproved:true,approvalDate:"2026-01-01",approvedByUid:"owner",dataSensitivity:"Public",hypotheses:[],finerScore:{feasible:4,interesting:4,novel:4,ethical:4,relevant:4,totalScore:20}}]});store.docs.set("projects/sys",p);
+ const proposal=await runSearchStrategyAgent(projectId,{projectId,researchQuestion:"Synthetic review scope",field:"Agronomy",studyType:"Systematic review",existingKeywords:[],providers:["Crossref","OpenAlex"],filters:{maxResultsPerProvider:5}},{attribution:{provider:"synthetic",model:"fixture",promptVersion:"test"},propose:async()=>({concepts:[{concept:"synthetic review",synonyms:[]}],controlledVocabularySuggestions:[],inclusionConcepts:[],exclusionConcepts:[],ambiguities:[]})});
+ const op=deriveWorkflowOperationId({projectId,actorUid:"owner",agentId:"search-planning",idempotencyKey:"systematic-fixture-001"});store.docs.set("workflowOrchestrationProjects/"+digest(projectId)+"/runs/"+digest(op),{projectId,operationId:op,agentId:"search-planning",state:"Completed",approvalState:"Pending Researcher Review",prerequisiteArtifactId:"q",outputArtifactId:proposal.proposalId,outputPayload:proposal,completionDigest:digest({outputArtifactId:proposal.proposalId,outputPayload:proposal})});
+ await approvePersistedLiteraturePlan(ctx,{proposalOperationId:op,proposalId:proposal.proposalId,confirmedReviewed:true,confirmedPublicExternalSearch:true,rationale:"Synthetic reviewed search"});
+ const record=(provider:"Crossref"|"OpenAlex",doi:string,recordId:string,pmid?:string)=>({success:true as const,providerId:provider==="Crossref"?"crossref" as const:"openalex" as const,providerName:provider,providerRecordId:recordId,doi,pmid,title:"Synthetic title "+recordId,year:2024,authors:["Fixture A"],journalOrVenue:"Synthetic journal",retrievedAt:"2026-01-01",identifiers:{doi,pmid}});
+ await executePersistedLiteratureRetrieval(ctx,{proposalOperationId:op},{allowedTools:{Crossref:async()=>({results:[record("Crossref","10.1234/one","a","1"),record("Crossref","10.1234/two","b")]}),OpenAlex:async()=>partial?{results:[],error:{kind:"provider_error",message:"Synthetic unavailable"}}:{results:[record("OpenAlex","10.1234/one","c",conflict?"2":"1"),record("OpenAlex","10.1234/three","d")]}}});
+ const body={proposalOperationIds:[op],reviewerUid:"reviewer",parentId:null,criteria:[{kind:"Include",description:"Relevant review records"},{kind:"Exclude",description:"Unrelated review records"}],confirmedScope:true,confirmedPublicReviewer:true};
+ return {ctx,reviewer,other,store,op,body};
+}
+describe("R14a1 exact durable systematic metadata review",()=>{
+ it("deduplicates exact stable ID, blinds independent decisions, resolves disagreements and reports truthful incomplete flow",async()=>{
+  const f=await fixture();const created=await createSystematicReview(f.ctx,f.body),r=created.receipt;
+  expect(r.candidates).toHaveLength(3);expect(r.candidates.map(c=>c.records.length).sort()).toEqual([1,1,2]);
+  expect((await createSystematicReview(f.ctx,f.body)).replayed).toBe(true);
+  await expect(inspectSystematicReview(f.other,{id:r.id})).rejects.toThrow(/assigned/);
+  const ids=r.candidates.map(c=>c.id),a=ids.map((candidateId,i)=>({candidateId,decision:i===0?"Advance":"Exclude",criterionId:i===0?"criterion-1":"criterion-2",reason:"Owner synthetic exact rationale"}));
+  const b=ids.map((candidateId,i)=>({candidateId,decision:i<2?"Advance":"Exclude",criterionId:i<2?"criterion-1":"criterion-2",reason:"Reviewer synthetic exact rationale"}));
+  await submitSystematicTitleScreen(f.ctx,{id:r.id,snapshotDigest:r.snapshotDigest,decisions:a,confirmedIndependentReview:true});
+  const blind=await inspectSystematicReview(f.reviewer,{id:r.id});expect(blind.ownDecision).toBeNull();expect(blind.comparison).toBeNull();expect(blind.flow.independentlyScreened).toBe(0);
+  await expect(submitSystematicTitleScreen(f.reviewer,{id:r.id,snapshotDigest:"forged",decisions:b,confirmedIndependentReview:true})).rejects.toThrow(/digest/);
+  await submitSystematicTitleScreen(f.reviewer,{id:r.id,snapshotDigest:r.snapshotDigest,decisions:b,confirmedIndependentReview:true});
+  const compared=await inspectSystematicReview(f.ctx,{id:r.id});expect(compared.comparison!.disagreements).toEqual([ids[1]]);expect(compared.flow.finalTitleExcluded).toBeNull();
+  const resolve={id:r.id,ownerDigest:compared.comparison!.ownerDecision.decisionDigest,reviewerDigest:compared.comparison!.reviewerDecision.decisionDigest,resolutions:[{candidateId:ids[1],decision:"Advance",criterionId:"criterion-1",reason:"Reviewed disagreement rationale"}],confirmedResolution:true};
+  await expect(resolveSystematicTitleScreen(f.reviewer,resolve)).rejects.toThrow(/owner/);
+  await resolveSystematicTitleScreen(f.ctx,resolve);
+  const final=await inspectSystematicReview(f.ctx,{id:r.id});expect(final.flow).toMatchObject({normalizedRecordsReturned:4,duplicatesRemoved:1,uniqueCandidates:3,independentlyScreened:3,finalTitleExcluded:1,eligibleForFullTextAssessment:2,fullTextAssessed:null,includedStudies:null,coverageIncomplete:false});
+  expect(final.publicationReady).toBe(false);expect((await currentSystematicReview(f.reviewer,{})).status).toBe("ok");
+  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw public search"});await expect(inspectSystematicReview(f.ctx,{id:r.id})).rejects.toThrow(/revoked/);
+  await revokeSystematicReview(f.ctx,{id:r.id,reason:"Stop this cohort"});
+ });
+ it("preserves provider failure, blocks conflicted identity and unassigned/owner-self reviewer",async()=>{
+  const f=await fixture(true);const r=(await createSystematicReview(f.ctx,f.body)).receipt;const state=await inspectSystematicReview(f.ctx,{id:r.id});expect(state.flow.coverageIncomplete).toBe(true);expect(state.flow.failedProviders[0].provider).toBe("OpenAlex");expect(state.flow.normalizedRecordsReturned).toBe(2);
+  await expect(createSystematicReview(f.ctx,{...f.body,reviewerUid:"owner"})).rejects.toThrow(/distinct/);
+  const c=await fixture(false,true);await expect(createSystematicReview(c.ctx,c.body)).rejects.toThrow(/Conflicting stable/);
+ });
+});

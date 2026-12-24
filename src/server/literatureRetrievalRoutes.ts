@@ -769,3 +769,15 @@ export async function resolvePublicationLiteratureDraft(ctx:Context,tx:WorkflowT
  await verifyDraftCurrent(ctx,tx,p,d,timestamp);
  return {draft:d,draftDigest:expectedDigest,reviewDigest:digest(review),head};
 }
+
+/** Read-only authoritative review input; callers must independently authorize current owner/reviewer scope.
+ * No provider call, import or source verification. Never returns raw full text. */
+export async function resolveSystematicRetrievalSnapshot(ctx:Context,tx:WorkflowTransaction,proposalOperationId:string){
+ const op=operation(proposalOperationId),{project,approval}=await verifyApproval(ctx,tx,op);
+ const retrieval=await readRetrievalRun(ctx,tx,op),raw=await tx.get(`${root(ctx.projectId)}/runs/${digest(op)}`);
+ if(!retrieval?.result||!retrieval.resultDigest||retrieval.state!=="Completed"||!obj(raw)||!boundedId(raw.prerequisiteArtifactId)||project.projectType!=="Systematic review")return error("Exact completed systematic-review retrieval receipt required.");
+ const result=retrieval.result;
+ if(result.records.length>60||new Set(result.records.map(r=>r.sourceId)).size!==result.records.length)return error("Ambiguous returned source IDs or bounded retrieval exceeded.");
+ const records=result.records.map(r=>({sourceId:r.sourceId,provider:r.provider,providerId:r.providerId,providerRecordId:r.providerRecordId??null,title:r.title??null,year:r.year??null,journal:r.journalOrVenue??null,authors:r.authors??[],identifiers:{doi:normalizeDoi(r.doi||"").toLowerCase()||null,pmid:r.pmid?.trim().match(/^\d+$/)?.[0]??null,pmcid:r.pmcid?.trim().toUpperCase().match(/^PMC\d+$/)?.[0]??null,arxiv:normalizeArxivId(r.arxivId||"").toLowerCase()||null},recordDigest:digest(r)}));
+ return {proposalOperationId:op,retrievalOperationId:retrieval.operationId,questionId:raw.prerequisiteArtifactId,questionDigest:approval.questionDigest,planDigest:approval.planDigest,resultDigest:retrieval.resultDigest,status:result.status,providerExecutions:result.searchExecution.providerExecutions.map(x=>({provider:x.provider,status:x.status,reportedNormalizedCount:x.count,errors:x.errors.map(e=>e.slice(0,500)),warnings:x.warnings.map(e=>e.slice(0,500))})),records};
+}
