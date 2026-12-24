@@ -1,3 +1,5 @@
+import {OperationFeedback} from "../OperationFeedback";
+import {safeOperationMessage} from "../../lib/operationState";
 import React, { useState } from "react";
 import {
   DatasetRecord,
@@ -70,6 +72,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
   const [isIngesting, setIsIngesting] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [parsedMessage, setParsedMessage] = useState<string | null>(null);
+  const [parseFailure,setParseFailure]=useState("");
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Selected Dataset for deep inspection/editing
@@ -161,7 +164,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
     if (!file || !project || !onUpdateProject) return;
 
     setIsIngesting(true);
-    setParsedMessage(null);
+    setParsedMessage(null);setParseFailure("");
 
     try {
       const buffer = await file.arrayBuffer();
@@ -182,14 +185,14 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
       setSelectedDatasetId(newDataset.id);
       setIsIngesting(false);
       setParsedMessage(
-        `Successfully ingested '${file.name}' (${newDataset.recordCount} records, ${newDataset.variableCount} variables). SHA-256: ${newDataset.fileHash.slice(
+        `Parsed '${file.name}' (${newDataset.recordCount} records, ${newDataset.variableCount} variables). SHA-256: ${newDataset.fileHash.slice(
           0,
           12
         )}...`
       );
     } catch (err: any) {
       setIsIngesting(false);
-      alert(`Dataset Ingestion Failed: ${err.message}`);
+      setParseFailure(safeOperationMessage(err,"Dataset ingestion failed. No dataset added."));
     }
   };
 
@@ -471,17 +474,7 @@ export const DataLabView: React.FC<DataLabViewProps> = ({
         </div>
       )}
 
-      {parsedMessage && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="font-semibold">{parsedMessage}</span>
-          </div>
-          <button onClick={() => setParsedMessage(null)} className="font-bold underline text-[11px] shrink-0">
-            Dismiss
-          </button>
-        </div>
-      )}
+      <OperationFeedback busy={isIngesting} error={parseFailure} notice={parsedMessage||undefined} state="Needs Review"/>
 
       {/* Datasets Selector & State Bar */}
       {datasets.length > 0 && (

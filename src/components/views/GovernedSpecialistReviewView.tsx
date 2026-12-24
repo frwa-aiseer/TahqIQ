@@ -1,3 +1,5 @@
+import { OperationFeedback } from "../OperationFeedback";
+import { readOperationResponse, safeOperationMessage } from "../../lib/operationState";
 import {useRef,useState} from "react";
 import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
 type Props={projectId:string;ownerUid?:string;actorUid?:string;reviewerRole:boolean;saved:boolean;reviewers:{uid:string;email:string;displayName?:string}[]};
@@ -9,8 +11,8 @@ export function GovernedSpecialistReviewView({projectId,ownerUid,actorUid,review
  const [id,setId]=useState(""),[pkgId,setPkgId]=useState(""),[reviewerUid,setReviewerUid]=useState(""),[prior,setPrior]=useState(""),[disclosure,setDisclosure]=useState(false),[assignmentReason,setAssignmentReason]=useState("");
  const [data,setData]=useState<any>(null),[checks,setChecks]=useState<Record<string,{sectionId:string;provenanceDigest:string;decision:string;comment:string}>>({}),[responses,setResponses]=useState<Record<string,{action:string;comment:string}>>({}),[reviewConfirm,setReviewConfirm]=useState(false),[notReady,setNotReady]=useState(false),[responseConfirm,setResponseConfirm]=useState(false);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");const lock=useRef(false);
- async function call(route:string,body:object){const r=await authenticatedProjectFetch("/api/projects/"+encodeURIComponent(projectId)+"/publication/"+route,projectId,{method:"POST",body:JSON.stringify(body)}),d=await r.json();if(!r.ok)throw Error(d.error||"Specialist review request safely rejected.");return d;}
- async function run(fn:()=>Promise<void>){if((!owner&&!reviewer)||lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Specialist review failed safely.");}finally{setBusy(false);lock.current=false;}}
+ async function call(route:string,body:object){const r=await authenticatedProjectFetch("/api/projects/"+encodeURIComponent(projectId)+"/publication/"+route,projectId,{method:"POST",body:JSON.stringify(body)}),d=await readOperationResponse(r,{expected:({"specialist-reviewer-submit":["reviewed"],"specialist-respond":["responded"],"specialist-assign":["assigned"],"specialist-owner-inspect":["ok"],"specialist-reviewer-inspect":["ok","none"],"inspect":["ok"]} as Record<string,string[]>)[route]});return d;}
+ async function run(fn:()=>Promise<void>){if((!owner&&!reviewer)||lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){setError(safeOperationMessage(e,"Specialist review failed safely."));}finally{setBusy(false);lock.current=false;}}
  const updateCheck=(k:string,patch:Partial<{sectionId:string;provenanceDigest:string;decision:string;comment:string}>)=>setChecks(old=>({...old,[k]:{sectionId:"",provenanceDigest:"",decision:"",comment:"",...old[k],...patch}}));
  const updateResponse=(k:string,patch:Partial<{action:string;comment:string}>)=>setResponses(old=>({...old,[k]:{action:"",comment:"",...old[k],...patch}}));
  const reset=()=>{setChecks({});setResponses({});setReviewConfirm(false);setNotReady(false);setResponseConfirm(false);};
@@ -43,5 +45,5 @@ export function GovernedSpecialistReviewView({projectId,ownerUid,actorUid,review
  <label className="flex gap-2 text-sm"><input type="checkbox" checked={responseConfirm} onChange={e=>setResponseConfirm(e.target.checked)}/>I confirm these responses do not close reviewer issues or authorize publication.</label><button className={btn} disabled={busy||!responseConfirm||unresolved.some(k=>!responses[k]?.action||responses[k].comment.trim().length<8)} onClick={()=>run(async()=>{const d=await call("specialist-respond",{assignmentId:data.assignment.id,reviewDigest:data.review.reviewDigest,responses:unresolved.map(category=>({category,...responses[category]})),confirmedNoAutoClosure:responseConfirm});setData({...data,response:d});setPrior(data.assignment.id);setNotice("Owner response saved; genuinely changed current Reviewed package and same reviewer re-review required.");})}>Record owner responses</button></div>}
  {data.response&&<p className="text-sm font-semibold text-amber-800">Owner response recorded. Issues remain open; new current reviewed package and explicit reviewer re-review required.</p>}
  </div>}
- </>}{busy&&<p role="status">Checking exact scoped review package…</p>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert" className="rounded-lg bg-red-50 p-2">{error}</p>}</section>;
+ </>}<OperationFeedback busy={busy} error={error} notice={notice} state={!data?"Pending":!data.review?"Needs Review":"Completed"} runningMessage="Checking exact scoped review package…" /></section>;
 }

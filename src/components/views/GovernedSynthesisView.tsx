@@ -1,3 +1,5 @@
+import { OperationFeedback } from "../OperationFeedback";
+import { readOperationResponse, safeOperationMessage } from "../../lib/operationState";
 import {useRef,useState} from "react";
 import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
 const field="w-full rounded-lg border p-2 text-sm",btn="rounded-xl bg-slate-900 text-white px-4 py-2 text-sm disabled:opacity-40";
@@ -5,8 +7,8 @@ export function GovernedSynthesisView({projectId,ownerUid,actorUid,saved,version
  const [kind,setKind]=useState("Discussion"),[inputs,setInputs]=useState<any>(null),[selected,setSelected]=useState<Record<string,string>>({}),[preview,setPreview]=useState<any>(null),[confirm,setConfirm]=useState(false),[boundary,setBoundary]=useState(false),[reason,setReason]=useState(""),[id,setId]=useState(""),[draft,setDraft]=useState<any>(null),[digest,setDigest]=useState(""),[current,setCurrent]=useState(false),[decision,setDecision]=useState<any>(null),[reviewed,setReviewed]=useState(false),[reviewReason,setReviewReason]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const key=useRef<string|null>(null),lock=useRef(false),enabled=!!actorUid&&actorUid===ownerUid&&saved;
  const versions={expectedVersion:version,expectedRevision:revision},[draftVersions,setDraftVersions]=useState(versions);
- async function call(name:string,body:object){const r=await authenticatedProjectFetch(`/api/projects/${projectId}/manuscript/synthesis-${name}`,projectId,{method:"POST",body:JSON.stringify(body)}),d=await r.json();if(!r.ok)throw Error(d.error||"Downstream section request failed.");return d;}
- async function run(job:()=>Promise<void>){if(!enabled||lock.current)return;lock.current=true;setBusy(true);setError("");try{await job();}catch(e){setError(e instanceof Error?e.message:"Request failed safely.");}finally{setBusy(false);lock.current=false;}}
+ async function call(name:string,body:object){const r=await authenticatedProjectFetch(`/api/projects/${projectId}/manuscript/synthesis-${name}`,projectId,{method:"POST",body:JSON.stringify(body)}),d=await readOperationResponse(r);return d;}
+ async function run(job:()=>Promise<void>){if(!enabled||lock.current)return;lock.current=true;setBusy(true);setError("");try{await job();}catch(e){setError(safeOperationMessage(e,"Request failed safely."));}finally{setBusy(false);lock.current=false;}}
  function resetPreview(){setPreview(null);setConfirm(false);setBoundary(false);setReason("");key.current=null;}
  function resetKind(k:string){setKind(k);setInputs(null);setSelected({});resetPreview();setDraft(null);setDecision(null);setId("");}
  const load=()=>run(async()=>{const d=await call("inputs",{kind});if(d.status!=="inputs"||!Array.isArray(d.dependencies))throw Error("Current reviewed dependencies unavailable.");setInputs(d);setSelected({});resetPreview();});
@@ -29,6 +31,6 @@ export function GovernedSynthesisView({projectId,ownerUid,actorUid,saved,version
  {decision?<><p>Disposition: {decision.decision}. Draft only.</p><button disabled={busy} className={btn} onClick={()=>resetKind(draft.kind)}>Prepare next section or explicit revision</button></>:<><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>I separately reviewed exact downstream wording, sources and limitations.</label><label className="text-sm">Downstream review rationale<textarea className={field} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label>{["Reviewed","Hold","Reject"].map(d=><button key={d} className={btn+" mr-2"} disabled={busy||!reviewed||reviewReason.trim().length<8||(d==="Reviewed"&&!current)} onClick={()=>review(d)}>{d==="Reviewed"?"Record downstream review":d}</button>)}</>}
  <button className="underline text-sm" disabled={busy} onClick={()=>resetKind(kind)}>Return to section selection</button></div>}
  </>}
- {busy&&<p role="status">Rechecking exact reviewed dependencies…</p>}{error&&<p role="alert" className="rounded-lg bg-red-50 p-2">{error}</p>}
+ <OperationFeedback busy={busy} error={error} runningMessage="Rechecking exact reviewed dependencies…"/>
  </section>;
 }

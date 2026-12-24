@@ -6,6 +6,7 @@ import {
   createSearchExecution,
   DEFAULT_SEARCH_ADAPTERS,
   executeSearchExecution,
+  manualSearchOutcome,
   type SearchProviderAdapters,
 } from "../lib/searchExecution";
 import { validateSearchExecutionRequest } from "../server/apiSchemas";
@@ -83,6 +84,7 @@ describe("reproducible multi-provider SearchExecution", () => {
     const execution = await executeSearchExecution(createSearchExecution({ ...designInput, providers: ["DOAJ"] }), {});
     expect(execution.providerExecutions[0]).toMatchObject({ provider: "DOAJ", status: "Not Configured", count: 0 });
     expect(execution.results).toEqual([]);
+    expect(execution.status).toBe("Failed");expect(manualSearchOutcome(execution)).toBe("Not Configured");
   });
 
   it("ships a distinct executable adapter for every supported provider", () => {
@@ -100,4 +102,10 @@ describe("reproducible multi-provider SearchExecution", () => {
   it("compiles missing concepts to an explicit empty syntax", () => {
     expect(compileProviderSyntax([], "Crossref")).toBe("");
   });
+});
+
+describe("truthful manual coverage",()=>{
+ it("all provider errors are Failed, not empty successful searches",async()=>{const input={...designInput,providers:["Crossref","OpenAlex"] as SearchProvider[]};const e=await executeSearchExecution(createSearchExecution(input),{Crossref:async()=>({results:[],error:{kind:"provider_error",message:"Unavailable"}}),OpenAlex:async()=>{throw Error("Timeout")}});expect(e.status).toBe("Failed");expect(manualSearchOutcome(e)).toBe("Failed");expect(e.counts.total).toBe(0);});
+ it("partial coverage remains partial even with zero returned records",async()=>{const e=await executeSearchExecution(createSearchExecution({...designInput,providers:["Crossref","OpenAlex"]}),{Crossref:async()=>({results:[]}),OpenAlex:async()=>({results:[],error:{kind:"provider_error",message:"Unavailable"}})});expect(e.status).toBe("Review");expect(manualSearchOutcome(e)).toBe("Partial");});
+ it("successful zero-result search is reviewable, not provider failure",async()=>{const e=await executeSearchExecution(createSearchExecution({...designInput,providers:["Crossref"]}),{Crossref:async()=>({results:[]})});expect(e.status).toBe("Review");expect(manualSearchOutcome(e)).toBe("Needs Review");});
 });

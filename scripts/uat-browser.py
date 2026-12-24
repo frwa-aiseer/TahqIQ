@@ -17,6 +17,18 @@ def api(page,project,suffix,body=None,expected=200):
     ledger.append({"check":suffix,"http":expected,"status":"PASS"})
     print("PASS API",suffix,expected,flush=True)
     return response["data"]
+def failed_ui(page,region,button,suffix,status=200,body=None):
+    """Browser-route injected synthetic failure only; never call real provider or modify saved receipt."""
+    url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/"+re.escape(suffix)+r"$")
+    payload=body if body is not None else {"status":"failed","error":"Synthetic operation unavailable; inspect the saved record."}
+    def respond(route):route.fulfill(status=status,content_type="application/json",body=json.dumps(payload))
+    page.route(url,respond)
+    try:
+        button.click()
+        expect(region.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+        expect(region.locator('[data-operation-state="Completed"]')).to_have_count(0)
+        check("actual mounted "+suffix+" simulated failure never displays Completed",True)
+    finally:page.unroute(url,respond)
 def verify_review_pdf(pdf_bytes,archive,mode,render=False):
     import io, pypdf, fitz, xml.etree.ElementTree as ET
     reader=pypdf.PdfReader(io.BytesIO(pdf_bytes),strict=True)
@@ -304,6 +316,7 @@ def ui_literature(page,project,title,claims):
     did=panel.get_by_label("Recover draft ID").input_value()
     panel.get_by_label("I independently reviewed the exact draft",exact=False).check()
     panel.get_by_label("Review rationale").fill("Synthetic exact literature source and draft reviewed.")
+    failed_ui(page,panel,panel.get_by_role("button",name="Record independent review"),"manuscript/review",200,{"status":"ok"})
     panel.get_by_role("button",name="Record independent review").click()
     expect(panel.get_by_text("Disposition: Reviewed",exact=False)).to_be_visible(timeout=30000)
     result=api(page,project,"manuscript/inspect",{"draftId":did})
@@ -492,6 +505,10 @@ with sync_playwright() as pw:
         doc=b"Irrigation improves crop yield in the experimental field.\n\nThe control group used no fertilizer.\n\nThe synthetic fixture recorded 12 plot labels."
         a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         a.set_viewport_size({"width":390,"height":844})
+        search_ui=a.get_by_role("region",name="Governed literature workflow")
+        search_ui.get_by_label("Approved Public question").select_option("rq-uat")
+        search_ui.get_by_label("I confirm this saved question is public",exact=False).check()
+        failed_ui(a,search_ui,search_ui.get_by_role("button",name="Create search proposal"),base+"/propose")
         a.get_by_label("Proposal operation ID (recover saved workflow)").fill(op)
         a.get_by_role("button",name="Check saved workflow",exact=True).click()
         evui=a.get_by_role("region",name="Governed text evidence");expect(evui).to_be_visible(timeout=30000)
@@ -500,7 +517,9 @@ with sync_playwright() as pw:
         evui.get_by_label("Lawful text file").set_input_files({"name":"uat-fixture.txt","mimeType":"text/plain","buffer":doc})
         evui.get_by_label("Rights basis").fill("Synthetic fixture made for this test")
         expect(uploader).to_be_disabled();evui.get_by_label("I have the right to store",exact=False).check();expect(uploader).to_be_disabled()
-        evui.get_by_label("I confirm this exact file matches",exact=False).check();uploader.click()
+        evui.get_by_label("I confirm this exact file matches",exact=False).check()
+        failed_ui(a,evui,uploader,base+"/documents",415)
+        uploader.click()
         expect(evui.get_by_text("Indexed 3 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
         docid=evui.get_by_label("Indexed document IDs",exact=False).input_value()
         d=api(a,OWNER,base+"/document-inspect",{"proposalOperationId":op,"sourceId":source,"documentVersion":"v1"})
@@ -671,6 +690,7 @@ with sync_playwright() as pw:
         expect(pub.get_by_text("Incomplete review package — not for submission",exact=True)).to_be_visible(timeout=30000)
         pub.get_by_label("I reviewed the exact package",exact=False).check();pub.get_by_label("I acknowledge this package is NOT",exact=False).check()
         pub.get_by_label("Full package review rationale").fill("Synthetic complete UAT package review; publication remains blocked.")
+        failed_ui(a,pub,pub.get_by_role("button",name="Record package review"),"publication/review",200,{"status":"ok"})
         pub.get_by_role("button",name="Record package review").click()
         expect(pub.get_by_role("button",name="Download review manuscript (.md)")).to_be_enabled(timeout=30000)
         for ext,button in [("md","Download review manuscript (.md)"),("json","Download review manifest (.json)")]:
@@ -811,6 +831,7 @@ with sync_playwright() as pw:
         pub.get_by_label("Recover review package ID").fill(package_id)
         pub.get_by_role("button",name="Inspect package").click()
         expect(pub.get_by_role("button",name="Download review ZIP package")).to_be_enabled(timeout=30000)
+        failed_ui(a,pub,pub.get_by_role("button",name="Download review ZIP package"),"publication/formats",503)
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-review-package.zip"))
         verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
@@ -928,6 +949,7 @@ with sync_playwright() as pw:
             stats.get_by_label("Approval rationale").fill("Synthetic exact input and method-specific assumptions reviewed.")
             stats.get_by_role("button",name="Approve exact inputs").click()
             expect(stats.get_by_role("button",name="Execute local test")).to_be_enabled(timeout=30000)
+            if planid=="plan-paired-uat":failed_ui(a,stats,stats.get_by_role("button",name="Execute local test"),"analysis/execute",200,{"status":"failed"})
             stats.get_by_role("button",name="Execute local test").click()
             expect(stats.get_by_text("Completed — not manuscript approved")).to_be_visible(timeout=30000)
             with a.expect_download(timeout=30000) as item:stats.get_by_role("button",name="Download result JSON").click()
@@ -1048,6 +1070,7 @@ with sync_playwright() as pw:
 
         qual.get_by_label("I reviewed the exact coded passages",exact=False).check()
         qual.get_by_label("Qualitative review rationale").fill("Separate human review of synthetic coding and limits.")
+        failed_ui(b,qual,qual.get_by_role("button",name="Record qualitative review"),"qualitative/review",409)
         qual.get_by_role("button",name="Record qualitative review").click()
         expect(qual.get_by_text("Qualitative disposition: Reviewed. No manuscript approval.")).to_be_visible(timeout=30000)
         qr=api(b,OTHER,"qualitative/inspect",{"id":qid})
@@ -1527,6 +1550,10 @@ with sync_playwright() as pw:
         await_saved_project(b,newid,lambda p:(p.get("methodologyWorkspace") or {}).get("fields",{}).get("design")=="Synthetic researcher-entered design")
         check("actual mobile methodology manual draft saves exact researcher text",True)
         methods.get_by_role("button",name="Upload existing protocol",exact=False).click()
+        methods.get_by_label("Upload methodology protocol").set_input_files({"name":"no-labels.txt","mimeType":"text/plain","buffer":b"Synthetic unlabelled text with no recognized field."})
+        expect(methods.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+        expect(methods.locator('[data-operation-state="Completed"]')).to_have_count(0)
+        check("actual protocol parser no labelled fields fails without fabricated extraction",True)
         methods.get_by_label("Upload methodology protocol").set_input_files({"name":"synthetic-protocol.txt","mimeType":"text/plain","buffer":b"Design: Synthetic uploaded study design\nData source: Synthetic fixture only\nUnlabelled invented 300 participants must not be extracted."})
         expect(methods.get_by_text("Extracted 2 explicitly labelled field(s). Every field remains Needs Review.")).to_be_visible(timeout=30000)
         saved=await_saved_project(b,newid,lambda p:(p.get("methodologyWorkspace") or {}).get("fields",{}).get("design")=="Synthetic uploaded study design")["methodologyWorkspace"]
@@ -1550,6 +1577,7 @@ with sync_playwright() as pw:
         intake=b.get_by_role("region",name="Governed local intake proposal")
         intake.get_by_label("I confirm local processing of the exact saved Public project inputs.").check()
         expect(intake.get_by_role("button",name="Generate local intake proposal")).to_be_enabled(timeout=30000)
+        failed_ui(b,intake,intake.get_by_role("button",name="Generate local intake proposal"),"ai-proposals/generate",500)
         intake.get_by_role("button",name="Generate local intake proposal").click()
         expect(intake.get_by_label("Planning summary")).to_have_value("Synthetic planning topic",timeout=30000)
         intake_id=intake.get_by_label("Recover intake proposal ID").input_value()
@@ -1605,6 +1633,47 @@ with sync_playwright() as pw:
         stale_read=api(b,newid,"ai-ledger/inspect",{});check("changed saved scope holds earlier AI adoptions as historical and rejects stale candidate",any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Edited & Accepted" and not x["humanDecision"]["current"] for x in stale_read["rows"]))
         b.set_viewport_size({"width":1400,"height":1000})
 
+        b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        manual=b.get_by_role("region",name="Manual discovery search")
+        manual.get_by_label("Search context").fill("Synthetic failed provider coverage")
+        manual.get_by_label("Concepts and synonyms").fill("Synthetic fixture")
+        manual.get_by_role("button",name="Design provider queries").click()
+        manual.get_by_label("Manual discovery only:",exact=False).check()
+        path=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/search-executions$")
+        def manual_failure(route):
+            q=route.request.post_data_json
+            execution={**q,"status":"Failed","providerSyntax":{p:"Synthetic query" for p in q["providers"]},"providerExecutions":[{"provider":p,"status":"Error","count":0,"warnings":[],"errors":["Synthetic provider timeout"],"returnedSourceIds":[]} for p in q["providers"]],"results":[],"returnedSourceIds":[],"counts":{"total":0,"byProvider":{p:0 for p in q["providers"]}},"warnings":[],"errors":["Synthetic failure"],"designedAt":"2026-01-01T00:00:00.000Z","executedAt":"2026-01-01T00:00:01.000Z"}
+            execution.pop("confirmedPublicExternalSearch",None)
+            route.fulfill(status=200,content_type="application/json",body=json.dumps({"status":"failed","outcome":"Failed","execution":execution}))
+        b.route(path,manual_failure)
+        try:
+            manual.get_by_role("button",name="Execute 1 provider(s)").click()
+            expect(manual.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+            expect(manual.get_by_text("Status: Failed")).to_be_visible()
+            expect(manual.get_by_text("All selected providers failed; no records available.",exact=False)).to_be_visible()
+            check("actual manual discovery all-provider failed receipt never displays successful empty execution",True)
+        finally:b.unroute(path,manual_failure)
+        lib=b.get_by_role("region",name="Literature source library")
+        lib.get_by_placeholder("e.g. 10.1016/j.jbiomech.2023.102345...").fill("10.1234/synthetic-missing")
+        doi_url=BASE+"/api/sources/doi"
+        def doi_failure(route):route.fulfill(status=404,content_type="application/json",body=json.dumps({"error":"Synthetic DOI not found."}))
+        b.route(doi_url,doi_failure)
+        try:
+            lib.get_by_role("button",name="Import DOI").click()
+            expect(lib.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+            expect(lib.get_by_text("Synthetic DOI not found.")).to_be_visible()
+            check("actual DOI lookup failure no green success or imported source",True)
+        finally:b.unroute(doi_url,doi_failure)
+        lib.get_by_role("button",name="Candidate Search").click()
+        expect(lib.locator('[data-operation-state="Not Configured"]')).to_be_visible()
+        lib.get_by_role("button",name="Go to authenticated manual discovery").click()
+        check("actual duplicate browser-direct candidate search unavailable with authenticated alternative",True)
+        lib.get_by_role("button",name="Import BibTeX / RIS / CSL").click()
+        lib.get_by_placeholder("Paste raw BIBTEX reference string here...").fill("This is not BibTeX")
+        lib.get_by_role("button",name="Parse & Add to Library").click()
+        expect(lib.locator('[data-operation-state="Failed"]')).to_be_visible(timeout=30000)
+        lib.get_by_role("button",name="Cancel").click()
+        check("actual invalid reference parser displays failure, not imported references",True)
         run_concurrency(a,b,browser)
         check("browser external network blocked by route guard",True)
         print("UAT_BROWSER_PASS",flush=True)

@@ -1,3 +1,5 @@
+import { OperationFeedback } from "../OperationFeedback";
+import { readOperationResponse, safeOperationMessage, type OperationState } from "../../lib/operationState";
 import { GovernedEvidenceView } from "./GovernedEvidenceView";
 import React, { useRef, useState } from "react";
 import { authenticatedProjectFetch } from "../../lib/authenticatedFetch";
@@ -43,6 +45,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
   const [notice, setNotice] = useState("");
+  const [noticeState,setNoticeState]=useState<OperationState>("Completed");
   const [failure, setFailure] = useState("");
   const [imported, setImported] = useState(false);
   const request = useRef<{ signature: string; key: string } | null>(null);
@@ -56,14 +59,13 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
   const retrievalBase = `${base}/literature-retrieval`;
   async function call(url: string, body?: unknown) {
     const response = await authenticatedProjectFetch(url, projectId, body === undefined ? {} : {method:"POST",body:JSON.stringify(body)});
-    const payload = await response.json();
-    if (!response.ok) throw Error(payload?.error || `Request failed (HTTP ${response.status}).`);
+    const payload = await readOperationResponse(response);
     return payload;
   }
   async function perform(label: string, action: () => Promise<void>) {
     if (!canUse || busyRef.current) return;
-    busyRef.current = true; setBusy(label); setFailure(""); setNotice("");
-    try { await action(); } catch (error) { setFailure(error instanceof Error ? error.message : "Operation failed safely."); }
+    busyRef.current = true; setBusy(label); setFailure(""); setNotice("");setNoticeState("Completed");
+    try { await action(); } catch (error) { setFailure(safeOperationMessage(error,"Operation failed safely.")); }
     finally { busyRef.current = false; setBusy(""); }
   }
   function adopt(next: Workflow) {
@@ -85,7 +87,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     const result = await call(`${retrievalBase}/propose`, {...body,idempotencyKey:request.current.key,confirmedPublicModelProcessing:true});
     if (result.status !== "completed" || !result.proposal?.proposalId || result.proposal.projectId !== projectId || !result.orchestration?.operationId || result.orchestration.state !== "Completed") throw Error("No completed durable proposal returned.");
     adopt({proposalOperationId:result.orchestration.operationId,proposal:result.proposal,approvalState:"Pending",plan:null,retrieval:null,disposition:null});
-    setNotice(result.orchestration.replayed ? "Previous proposal recovered; inspect before approving." : "Proposal ready for your review. No literature retrieval has occurred.");
+    setNoticeState("Needs Review");setNotice(result.orchestration.replayed ? "Previous proposal recovered; inspect before approving." : "Proposal ready for your review. No literature retrieval has occurred.");
   });
   const inspect = () => perform("Checking stored workflow", async () => {
     const op = recoveryId.trim();
@@ -93,7 +95,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     const result = await call(`${retrievalBase}/inspect/${encodeURIComponent(op)}`);
     if (result.status !== "ok" || result.proposalOperationId !== op || result.proposal?.projectId !== projectId) throw Error("Unexpected workflow response.");
     adopt(result);
-    setNotice("Saved server workflow loaded. No providers were called.");
+    if(result.retrieval?.result?.status==="Failed"){setFailure("Stored provider retrieval failed; no records to review.");return;}setNoticeState(result.retrieval?.result?.status==="Partial"?"Partial":"Completed");setNotice("Saved server workflow loaded. No providers were called.");
   });
   const approve = () => perform("Recording approval", async () => {
     if (!workflow || workflow.approvalState !== "Pending" || !reviewed || !externalConsent || rationale.trim().length < 5) return;
@@ -118,10 +120,10 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
   const retrieve = () => perform("Retrieving approved public terms", async () => {
     if (!workflow || workflow.approvalState !== "Approved" || workflow.retrieval) return;
     const response = await authenticatedProjectFetch(retrievalBase,projectId,{method:"POST",body:JSON.stringify({proposalOperationId:workflow.proposalOperationId})});
-    const payload = await response.json();
+    const payload = await readOperationResponse(response,{allowDurableFailure:true,allowFailed502:true});
     if ((!response.ok && !(response.status === 502 && payload.status === "Failed")) || !["Completed","Partial","Failed"].includes(payload.status) || !payload.result || payload.result.projectId !== projectId || payload.result.status !== payload.status || !payload.orchestration?.operationId || payload.orchestration.approvalState !== "Pending Researcher Review") throw Error(payload.error || "Retrieval did not return a verified result. Use Check saved workflow before retrying.");
-    setWorkflow(old=>old && ({...old,retrieval:{operationId:payload.orchestration.operationId,state:"Completed",result:payload.result}}));
-    setNotice(payload.orchestration.replayed ? "Stored results recovered without rerunning providers." : payload.status === "Failed" ? "All providers failed; no records to review." : "Results await explicit disposition; nothing has been imported.");
+    setWorkflow(old=>old && ({...old,retrieval:{operationId:payload.orchestration.operationId,state:payload.status==="Failed"?"Failed":"Completed",result:payload.result}}));
+    if(payload.status==="Failed"){setFailure("All providers failed; no records to review. The failed receipt is retained.");return;}setNoticeState(payload.status==="Partial"?"Partial":"Needs Review");setNotice(payload.status==="Partial"?"Provider coverage incomplete; inspect failures and returned records before disposition.":payload.orchestration.replayed?"Stored results recovered without rerunning providers.":"Results await explicit disposition; nothing has been imported.");
   });
   const disposition = () => perform("Recording researcher disposition", async () => {
     if (!workflow || workflow.approvalState !== "Approved" || !workflow.retrieval?.result || workflow.retrieval.result.status === "Failed" || reviewReason.trim().length < 5) return;
@@ -169,13 +171,11 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
         {workflow.approvalState === "Pending" && <div className="space-y-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>I reviewed these exact proposed terms, providers and limits.</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={externalConsent} onChange={e=>setExternalConsent(e.target.checked)}/>I confirm these terms are public and may be transmitted to the displayed external providers.</label><label className="text-sm block">Approval rationale<textarea className={field} value={rationale} onChange={e=>setRationale(e.target.value)} /></label><button className={button} disabled={!!busy || !reviewed || !externalConsent || rationale.trim().length<5} onClick={approve}>Approve exact search plan</button><button className="rounded-xl border px-4 py-2 text-sm disabled:opacity-40" disabled={!!busy||!reviewed||rationale.trim().length<5} onClick={reject}>Reject exact search proposal</button></div>}
         {workflow.approvalState === "Approved" && <div className="space-y-2"><p className="text-sm text-teal-800">Approved by {workflow.plan?.approval.researcherEmail} · {workflow.plan?.approval.approvedAt}</p>{!workflow.retrieval && <button className={button} disabled={!!busy} onClick={retrieve}>Run approved retrieval</button>}<label className="block text-sm">Revocation reason<input className={field} value={revokeReason} onChange={e=>setRevokeReason(e.target.value)} /></label><button className="rounded-xl border px-4 py-2 text-sm disabled:opacity-40" disabled={!!busy || revokeReason.trim().length<5} onClick={revoke}>Revoke approval</button></div>}
         {workflow.retrieval && <p className="text-sm">Durable run: {workflow.retrieval.state} {result && `· Provider outcome: ${result.status}`}</p>}
-        {result && <div className="space-y-3"><p className="text-sm font-semibold">{result.records.length} returned records · {result.providerFailures.length} provider failures</p>{result.providerFailures.map((provider,i)=><p key={i} className="text-sm text-red-800">{provider.provider}: {provider.status} — {provider.errors.join("; ")}</p>)}{result.status !== "Failed" && <><fieldset className="space-y-2"><legend className="text-sm font-semibold">Select records for unverified metadata import</legend>{result.records.map(record=><label key={record.sourceId} className="flex gap-2 rounded-xl border p-3 text-sm"><input type="checkbox" checked={selected.includes(record.sourceId)} disabled={!!workflow.disposition || !record.title || !record.year || !record.journalOrVenue || workflow.approvalState!=="Approved"} onChange={e=>setSelected(old=>e.target.checked?[...old,record.sourceId]:old.filter(id=>id!==record.sourceId))}/><span>{record.title || "Missing title"}<span className="block text-xs text-slate-500">{record.provider} · {record.year || "Unknown year"} · {record.doi || record.pmid || record.pmcid || record.arxivId || record.providerRecordId || "No identifier"} · {record.retrievedAt}</span></span></label>)}</fieldset><label className="block text-sm">Disposition rationale<textarea className={field} disabled={!!workflow.disposition} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><button className={button} disabled={!!busy || !!workflow.disposition || workflow.approvalState!=="Approved" || reviewReason.trim().length<5} onClick={disposition}>Record disposition</button>{workflow.disposition && !imported && <button className={button} disabled={!!busy || workflow.approvalState!=="Approved" || !workflow.disposition.selectedSourceIds.length} onClick={importSelected}>Import reviewed unverified metadata</button>}{workflow.importReceipt && <p className="text-sm text-teal-800">Saved import receipt: {workflow.importReceipt.addedSourceIds.length} new, {workflow.importReceipt.matched.length} matched · version {workflow.importReceipt.projectVersion}</p>}{workflow.importReceipt && <button className="rounded-xl border px-3 py-2 text-sm" disabled={!!busy} onClick={()=>perform("Reading saved project",async()=>{const loaded=await onReadback?.(workflow.importReceipt!.projectVersion);setNotice(loaded?"Project refreshed from server.":"Reopen the project to read the saved version; no local overwrite attempted.");})}>Refresh saved project</button>}</>}</div>}
+        {result && <div className="space-y-3"><p className="text-sm font-semibold">{result.records.length} returned records · {result.providerFailures.length} provider failures</p>{result.providerFailures.map((provider,i)=><p key={i} className="text-sm text-red-800">{provider.provider}: {provider.status} — {provider.errors.map((e:string)=>safeOperationMessage(e,"Provider error; inspect the saved receipt.")).join("; ")}</p>)}{result.status !== "Failed" && <><fieldset className="space-y-2"><legend className="text-sm font-semibold">Select records for unverified metadata import</legend>{result.records.map(record=><label key={record.sourceId} className="flex gap-2 rounded-xl border p-3 text-sm"><input type="checkbox" checked={selected.includes(record.sourceId)} disabled={!!workflow.disposition || !record.title || !record.year || !record.journalOrVenue || workflow.approvalState!=="Approved"} onChange={e=>setSelected(old=>e.target.checked?[...old,record.sourceId]:old.filter(id=>id!==record.sourceId))}/><span>{record.title || "Missing title"}<span className="block text-xs text-slate-500">{record.provider} · {record.year || "Unknown year"} · {record.doi || record.pmid || record.pmcid || record.arxivId || record.providerRecordId || "No identifier"} · {record.retrievedAt}</span></span></label>)}</fieldset><label className="block text-sm">Disposition rationale<textarea className={field} disabled={!!workflow.disposition} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><button className={button} disabled={!!busy || !!workflow.disposition || workflow.approvalState!=="Approved" || reviewReason.trim().length<5} onClick={disposition}>Record disposition</button>{workflow.disposition && !imported && <button className={button} disabled={!!busy || workflow.approvalState!=="Approved" || !workflow.disposition.selectedSourceIds.length} onClick={importSelected}>Import reviewed unverified metadata</button>}{workflow.importReceipt && <p className="text-sm text-teal-800">Saved import receipt: {workflow.importReceipt.addedSourceIds.length} new, {workflow.importReceipt.matched.length} matched · version {workflow.importReceipt.projectVersion}</p>}{workflow.importReceipt && <button className="rounded-xl border px-3 py-2 text-sm" disabled={!!busy} onClick={()=>perform("Reading saved project",async()=>{const loaded=await onReadback?.(workflow.importReceipt!.projectVersion);setNotice(loaded?"Project refreshed from server.":"Reopen the project to read the saved version; no local overwrite attempted.");})}>Refresh saved project</button>}</>}</div>}
         {workflow.importReceipt && <div key={workflow.proposalOperationId}><GovernedEvidenceView projectId={projectId} proposalOperationId={workflow.proposalOperationId} enabled={canUse && workflow.approvalState === "Approved"} projectVersion={projectVersion} trustedRevision={trustedRevision} onReadback={onReadback} sources={[...new Map([...workflow.importReceipt.addedSourceIds.map(id=>({id,title:result?.records.find(r=>r.sourceId===id)?.title||id})),...workflow.importReceipt.matched.map(m=>({id:m.existingSourceId,title:result?.records.find(r=>r.sourceId===m.returnedSourceId)?.title||m.existingSourceId}))].map(s=>[s.id,s])).values()]} /></div>}
         <button className="text-sm underline text-slate-600" disabled={!!busy} onClick={()=>{resetDesign();setQuestionId("");}}>Start a separate search</button>
       </div>}
-      {busy && <p role="status" className="text-sm text-teal-900">{busy}…</p>}
-      {notice && <p role="status" className="rounded-xl bg-teal-50 p-3 text-sm text-teal-900">{notice}</p>}
-      {failure && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-900">{failure}</p>}
+      <OperationFeedback busy={busy} error={failure} notice={notice} state={noticeState}/>
     </>}
   </section>;
 }

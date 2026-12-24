@@ -1,3 +1,5 @@
+import { OperationFeedback } from "../OperationFeedback";
+import { readOperationResponse, safeOperationMessage } from "../../lib/operationState";
 import {useState,useRef} from "react";
 import type {ManuscriptSection,ResearchQuestionItem} from "../../types";
 import {authenticatedProjectFetch} from "../../lib/authenticatedFetch";
@@ -6,8 +8,8 @@ const field="w-full rounded-lg border p-2 text-sm",btn="rounded-lg bg-slate-900 
 export function GovernedMethodsView({projectId,ownerUid,actorUid,saved,version,revision,sections,questions}:Props){
  const [section,setSection]=useState(""),[question,setQuestion]=useState(""),[analysis,setAnalysis]=useState(""),[preview,setPreview]=useState<any>(null),[draft,setDraft]=useState<any>(null),[draftDigest,setDigest]=useState(""),[draftId,setDraftId]=useState(""),[parent,setParent]=useState<string|null>(null),[current,setCurrent]=useState(false),[review,setReview]=useState<any>(null),[confirmed,setConfirmed]=useState(false),[reported,setReported]=useState(false),[rationale,setRationale]=useState(""),[reviewed,setReviewed]=useState(false),[reviewReason,setReviewReason]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const key=useRef<string|null>(null),enabled=!!actorUid&&actorUid===ownerUid&&saved;
- async function call(name:string,body:object){const r=await authenticatedProjectFetch(`/api/projects/${projectId}/manuscript/methods-${name}`,projectId,{method:"POST",body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||"Methods request failed safely.");return data;}
- async function run(job:()=>Promise<void>){if(!enabled)return;setBusy(true);setError("");try{await job();}catch(e){setError(e instanceof Error?e.message:"Methods request failed safely.");}finally{setBusy(false);}}
+ async function call(name:string,body:object){const r=await authenticatedProjectFetch(`/api/projects/${projectId}/manuscript/methods-${name}`,projectId,{method:"POST",body:JSON.stringify(body)});const data=await readOperationResponse(r);return data;}
+ async function run(job:()=>Promise<void>){if(!enabled)return;setBusy(true);setError("");try{await job();}catch(e){setError(safeOperationMessage(e,"Methods request failed safely."));}finally{setBusy(false);}}
  const reset=()=>{setPreview(null);setConfirmed(false);setReported(false);setRationale("");key.current=null;};
  const ids={sectionId:section,questionId:question,analysisId:analysis},versions={expectedVersion:version,expectedRevision:revision};
  const prepare=()=>run(async()=>{const d=await call("preview",ids);if(d.status!=="preview"||!d.inputDigest||!d.assembly?.text)throw Error("No exact Methods preview.");setPreview(d);setParent(d.latestHead?.draftId||null);setConfirmed(false);setReported(false);});
@@ -26,6 +28,6 @@ export function GovernedMethodsView({projectId,ownerUid,actorUid,saved,version,r
  {review?<><p>Disposition: {review.decision}. Not final approval.</p><button className={btn} disabled={busy} onClick={revise}>Create separate Methods revision</button></>:<><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>I separately reviewed the exact Methods draft and its limitations.</label><label className="text-sm">Methods review rationale<textarea className={field} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label>{["Reviewed","Hold","Reject"].map(d=><button key={d} className={btn+" mr-2"} disabled={busy||!reviewed||reviewReason.trim().length<8||(d==="Reviewed"&&!current)} onClick={()=>decide(d)}>{d==="Reviewed"?"Record Methods review":d}</button>)}</>}
  </div>}
  </>}
- {busy&&<p role="status">Verifying exact Methods inputs…</p>}{error&&<p role="alert" className="rounded-lg bg-red-50 p-2">{error}</p>}
+ <OperationFeedback busy={busy} error={error} runningMessage="Verifying exact Methods inputs…"/>
  </section>;
 }

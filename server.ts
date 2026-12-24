@@ -27,7 +27,7 @@ import { createServer as createViteServer } from "vite";
 import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
-import { createSearchExecution, executeSearchExecution } from "./src/lib/searchExecution";
+import { createSearchExecution, executeSearchExecution, manualSearchOutcome } from "./src/lib/searchExecution";
 import { inspectSystematicEvidenceCoverage, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
@@ -346,7 +346,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       if (!validation.valid) return rejectInvalidRequest(res, validation.errors);
       const design = createSearchExecution(validation.value);
       const execution = await executeSearchExecution(design);
-      res.json({ status: "completed", execution });
+      const outcome=manualSearchOutcome(execution);
+      res.json({ status: outcome==="Needs Review"?"completed":outcome==="Partial"?"partial":"failed", outcome, execution });
     } catch (error: any) {
       console.error("Search Execution Error:", error);
       res.status(500).json({ status: "failed", error: "Search execution failed safely." });

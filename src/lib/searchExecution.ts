@@ -96,6 +96,14 @@ function providerStatus(error?: ProviderSearchResponse["error"]): SearchProvider
   return "Error";
 }
 
+/** Explicit provider coverage is distinct from a finished HTTP request. */
+export function manualSearchOutcome(execution:Pick<SearchExecution,"providerExecutions"|"results"|"providers"|"status">):"Needs Review"|"Partial"|"Failed"|"Not Configured"{
+ const runs=execution.providerExecutions;
+ if(!runs.length||runs.length!==execution.providers.length||new Set(runs.map(r=>r.provider)).size!==runs.length||runs.some(r=>!execution.providers.includes(r.provider)))return "Failed";
+ if(runs.every(r=>r.status==="Not Configured"))return "Not Configured";
+ if(runs.every(r=>r.status==="Completed"))return "Needs Review";
+ return runs.some(r=>r.status==="Completed")||execution.results.length>0?"Partial":"Failed";
+}
 export async function executeSearchExecution(design: SearchExecution, adapters: SearchProviderAdapters = DEFAULT_SEARCH_ADAPTERS, now: () => string = () => new Date().toISOString()): Promise<SearchExecution> {
   if (!design.projectId || !design.context || !design.concepts.length || !design.providers.length) {
     return { ...design, status: "Failed", errors: [...design.errors, "Search requires projectId, context, at least one concept, and at least one provider."] };
@@ -120,7 +128,8 @@ export async function executeSearchExecution(design: SearchExecution, adapters: 
   const providerExecutions = outcomes.map((outcome) => outcome.providerExecution), results = outcomes.flatMap((outcome) => outcome.sources);
   const byProvider = Object.fromEntries(providerExecutions.map((result) => [result.provider, result.count]));
   const errors = providerExecutions.flatMap((result) => result.errors), warnings = providerExecutions.flatMap((result) => result.warnings);
-  return { ...design, status: "Review", executedAt: now(), providerExecutions, results, returnedSourceIds: results.map((source) => source.sourceId), counts: { total: results.length, byProvider }, warnings, errors };
+  const outcome=manualSearchOutcome({...design,providerExecutions,results});
+  return { ...design, status: outcome==="Failed"||outcome==="Not Configured"?"Failed":"Review", executedAt: now(), providerExecutions, results, returnedSourceIds: results.map((source) => source.sourceId), counts: { total: results.length, byProvider }, warnings, errors };
 }
 
 function provenance(fields: Record<string, unknown>, providerId: string, providerName: string, retrievedAt: string, rawUrl: string) {

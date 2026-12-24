@@ -1,9 +1,11 @@
+import {OperationFeedback} from "../OperationFeedback";
+import {readOperationResponse,safeOperationMessage,type OperationState} from "../../lib/operationState";
 import React, { useState } from "react";
 import { ProjectState, SourceRecord, SourceState, FieldProvenance } from "../../types";
 import { performStateTransition, SOURCE_TRANSITIONS } from "../../lib/stateMachines";
 import { useAuth } from "../../context/AuthContext";
 import { parseBibTeX, parseRIS, parseCSLJSON } from "../../lib/referenceParsers";
-import { searchMissingCitationCandidates, CrossrefDisclaimer } from "../../lib/metadataProviders";
+import { normalizeDoi, CrossrefDisclaimer } from "../../lib/metadataProviders";
 import {
   BookOpen,
   Search,
@@ -47,6 +49,7 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
   const [isResolving, setIsResolving] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [failure,setFailure]=useState("");const [noticeState,setNoticeState]=useState<OperationState>("Needs Review");
   const [selectedSourceForHistory, setSelectedSourceForHistory] = useState<SourceRecord | null>(null);
 
   // Import Modal & Reference Parsers State
@@ -56,9 +59,6 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
 
   // Candidate Search Modal State
   const [showCandidateSearchModal, setShowCandidateSearchModal] = useState(false);
-  const [candidateQuery, setCandidateQuery] = useState("");
-  const [isSearchingCandidates, setIsSearchingCandidates] = useState(false);
-  const [candidateResults, setCandidateResults] = useState<any[]>([]);
 
   // Metadata Conflict Resolution State
   const [conflictCandidate, setConflictCandidate] = useState<SourceRecord | null>(null);
@@ -68,7 +68,7 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
     if (!doiInput.trim()) return;
 
     setIsResolving(true);
-    setNotice(null);
+    setNotice(null);setFailure("");setNoticeState("Needs Review");
 
     try {
       const res = await authenticatedProjectFetch("/api/sources/doi", projectId || "", {
@@ -77,8 +77,9 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
         body: JSON.stringify({ doi: doiInput }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
+      {
+        const data=await readOperationResponse(res);
+        if(!data.doi||normalizeDoi(data.doi)!==normalizeDoi(doiInput)||typeof data.title!=="string"||!data.title.trim()||!Array.isArray(data.authors)||typeof data.metadataProvider!=="string"||data.verificationState!=="Unverified")throw Error("No matching authoritative DOI metadata returned.");
 
         const sourceId = `src-${Date.now()}`;
         const newSource: SourceRecord = {
@@ -117,12 +118,10 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
 
         onAddSource(newSource);
         setDoiInput("");
-        setNotice(`Successfully resolved DOI metadata: ${data.doi} (${data.metadataProvider}). Source verification remains pending.`);
-      } else {
-        setNotice("DOI lookup failed or was not found in Crossref / authoritative registries.");
+        setNotice(`DOI metadata resolved: ${data.doi} (${data.metadataProvider}). Unverified record queued for project save; check save status.`);
       }
     } catch (err) {
-      setNotice("Failed to reach DOI resolution server.");
+      setFailure(safeOperationMessage(err,"Failed to resolve DOI metadata."));
     } finally {
       setIsResolving(false);
     }
@@ -130,7 +129,8 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
 
   const handleParseImport = () => {
     if (!importText.trim()) return;
-
+    setFailure("");setNotice(null);setNoticeState("Needs Review");
+    try{
     let parsed: SourceRecord[] = [];
     if (importFormat === "bibtex") {
       parsed = parseBibTeX(importText);
@@ -141,54 +141,15 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
     }
 
     if (parsed.length === 0) {
-      alert(`No valid ${importFormat.toUpperCase()} records found in input string.`);
+      setFailure(`No valid ${importFormat.toUpperCase()} records found in input string.`);
       return;
     }
 
     parsed.forEach((src) => onAddSource(src));
-    setNotice(`Successfully imported ${parsed.length} reference(s) from ${importFormat.toUpperCase()}.`);
+    setNotice(`${parsed.length} unverified reference(s) parsed from ${importFormat.toUpperCase()} and queued for project save. Verify save status.`);
     setShowImportModal(false);
     setImportText("");
-  };
-
-  const handleSearchCandidates = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!candidateQuery.trim()) return;
-
-    setIsSearchingCandidates(true);
-    const results = await searchMissingCitationCandidates({ query: candidateQuery, limit: 5 });
-    setCandidateResults(results);
-    setIsSearchingCandidates(false);
-  };
-
-  const handleAddCandidate = (cand: any) => {
-    const newSource: SourceRecord = {
-      id: `src-cand-${Date.now()}`,
-      title: cand.title,
-      authors: cand.authors,
-      year: cand.year,
-      journalOrVenue: cand.journalOrVenue,
-      doi: cand.doi,
-      publisher: cand.publisher,
-      documentType: "Journal Article",
-      peerReviewStatus: "Unknown",
-      // Candidate search returns registry metadata only; it does not establish
-      // source verification, peer-review status, or claim support.
-      verificationState: "Unverified",
-      state: "Imported",
-      metadataProvider: cand.providerName,
-      provenance: {
-        provider: cand.providerName,
-        retrievedAt: new Date().toISOString(),
-        fieldProvenance: cand.fieldProvenance,
-      },
-      tags: ["Candidate Search Import"],
-      stateHistory: [],
-    };
-
-    onAddSource(newSource);
-    setNotice(`Added candidate source: '${cand.title.substring(0, 30)}...'`);
-    setShowCandidateSearchModal(false);
+    }catch(error){setFailure(safeOperationMessage(error,"Reference parsing failed. No records were imported."));}
   };
 
   const handleTransitionState = async (source: SourceRecord, targetState: SourceState) => {
@@ -231,7 +192,7 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
   );
 
   return (
-    <div className="space-y-6">
+    <div role="region" aria-label="Literature source library" className="space-y-6">
       {/* Header Bar */}
       <div className="bg-stone-50/80 p-4 rounded-xl border border-stone-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center space-x-3">
@@ -299,12 +260,7 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
         </form>
       </div>
 
-      {notice && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-lg flex items-center space-x-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{notice}</span>
-        </div>
-      )}
+      <OperationFeedback busy={isResolving} error={showImportModal?undefined:failure} notice={notice||undefined} state={noticeState}/>
 
       {/* Filter & Search Bar */}
       <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-3">
@@ -486,6 +442,7 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
                 Parse & Add to Library
               </button>
             </div>
+            {failure&&<OperationFeedback error={failure}/>}
           </div>
         </div>
       )}
@@ -499,44 +456,8 @@ export const SourceLibraryView: React.FC<SourceLibraryViewProps> = ({
               <button onClick={() => setShowCandidateSearchModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </h3>
 
-            <p className="text-xs text-slate-600">
-              Search Crossref / OpenAlex registries for candidates. Selected candidates are imported as unverified records for researcher review.
-            </p>
-
-            <form onSubmit={handleSearchCandidates} className="flex items-center space-x-2">
-              <input
-                type="text"
-                placeholder="Search author, title, or query..."
-                value={candidateQuery}
-                onChange={(e) => setCandidateQuery(e.target.value)}
-                className="w-full bg-[#F8F5EC] border border-slate-300 text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-[#0B5D4B]"
-              />
-              <button
-                type="submit"
-                disabled={isSearchingCandidates}
-                className="bg-[#0B5D4B] text-white text-xs font-semibold px-4 py-2 rounded-lg shrink-0"
-              >
-                {isSearchingCandidates ? "Searching..." : "Search Registries"}
-              </button>
-            </form>
-
-            <div className="max-h-60 overflow-y-auto space-y-2 border-t border-slate-200 pt-3">
-              {candidateResults.map((cand, idx) => (
-                <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex items-start justify-between gap-2">
-                  <div className="space-y-1 text-xs">
-                    <h4 className="font-bold text-slate-900">{cand.title}</h4>
-                    <p className="text-slate-600">{cand.authors?.join(", ")} ({cand.year})</p>
-                    {cand.doi && <p className="font-mono text-[10px] text-[#0B5D4B]">DOI: {cand.doi}</p>}
-                  </div>
-                  <button
-                    onClick={() => handleAddCandidate(cand)}
-                    className="bg-[#0B5D4B] hover:bg-[#0B5D4B]/90 text-white text-[11px] font-semibold px-3 py-1.5 rounded-lg shrink-0"
-                  >
-                    Select Candidate
-                  </button>
-                </div>
-              ))}
-            </div>
+            <OperationFeedback notice="Browser-direct candidate search is unavailable. Use the authenticated Manual discovery search above, or the governed literature workflow, to review exact public queries, provider coverage and errors before importing unverified records." state="Not Configured"/>
+            <button className="bg-[#0B5D4B] text-white text-xs font-semibold px-4 py-2 rounded-lg" onClick={()=>{setShowCandidateSearchModal(false);document.getElementById("manual-discovery")?.scrollIntoView({behavior:"smooth"});}}>Go to authenticated manual discovery</button>
           </div>
         </div>
       )}

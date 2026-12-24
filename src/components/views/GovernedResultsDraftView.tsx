@@ -1,3 +1,5 @@
+import { OperationFeedback } from "../OperationFeedback";
+import { readOperationResponse, safeOperationMessage } from "../../lib/operationState";
 import {isEmpiricalResultsSection} from "../../lib/governedScientificText";
 import React,{useRef,useState} from "react";
 import type {ManuscriptSection} from "../../types";
@@ -10,8 +12,8 @@ export function GovernedResultsDraftView({projectId,ownerUid,actorUid,saved,vers
  const [approvalId,setApprovalId]=useState("");const [approvals,setApprovals]=useState<Record<string,any>>({});const [selectedIds,setSelectedIds]=useState<string[]>([]);const [sectionId,setSectionId]=useState("");const [assemble,setAssemble]=useState(false);
  const [draftId,setDraftId]=useState("");const [draft,setDraft]=useState<any>(null);const [draftDigest,setDraftDigest]=useState("");const [current,setCurrent]=useState(true);const [parentId,setParentId]=useState<string|null>(null);
  const [review,setReview]=useState<any>(null);const [reviewed,setReviewed]=useState(false);const [reviewReason,setReviewReason]=useState("");const [critique,setCritique]=useState<any>(null);const [busy,setBusy]=useState(false);const [notice,setNotice]=useState("");const [error,setError]=useState("");const lock=useRef(false),key=useRef<string|null>(null);
- const run=async(fn:()=>Promise<void>)=>{if(!enabled||lock.current)return;lock.current=true;setBusy(true);setNotice("");setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Operation failed safely.");}finally{lock.current=false;setBusy(false);}};
- const call=async(route:string,body:Record<string,unknown>)=>{const res=await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/analysis/${route}`,projectId,{method:"POST",body:JSON.stringify(body)});const d=await res.json();if(!res.ok)throw Error(d.error||"Server refused the operation.");return d;};
+ const run=async(fn:()=>Promise<void>)=>{if(!enabled||lock.current)return;lock.current=true;setBusy(true);setNotice("");setError("");try{await fn();}catch(e){setError(safeOperationMessage(e,"Operation failed safely."));}finally{lock.current=false;setBusy(false);}};
+ const call=async(route:string,body:Record<string,unknown>)=>{const res=await authenticatedProjectFetch(`/api/projects/${encodeURIComponent(projectId)}/analysis/${route}`,projectId,{method:"POST",body:JSON.stringify(body)});const d=await readOperationResponse(res);return d;};
  const proposalReset=()=>{setProposal(null);setConfirmed(false);setOrigin(false);setReason("");};
  const loadWording=()=>run(async()=>{const d=await call("result-wording",{analysisId:analysisId.trim()});if(d.status!=="proposed"||d.wording?.analysisId!==analysisId.trim()||!d.wordingDigest)throw Error("No current reviewed analysis wording.");proposalReset();setProposal(d);setNotice("Exact deterministic result wording prepared for separate review.");});
  const addApproval=(a:any)=>{if(!a?.approvalId||!a.wording?.text)throw Error("No exact approved wording.");setApprovals(old=>({...old,[a.approvalId]:a}));setSelectedIds(old=>old.includes(a.approvalId)||old.length>=4?old:[...old,a.approvalId]);setAssemble(false);key.current=null;};
@@ -43,6 +45,6 @@ export function GovernedResultsDraftView({projectId,ownerUid,actorUid,saved,vers
  {review?<div className="bg-teal-50 rounded-xl p-3 text-sm">Disposition: {review.decision} — not manuscript approved. {current&&review.decision==="Reviewed"&&<button className={btn+" block mt-2"} disabled={busy} onClick={exportDraft}>Download reviewed Results JSON</button>}<button className="underline block mt-2" disabled={busy} onClick={revise}>Create separate Results revision</button></div>:<><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>I separately reviewed exact Results wording, provenance and limitations (or hold/reject stale evidence).</label><label className="text-sm">Results review rationale<textarea className={field} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><div className="flex gap-2 flex-wrap">{["Reviewed","Hold","Reject"].map(d=><button className={btn} key={d} disabled={busy||!reviewed||reviewReason.trim().length<8||(d==="Reviewed"&&!current)} onClick={()=>decide(d)}>{d==="Reviewed"?"Record Results review":d}</button>)}</div></>}
  <button className="underline block text-sm" disabled={busy} onClick={()=>{resetDraft();setDraftId("");setParentId(null);setSelectedIds([]);}}>Start separate Results draft</button></>}
  </>}
- {busy&&<p role="status">Verifying exact stored analysis evidence…</p>}{notice&&<p role="status" className="text-sm bg-teal-50 rounded-xl p-3">{notice}</p>}{error&&<p role="alert" className="text-sm bg-red-50 rounded-xl p-3">{error}</p>}
+ <OperationFeedback busy={busy} error={error} notice={notice} state={proposal||(draft&&!review)?"Needs Review":"Completed"} runningMessage="Verifying exact stored analysis evidence…" />
  </section>;
 }

@@ -1,3 +1,5 @@
+import {OperationFeedback} from "../OperationFeedback";
+import {safeOperationMessage,readOperationResponse} from "../../lib/operationState";
 import {GovernedGenericProposalView} from "./GovernedGenericProposalView";
 import React, { useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileText, PenLine, Sparkles, Upload } from "lucide-react";
@@ -55,6 +57,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<{ type: "error" | "success"; message: string } | null>(null);
   const [isRequestingAi, setIsRequestingAi] = useState(false);
+  const [isParsingProtocol,setIsParsingProtocol]=useState(false);
   const [showAi,setShowAi]=useState(workspace.sourceMode==="AI Proposal");
 
   const persistWorkspace = (nextWorkspace: typeof workspace, recordsGatewayAiCall = false) => {
@@ -97,6 +100,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
 
   const handleProtocolUpload = async (file?: File) => {
     if (!file) return;
+    setNotice(null);
     const isTextFile = file.type.startsWith("text/") || /\.(txt|md|markdown|csv)$/i.test(file.name);
     if (!isTextFile) {
       setNotice({
@@ -106,9 +110,12 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
       return;
     }
 
+    setIsParsingProtocol(true);
     try {
-      const text = await file.text();
+      if(!file.size||file.size>1024*1024)throw Error("Choose nonempty text no larger than 1 MiB.");
+      const text = new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
       const fields = extractMethodologyFieldsFromText(text);
+      if(!countCompletedMethodologyFields(fields))throw Error("No explicitly labelled methodology fields found. No fields were changed.");
       const extractedAt = new Date().toISOString();
       persistWorkspace({
         ...createMethodologyWorkspace("Protocol Upload", "Needs Review"),
@@ -124,9 +131,9 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
         type: "success",
         message: `Extracted ${countCompletedMethodologyFields(fields)} explicitly labelled field(s). Every field remains Needs Review.`,
       });
-    } catch {
-      setNotice({ type: "error", message: "Protocol extraction failed. No methodology fields were changed." });
-    }
+    } catch(error) {
+      setNotice({ type: "error", message: safeOperationMessage(error,"Protocol extraction failed. No methodology fields were changed.") });
+    }finally{setIsParsingProtocol(false);}
   };
 
   const requestAiProposal = async () => {
@@ -147,7 +154,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
           },
         }),
       });
-      const payload = await response.json();
+      const payload = await readOperationResponse(response);
       if (!response.ok || payload.status !== "completed" || !payload.proposal) {
         throw new Error(payload.error || "AI methodology proposal failed.");
       }
@@ -168,7 +175,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
     } catch (error) {
       setNotice({
         type: "error",
-        message: error instanceof Error ? error.message : "AI methodology proposal failed. No fallback content was generated.",
+        message: safeOperationMessage(error,"AI methodology proposal failed. No fallback content was generated."),
       });
     } finally {
       setIsRequestingAi(false);
@@ -266,12 +273,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
         </div>
       )}
 
-      {notice && (
-        <div role="status" className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${notice.type === "error" ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
-          {notice.type === "error" ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
-          <span>{notice.message}</span>
-        </div>
-      )}
+      <OperationFeedback busy={isParsingProtocol||isRequestingAi} error={notice?.type==="error"?notice.message:undefined} notice={notice?.type==="success"?notice.message:undefined} state="Needs Review"/>
 
       <div className="bg-white p-5 sm:p-6 rounded-xl border border-stone-200 space-y-5">
         <div className="flex items-center justify-between gap-3">
