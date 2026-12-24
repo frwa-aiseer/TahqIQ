@@ -1,3 +1,5 @@
+import {resolvePublicationSystematicDraft} from "./governedSystematicDraftRoutes";
+import {resolveCurrentSystematicGap} from "./governedSystematicGapRoutes";
 import {resolvePublicationQualitativeDraft} from "./governedQualitativeDraftRoutes";
 import type {ProjectState} from "../types";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowTransaction,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
@@ -33,7 +35,7 @@ function kindFor(title:string):DependencyKind|null{
  const n=normalize(title);
  if(n==="introduction")return "Introduction";
  if(["methods","materials and methods","methodology"].includes(n))return "Methods";
- if(["results","findings","qualitative findings"].includes(n))return "Results";
+ if(["results","findings","qualitative findings","systematic findings"].includes(n))return "Results";
  return kindNames.find(k=>normalize(k)===n)||null;
 }
 async function project(ctx:Context,tx:WorkflowTransaction){
@@ -51,7 +53,7 @@ function sectionFor(p:ProjectState,kind:DependencyKind){
  return matches[0];
 }
 function revision(p:ProjectState,b:Record<string,unknown>){if(b.expectedVersion!==(p.version||1)||b.expectedRevision!==(p.trustedTransitionIntegrity?.revision||0))return fail("Project version/revision changed; reload.","OPERATION_IDENTITY_CONFLICT");}
-type Basis={sectionId:string;kind:BaseKind;draftId:string;draftDigest:string;reviewDigest:string;citations:unknown[];links:unknown[]};
+type Basis={sectionId:string;kind:BaseKind|"Gap";draftId:string;draftDigest:string;reviewDigest:string;citations:unknown[];links:unknown[]};
 type Excerpt={index:number;start:number;end:number;text:string;digest:string};
 type Dependency={sectionId:string;title:string;kind:DependencyKind;draftId:string;draftDigest:string;reviewDigest:string;textDigest:string;origins:string[];limitations:string[];excerpts:Excerpt[];basis:Basis[]};
 function excerpts(s:string){
@@ -64,7 +66,7 @@ function excerpts(s:string){
  if(!found.length||found.length>100)return fail("No bounded exact reviewed wording excerpts.");
  return found;
 }
-const safeEvidence=(e:any)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentHash:e.documentHash,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest});
+const safeEvidence=(e:any)=>({evidenceId:e.evidenceId,sourceId:e.sourceId,documentHash:e.documentHash,chunkHash:e.chunkHash,sourceLocation:e.sourceLocation,evidenceDigest:e.evidenceDigest,sourceCheckId:e.sourceCheckId,receiptDigest:e.receiptDigest,...(e.systematicProof?{systematicProof:e.systematicProof}:{})});
 async function resolveDependency(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind:DependencyKind,timestamp:string,cache:Map<string,Dependency>):Promise<Dependency>{
  const s=sectionFor(p,kind),old=cache.get(s.id);if(old)return old;
  const h=await readPublicationDraftHead(ctx,tx,s.id);
@@ -75,6 +77,11 @@ async function resolveDependency(ctx:Context,tx:WorkflowTransaction,p:ProjectSta
   if(d.sectionId!==s.id)return fail("Introduction head belongs to other section.");
   wording=d.text;limitations=d.limitations;reviewDigest=r.reviewDigest;origins=["Reviewed literature claims; registry/evidence validity rechecked."];
   basis=[{sectionId:s.id,kind,draftId:h.draftId,draftDigest:h.draftDigest,reviewDigest,citations:d.citations.map(c=>({...c})),links:d.spans.map(x=>({claimId:x.claimId,claimDigest:x.claimDigest,claimProposalId:x.claimProposalId,citationLabels:x.citationLabels,directEvidence:x.directEvidence.map(safeEvidence),contextEvidence:x.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}))}];
+ }else if((kind==="Methods"||kind==="Results")&&h.kind===kind&&h.draftId.startsWith("sysdraft-")){
+  const r=await resolvePublicationSystematicDraft(ctx,tx,h.draftId,h.draftDigest,timestamp),d=r.draft;
+  if(d.assembly.sectionId!==s.id||d.assembly.kind!==kind)return fail("Systematic dependency belongs to another section.");
+  wording=d.assembly.text;limitations=d.assembly.limitations;reviewDigest=r.reviewDigest;origins=d.assembly.origins;
+  basis=[{sectionId:s.id,kind,draftId:h.draftId,draftDigest:h.draftDigest,reviewDigest,citations:d.assembly.citations,links:[d.assembly.links]}];
  }else if((kind==="Methods"||kind==="Results")&&h.kind===kind&&h.draftId.startsWith("qualdraft-")){
   const r=await resolvePublicationQualitativeDraft(ctx,tx,h.draftId,h.draftDigest),d=r.draft;
   if(d.assembly.sectionId!==s.id||d.assembly.kind!==kind)return fail("Qualitative dependency belongs to another section.");
@@ -106,6 +113,9 @@ async function candidates(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind
  const list:Dependency[]=[];for(const k of deps[kind])list.push(await resolveDependency(ctx,tx,p,k,timestamp,cache));
  if(p.projectType==="Original qualitative research"){const links=list.flatMap(x=>x.basis).filter(b=>b.kind==="Methods"||b.kind==="Results").flatMap(b=>b.links) as any[];
   if(!links.length||links.some(x=>typeof x.qualitativeBinding!=="string")||new Set(links.map(x=>x.qualitativeBinding)).size!==1)return fail("Qualitative Methods and Findings must share the exact reviewed question, protocol and coding receipt.");}
+ if(p.projectType==="Systematic review"){const links=list.flatMap(x=>x.basis).filter(b=>b.kind==="Methods"||b.kind==="Results").flatMap(b=>b.links) as any[];
+  if(!links.length||links.some(x=>typeof x.systematicBinding!=="string")||new Set(links.map(x=>x.systematicBinding)).size!==1)return fail("Systematic Methods and Findings must share the exact current review cohort, stage and resolution.");
+ }
  return {section,list};
 }
 function dedupBasis(list:Dependency[]){const m=new Map<string,Basis>();for(const d of list)for(const b of d.basis){const old=m.get(b.sectionId);if(old&&digest(old)!==digest(b))return fail("Conflicting transitive source dependency.");m.set(b.sectionId,b);}return [...m.values()].sort((a,b)=>a.sectionId.localeCompare(b.sectionId));}
@@ -115,11 +125,22 @@ async function assemble(ctx:Context,tx:WorkflowTransaction,p:ProjectState,kind:K
  const blocks=list.map(dep=>{
   const selection=selected.find(x=>x.sectionId===dep.sectionId);const excerpt=dep.excerpts.find(e=>e.index===selection?.excerptIndex);
   if(!excerpt||excerpt.digest!==selection?.excerptDigest)return fail("Exact reviewed selected excerpt changed or invalid.");
+  if(p.projectType==="Systematic review"&&dep.kind==="Results"&&!excerpt.text.startsWith("Researcher-approved exact finding:"))return fail("Select an exact evidence-linked finding from the reviewed Results section.");
   return {sectionId:dep.sectionId,title:dep.title,kind:dep.kind,draftId:dep.draftId,draftDigest:dep.draftDigest,reviewDigest:dep.reviewDigest,sourceTextDigest:dep.textDigest,excerptIndex:excerpt.index,start:excerpt.start,end:excerpt.end,excerptDigest:excerpt.digest,exactText:excerpt.text};
  });
  const origins=[...new Set(list.flatMap(x=>x.origins))],limitations=[...new Set([...list.flatMap(d=>d.limitations),"Extractive author-selected draft, not an independent synthesis, causal inference, scientific validation or publication approval."])];
- const body=[wording[kind],...origins,...blocks.flatMap(b=>["Exact reviewed wording from "+b.title+" (source-section scoped citations/results, not new assertions):",b.exactText]),"Limitations:",...limitations].join("\n\n");
- const result={sectionId:section.id,sectionTitle:section.title,sectionVersion:section.version,kind,text:body,blocks,origins,limitations,basis:dedupBasis(list)};
+ const basis=dedupBasis(list),extra:string[]=[];
+ if(p.projectType==="Systematic review"&&kind==="Discussion"){
+  const {receipt:g,receiptDigest}=await resolveCurrentSystematicGap(ctx,tx,p,timestamp);
+  const systematicBasis=basis.filter(b=>b.kind==="Methods"||b.kind==="Results").flatMap(b=>b.links) as any[];
+  if(systematicBasis.some(x=>x.systematicBinding!==g.assembly.systematicBinding))return fail("Scientific gap does not match current systematic manuscript cohort.");
+  extra.push("Author-reviewed scientific gap and limitations (gap-scoped citations):",g.assembly.wording);
+  limitations.push(...g.assembly.limitations);
+  basis.push({sectionId:"gap-"+g.id,kind:"Gap",draftId:g.id,draftDigest:receiptDigest,reviewDigest:receiptDigest,citations:g.assembly.citations,links:[{systematicBinding:g.assembly.systematicBinding,reviewId:g.assembly.reviewId,stageDigest:g.assembly.stageDigest,resolutionDigest:g.assembly.resolutionDigest,decision:g.assembly.decision,claims:g.assembly.claims}]});
+  basis.sort((a,b)=>a.sectionId.localeCompare(b.sectionId));
+ }
+ const body=[wording[kind],...origins,...blocks.flatMap(b=>["Exact reviewed wording from "+b.title+" (source-section scoped citations/results, not new assertions):",b.exactText]),...extra,"Limitations:",...limitations].join("\n\n");
+ const result={sectionId:section.id,sectionTitle:section.title,sectionVersion:section.version,kind,text:body,blocks,origins,limitations,basis};
  if(Buffer.byteLength(JSON.stringify(result),"utf8")>250000)return fail("Bounded downstream draft exceeded; revise shorter verified source sections.");
  return result;
 }
@@ -152,11 +173,11 @@ function selections(v:unknown):Selection[]{
 export async function listSynthesisInputs(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,["kind"]))return fail("Exact downstream section kind required.","INVALID_OPERATION_REQUEST");const kind=getKind(body.kind);
  return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),{section,list}=await candidates(ctx,tx,p,kind,now()),latestHead=await readPublicationDraftHead(ctx,tx,section.id);
- return {status:"inputs",kind,sectionId:section.id,latestHead,authorChoice:wording[kind],dependencies:list.map(({basis:_,...x})=>x),projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};});
+ return {status:"inputs",kind,systematic:p.projectType==="Systematic review",sectionId:section.id,latestHead,authorChoice:wording[kind],dependencies:list.map(({basis:_,...x})=>x),projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};});
 }
 export async function previewSynthesis(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,["kind","selections"]))return fail("Exact reviewed excerpt IDs only.","INVALID_OPERATION_REQUEST");const kind=getKind(body.kind),selected=selections(body.selections);
- return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),assembly=await assemble(ctx,tx,p,kind,selected,now()),latestHead=await readPublicationDraftHead(ctx,tx,assembly.sectionId);return {status:"preview",assembly,inputDigest:digest(assembly),latestHead,authorChoice:wording[kind]};});
+ return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),assembly=await assemble(ctx,tx,p,kind,selected,now()),latestHead=await readPublicationDraftHead(ctx,tx,assembly.sectionId);return {status:"preview",assembly,inputDigest:digest(assembly),latestHead,authorChoice:wording[kind],projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};});
 }
 export async function createSynthesisDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,["kind","selections","inputDigest","authorChoice","confirmedExactDraft","confirmedNoNewFindings","rationale","draftKey","parentDraftId","expectedVersion","expectedRevision"])||typeof body.inputDigest!=="string"||!shaPattern.test(body.inputDigest)||body.confirmedExactDraft!==true||body.confirmedNoNewFindings!==true||!reason(body.rationale)||typeof body.draftKey!=="string"||!/^[A-Za-z0-9_-]{8,100}$/.test(body.draftKey)||!(body.parentDraftId===null||typeof body.parentDraftId==="string"&&/^(synthesisdraft|draft)-[a-f0-9]{48}$/.test(body.parentDraftId)))return fail("Exact author-selected source wording and limitation confirmation required.","INVALID_OPERATION_REQUEST");
@@ -165,17 +186,17 @@ export async function createSynthesisDraft(ctx:Context,body:unknown,now=()=>new 
  const id="synthesisdraft-"+digest({project:ctx.projectId,actor:ctx.actor.uid,key:body.draftKey}).slice(0,48);
  return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),a=await assemble(ctx,tx,p,kind,selected,now()),existing=await tx.get(path(ctx,id)),head=await readPublicationDraftHead(ctx,tx,a.sectionId);
  if(digest(a)!==body.inputDigest)return fail("Exact preview or source dependency changed.");
- if(existing){const d=read(ctx,existing,id);if(d.confirmationDigest!==body.inputDigest||d.confirmationRationale!==String(body.rationale).trim()||d.parentDraftId!==body.parentDraftId||digest(d.selections)!==digest(selected))return fail("Conflicting downstream draft key.","OPERATION_IDENTITY_CONFLICT");await validateCurrent(ctx,tx,p,d,now());return {status:"drafted",draft:d,draftDigest:digest(d),replayed:true};}
+ if(existing){const d=read(ctx,existing,id);if(d.confirmationDigest!==body.inputDigest||d.confirmationRationale!==String(body.rationale).trim()||d.parentDraftId!==body.parentDraftId||digest(d.selections)!==digest(selected))return fail("Conflicting downstream draft key.","OPERATION_IDENTITY_CONFLICT");await validateCurrent(ctx,tx,p,d,now());return {status:"drafted",draft:d,draftDigest:digest(d),projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,replayed:true};}
  revision(p,body);
  if(head?(![kind,"Literature"].includes(head.kind)||body.parentDraftId!==head.draftId):body.parentDraftId!==null)return fail("Explicit latest draft parent required.");
  if(head?.kind===kind){const old=read(ctx,await tx.get(path(ctx,head.draftId)),head.draftId);if(!await getReview(ctx,tx,old))return fail("Review or hold previous draft before revision.");}
  if(head?.kind==="Literature"){const raw=await tx.get(root(ctx)+"/manuscriptDrafts/"+head.draftId);if(!obj(raw)||raw.immutable!==true||!obj(raw.draft)||digest(raw.draft)!==head.draftDigest||raw.draft.sectionId!==a.sectionId||raw.draft.projectId!==ctx.projectId||raw.draft.actorUid!==ctx.actor.uid)return fail("Legacy literature draft origin not provable.");}
  const d:Draft={id,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,kind,sectionId:a.sectionId,createdAt:now(),parentDraftId:body.parentDraftId as string|null,selections:selected,assembly:a,confirmationDigest:digest(a),authorChoice:wording[kind],confirmationRationale:String(body.rationale).trim(),state:"Extractive draft only"};
- tx.create(path(ctx,id),{draft:d,draftDigest:digest(d),immutable:true});setPublicationDraftHead(ctx,tx,a.sectionId,kind,id,digest(d),d.createdAt,head);return {status:"drafted",draft:d,draftDigest:digest(d),replayed:false};});
+ tx.create(path(ctx,id),{draft:d,draftDigest:digest(d),immutable:true});setPublicationDraftHead(ctx,tx,a.sectionId,kind,id,digest(d),d.createdAt,head);return {status:"drafted",draft:d,draftDigest:digest(d),projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0,replayed:false};});
 }
 export async function inspectSynthesisDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,["draftId"])||typeof body.draftId!=="string"||!idPattern.test(body.draftId))return fail("Exact downstream draft ID required.","INVALID_OPERATION_REQUEST");
- return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),d=read(ctx,await tx.get(path(ctx,body.draftId as string)),body.draftId as string),review=await getReview(ctx,tx,d);try{await validateCurrent(ctx,tx,p,d,now());return {status:"ok",current:true,draft:d,draftDigest:digest(d),review};}catch{return {status:"ok",current:false,draft:{id:d.id,kind:d.kind,sectionId:d.sectionId,parentDraftId:d.parentDraftId},draftDigest:digest(d),review};}});
+ return store(ctx).transaction(async tx=>{const p=await project(ctx,tx),d=read(ctx,await tx.get(path(ctx,body.draftId as string)),body.draftId as string),review=await getReview(ctx,tx,d);try{await validateCurrent(ctx,tx,p,d,now());return {status:"ok",current:true,draft:d,draftDigest:digest(d),review,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};}catch{return {status:"ok",current:false,draft:{id:d.id,kind:d.kind,sectionId:d.sectionId,parentDraftId:d.parentDraftId},draftDigest:digest(d),review,projectVersion:p.version||1,projectRevision:p.trustedTransitionIntegrity?.revision||0};}});
 }
 export async function reviewSynthesisDraft(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,["draftId","draftDigest","confirmedExactDraft","decision","rationale","expectedVersion","expectedRevision"])||typeof body.draftId!=="string"||!idPattern.test(body.draftId)||typeof body.draftDigest!=="string"||!shaPattern.test(body.draftDigest)||body.confirmedExactDraft!==true||!["Reviewed","Hold","Reject"].includes(String(body.decision))||!reason(body.rationale))return fail("Separately review exact downstream draft and provenance.","INVALID_OPERATION_REQUEST");

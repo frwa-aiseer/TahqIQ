@@ -1,9 +1,12 @@
+import {inspectSystematicReporting} from "../server/governedSystematicReportingRoutes";
+import {inspectSystematicGap,saveSystematicGap} from "../server/governedSystematicGapRoutes";
+import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,reviewSynthesisDraft,inspectSynthesisDraft} from "../server/governedSynthesisRoutes";
 import {previewSystematicDraft,createSystematicDraft,reviewSystematicDraft,inspectSystematicDraft,resolvePublicationSystematicDraft} from "../server/governedSystematicDraftRoutes";
 import {createHash} from "node:crypto";
 import {describe,it,expect} from "vitest";
 import {createEmptyProject} from "../data/demoProject";
 import {runSearchStrategyAgent} from "../lib/searchStrategyAgent";
-import {inspectSystematicEvidenceCoverage,queryGovernedLiteratureEvidence,reviewGovernedLiteraturePassage,checkGovernedSourceRegistry,approveGovernedSourceRegistry,approveGovernedPassageEvidence,proposeGovernedClaim,decideGovernedClaim,inspectGovernedClaim,recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
+import {createGovernedDraft,reviewGovernedDraft,inspectSystematicEvidenceCoverage,queryGovernedLiteratureEvidence,reviewGovernedLiteraturePassage,checkGovernedSourceRegistry,approveGovernedSourceRegistry,approveGovernedPassageEvidence,proposeGovernedClaim,decideGovernedClaim,inspectGovernedClaim,recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
 import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
 import {digestWorkflowPayload as digest,deriveWorkflowOperationId,type AtomicWorkflowStore,type WorkflowTransaction} from "../server/durableWorkflowOrchestrator";
 class Store implements AtomicWorkflowStore{
@@ -107,6 +110,29 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  await expect(f.store.transaction(t=>resolvePublicationSystematicDraft(f.ctx,t,rd.draft.id,rd.draftDigest))).rejects.toThrow(/reviewed/);
  for(const dd of [md,rd])await reviewSystematicDraft(f.ctx,{draftId:dd.draft.id,draftDigest:dd.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Separate systematic section review",...revision()});
  expect((await f.store.transaction(t=>resolvePublicationSystematicDraft(f.ctx,t,rd.draft.id,rd.draftDigest))).draft.id).toBe(rd.draft.id);
+ const introClaim=String(((await decideGovernedClaim(f.ctx,{proposalId:claim.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Exact claim reviewed independently from evidence",...revision()})).disposition as Record<string,unknown>).claimId);
+ const intro=await createGovernedDraft(f.ctx,{draftKey:"systematic-intro-draft",sectionId:"sec-2",claimIds:[introClaim],parentDraftId:null,confirmedExactAssembly:true,...revision()});
+ await reviewGovernedDraft(f.ctx,{draftId:intro.draft.id,draftDigest:intro.draftDigest,decision:"Reviewed",confirmedExactDraft:true,rationale:"Separate systematic introduction review",...revision()});
+ const gapInput={...claimInput,proposalKey:"systematic-gap-claim",claimText:"The synthetic report is a fixture and provides no real research observations.",claimType:"Limitation",manuscriptSection:"Discussion",...revision()};
+ const gapProposal=await proposeGovernedClaim(f.ctx,gapInput),gapApproved=await decideGovernedClaim(f.ctx,{proposalId:gapProposal.proposal.proposalId,decision:"Approve",confirmedExactClaim:true,confirmedEvidenceAssessment:true,rationale:"Exact scoped evidence limitation",...revision()});
+ const gapId=String((gapApproved.disposition as Record<string,unknown>).claimId);
+ const initial=await inspectSystematicGap(f.ctx,{});expect(initial.eligible.map(x=>x.id)).toContain(gapId);
+ const gi={reviewId:r.id,decision:"Evidence-limited gap",claimIds:[gapId],parentId:null,rationale:"Researcher reviewed exact scoped limitation",confirmedEvidenceScope:true,...revision()};
+ await expect(saveSystematicGap(f.reviewer,gi)).rejects.toThrow(/owner/);
+ await expect(saveSystematicGap(f.ctx,{...gi,claimIds:[resultClaimId]})).rejects.toThrow(/Discussion limitation/);
+ const gr=await saveSystematicGap(f.ctx,gi);expect((await saveSystematicGap(f.ctx,gi)).replayed).toBe(true);
+ const synthIds:string[]=[];
+ for(const kind of ["Discussion","Conclusion","Abstract"]){
+  const ins=await listSynthesisInputs(f.ctx,{kind});const selections=ins.dependencies.map(dep=>{const e=dep.kind==="Results"?dep.excerpts.find(x=>x.text.startsWith("Researcher-approved exact finding:"))!:dep.excerpts[0];return {sectionId:dep.sectionId,excerptIndex:e.index,excerptDigest:e.digest};});
+  const v=await previewSynthesis(f.ctx,{kind,selections});
+  if(kind==="Discussion"){expect(v.assembly.text).toContain("Author-qualified limitation/gap");expect(v.assembly.basis.some(x=>x.kind==="Gap")).toBe(true);}
+  const d=await createSynthesisDraft(f.ctx,{kind,selections,inputDigest:v.inputDigest,authorChoice:v.authorChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:"Exact reviewed source excerpts and limitations",draftKey:"systematic-"+kind.toLowerCase()+"-draft",parentDraftId:null,...revision()});
+  synthIds.push(d.draft.id);await reviewSynthesisDraft(f.ctx,{draftId:d.draft.id,draftDigest:d.draftDigest,confirmedExactDraft:true,decision:"Reviewed",rationale:"Separate reviewed downstream section",...revision()});
+ }
+ const report=await inspectSystematicReporting(f.ctx,{});expect(report.sections.every(x=>x.status==="Current reviewed")).toBe(true);expect(report.checklist.find(x=>x.item==="Unique study grouping")?.status).toBe("Not established");expect(report.publicationReady).toBe(false);
+ await expect(inspectSystematicReporting(f.reviewer,{})).rejects.toThrow(/owner/);
+ await saveSystematicGap(f.ctx,{...gi,decision:"Not established",claimIds:[],parentId:gr.id,rationale:"Revised explicit conservative gap judgement"});
+ expect((await inspectSynthesisDraft(f.ctx,{draftId:synthIds[2]})).current).toBe(false);
  // New version of same approved source is not included by the existing review.
  const d2=await uploadGovernedLiteratureDocument(f.ctx,{proposalOperationId:f.op,sourceId:source,documentVersion:"v2",filename:"synthetic.txt",fileBase64:bytes.toString("base64"),expectedHash:createHash("sha256").update(bytes).digest("hex"),rightsBasis:"Synthetic fixture created for test",confirmedRights:true,confirmedSourceMatch:true});
  await expect(queryGovernedLiteratureEvidence(f.ctx,{...query,documentIds:[d2.document.documentId]})).rejects.toThrow(/not a currently included/);
