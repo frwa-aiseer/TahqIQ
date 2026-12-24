@@ -345,7 +345,7 @@ function MainAppContent() {
                 canvas={project.canvas}
                 onUpdateCanvas={handleUpdateCanvas}
                 isDemoProject={project.isDemoProject}
-                projectId={project.id}
+                projectId={project.id} ownerUid={project.ownerUid} actorUid={user?.uid} publicProject={project.dataSensitivity==="Public"} saved={autosaveState==="Saved"} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0}
               /></div>
             )}
 
@@ -415,7 +415,7 @@ function MainAppContent() {
                 <ProtocolBuilderView
                   project={project}
                   onUpdateProject={(updatedProject) => setProject(updatedProject)}
-                  currentUserUid={user?.uid}
+                  currentUserUid={user?.uid} saved={autosaveState==="Saved"} onReadback={async(minimumVersion)=>{const latest=await getProjectById(project.id,true);if(!latest||(latest.version||1)<minimumVersion||!adoptServerProject(latest))return false;setProject(latest);return true;}}
                 />
                 {project.isDemoProject ? <DataLabView
                   datasets={project.datasets || []}

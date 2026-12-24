@@ -1,3 +1,4 @@
+import {requireAdoptedAiMethodology} from "./governedGenericAiRoutes";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {resolveReviewedQualitative} from "./governedQualitativeRoutes";
@@ -47,6 +48,7 @@ async function assemble(c:Context,t:WorkflowTransaction,p:ProjectState,i:Input){
  if(question.length!==1||digest(question[0])!==q.binding.questionDigest)return fail("Saved question changed.");
  const w=p.methodologyWorkspace;
  if(!w||w.reviewState!=="Researcher Approved"||w.researcherApproval?.approvedByUid!==c.actor.uid||!text(w.researcherApproval.approvedAt)||!["Researcher Entered","Protocol Upload","AI Proposal"].includes(w.sourceMode)||!obj(w.fields)||!text(w.fields.design)||!text(w.fields.populationOrDataSource)||!text(w.fields.analysisPlan)||METHODOLOGY_FIELD_KEYS.some(k=>typeof w.fields[k]!=="string"||w.fields[k].length>2000))return fail("Exact owner-reviewed methodology required.");
+ await requireAdoptedAiMethodology(c,t,p);
  const fields=METHODOLOGY_FIELD_KEYS.map(key=>({key,label:METHODOLOGY_FIELD_LABELS[key],value:w.fields[key].trim()||null}));
  const origin=q.binding.dataKind==="Synthetic"?"Synthetic corpus only; no real participants or observations claimed.":"Researcher-deidentified supplied corpus; participant consent, sampling and collection not independently verified.";
  const limitations=["Only researcher-confirmed qualitative coding and interpretation; no independent scientific validity, participant representativeness, prevalence, saturation, causal or generalizable claim established.","No direct corpus quotation authorized; provenance uses hashed line locators only.","Protocol and ethics details are researcher-reported/planned, not independently verified as performed.","Review-only draft; no publication approval."];

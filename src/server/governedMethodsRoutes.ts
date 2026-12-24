@@ -1,3 +1,4 @@
+import {requireAdoptedAiMethodology} from "./governedGenericAiRoutes";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowTransaction,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
 import {publicationRoot,readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {resolveMethodsAnalysis} from "./governedAnalysisRoutes";
@@ -35,6 +36,7 @@ async function assemble(ctx:Context,tx:WorkflowTransaction,p:ProjectState,input:
  const analysis=await resolveMethodsAnalysis(ctx,tx,input.analysisId);
  if(!Array.isArray(analysis.assumptions)||analysis.assumptions.length>20||analysis.assumptions.some(a=>!text(a,500)))return fail("Bounded saved analysis assumptions required.");
  if(analysis.questionId!==q[0].id)return fail("Reviewed analysis must belong to the exact approved question.");
+ await requireAdoptedAiMethodology(ctx,tx,p);
  const fields=METHODOLOGY_FIELD_KEYS.map(key=>({key,label:METHODOLOGY_FIELD_LABELS[key],value:w.fields[key].trim()||null}));
  const origin=analysis.dataKind==="Synthetic"?"Synthetic input only — no real measurements or participants claimed.":"Researcher-deidentified supplied data; collection and measurement facts are not independently verified.";
  // All protocol prose is verbatim owner-reported, explicitly not represented as performed.

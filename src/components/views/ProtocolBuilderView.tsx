@@ -1,3 +1,4 @@
+import {GovernedGenericProposalView} from "./GovernedGenericProposalView";
 import React, { useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileText, PenLine, Sparkles, Upload } from "lucide-react";
 import type { MethodologyFields, MethodologySourceMode, ProjectState } from "../../types";
@@ -15,6 +16,8 @@ interface ProtocolBuilderViewProps {
   project: ProjectState;
   onUpdateProject?: (project: ProjectState) => void;
   currentUserUid?: string;
+  saved?:boolean;
+  onReadback?:(v:number)=>Promise<boolean>;
 }
 
 const SOURCE_PATHS: Array<{
@@ -46,12 +49,13 @@ const SOURCE_PATHS: Array<{
 export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   project,
   onUpdateProject,
-  currentUserUid,
+  currentUserUid,saved=false,onReadback,
 }) => {
   const workspace = useMemo(() => getMethodologyWorkspace(project), [project]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<{ type: "error" | "success"; message: string } | null>(null);
   const [isRequestingAi, setIsRequestingAi] = useState(false);
+  const [showAi,setShowAi]=useState(workspace.sourceMode==="AI Proposal");
 
   const persistWorkspace = (nextWorkspace: typeof workspace, recordsGatewayAiCall = false) => {
     const now = new Date().toISOString();
@@ -75,12 +79,14 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   };
 
   const selectPath = (mode: MethodologySourceMode) => {
-    if (workspace.sourceMode === mode) return;
+    if(!project.isDemoProject&&mode==="AI Proposal"){setShowAi(true);setNotice(null);return;}
+    setShowAi(false);if (workspace.sourceMode === mode) return;
     persistWorkspace(createMethodologyWorkspace(mode, mode === "Protocol Upload" ? "Needs Review" : mode === "AI Proposal" ? "AI Suggested" : "Draft"));
     setNotice(null);
   };
 
   const updateField = (key: keyof MethodologyFields, value: string) => {
+    if(!project.isDemoProject&&workspace.sourceMode==="AI Proposal")return;
     persistWorkspace({
       ...workspace,
       reviewState: workspace.sourceMode === "AI Proposal" ? "AI Suggested" : workspace.sourceMode === "Protocol Upload" ? "Needs Review" : "Draft",
@@ -170,6 +176,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
   };
 
   const approveWorkspace = () => {
+    if(!project.isDemoProject&&workspace.sourceMode==="AI Proposal"){setNotice({type:"error",message:"Use exact server proposal adoption, not client approval."});return;}
     if (workspace.sourceMode === "AI Proposal" && !workspace.aiProposal) {
       setNotice({type:"error",message:"A methodology proposal must be received before review."});
       return;
@@ -209,7 +216,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
         </div>
       </div>
 
-      <p className="text-sm text-stone-700">Choose one methodology source. Switching source starts a new draft and clears the previous fields and approval. Save a copy of any wording you need first.</p>
+      <p className="text-sm text-stone-700">Choose one methodology source. Switching between manual sources starts a new draft. Requesting a local proposal preserves saved methodology until explicit server adoption.</p>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-label="Methodology source path">
         {SOURCE_PATHS.map(({ mode, title, description, icon: Icon }) => (
           <button
@@ -217,7 +224,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
             type="button"
             onClick={() => selectPath(mode)}
             className={`text-left p-4 rounded-xl border transition-colors ${workspace.sourceMode === mode ? "border-[#053B2E] bg-[#053B2E]/5" : "border-stone-200 bg-white hover:border-stone-300"}`}
-            aria-pressed={workspace.sourceMode === mode}
+            aria-pressed={!project.isDemoProject&&mode==="AI Proposal"?showAi:!showAi&&workspace.sourceMode===mode}
           >
             <Icon className="w-4 h-4 text-[#053B2E] mb-2" />
             <div className="text-xs font-semibold text-stone-900">{title}</div>
@@ -246,7 +253,8 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
         </div>
       )}
 
-      {workspace.sourceMode === "AI Proposal" && (
+      {!project.isDemoProject&&showAi&&<div key={"local-methodology:"+project.id+":"+currentUserUid}><GovernedGenericProposalView kind="methodology" projectId={project.id} ownerUid={project.ownerUid} actorUid={currentUserUid} publicProject={project.dataSensitivity==="Public"} saved={saved} version={project.version||1} revision={project.trustedTransitionIntegrity?.revision||0} onReadback={onReadback}/></div>}
+      {project.isDemoProject&&workspace.sourceMode === "AI Proposal" && (
         <div className="bg-indigo-50/60 p-4 rounded-xl border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="text-xs font-semibold text-indigo-950">AI output is a proposal only</div>
@@ -281,6 +289,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
               <textarea
                 value={workspace.fields[key]}
                 onChange={(event) => updateField(key, event.target.value)}
+                readOnly={!project.isDemoProject&&workspace.sourceMode==="AI Proposal"}
                 placeholder="Researcher Input Required"
                 rows={key === "analysisPlan" || key === "limitations" ? 4 : 3}
                 className="w-full rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-amber-700/70 focus:outline-none focus:ring-2 focus:ring-[#053B2E]/20 focus:border-[#053B2E]"
@@ -296,7 +305,7 @@ export const ProtocolBuilderView: React.FC<ProtocolBuilderViewProps> = ({
           <button
             type="button"
             onClick={approveWorkspace}
-            disabled={workspace.reviewState === "Researcher Approved" || (workspace.sourceMode==="AI Proposal" && !workspace.aiProposal)}
+            disabled={workspace.reviewState === "Researcher Approved" || (workspace.sourceMode==="AI Proposal" && (!workspace.aiProposal||!project.isDemoProject))}
             className="px-4 py-2 rounded-lg border border-[#053B2E] text-[#053B2E] disabled:opacity-50 text-xs font-semibold"
           >
             {workspace.reviewState === "Researcher Approved" ? "Researcher Approved" : "Approve as researcher"}

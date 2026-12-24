@@ -77,7 +77,7 @@ Analysis plan: Researcher-defined regression specification
     expect(JSON.stringify(fields)).not.toContain("200 participants");
   });
 
-  it("switches uploads to Needs Review and AI requests to AI Suggested", () => {
+  it("switches uploads to Needs Review without replacing the saved draft on AI request", () => {
     const project = blankProject("Economics", "Original quantitative research");
     const onUpdateProject = vi.fn();
     const { rerender } = render(
@@ -97,17 +97,11 @@ Analysis plan: Researcher-defined regression specification
     const uploadProject = onUpdateProject.mock.calls.at(-1)?.[0] as ProjectState;
     rerender(<ProtocolBuilderView project={uploadProject} onUpdateProject={onUpdateProject} />);
     fireEvent.click(screen.getByRole("button", { name: /request ai proposal/i }));
-    expect(onUpdateProject).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        methodologyWorkspace: expect.objectContaining({
-          sourceMode: "AI Proposal",
-          reviewState: "AI Suggested",
-        }),
-      })
-    );
+    expect(onUpdateProject).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("region", {name:"Governed local methodology proposal"})).toBeInTheDocument();
   });
 
-  it("keeps AI-proposed fields AI Suggested when edited", () => {
+  it("keeps legacy AI-proposed fields read-only until a server adoption", () => {
     const project = blankProject("Engineering", "Engineering experiment");
     project.methodologyWorkspace = {
       sourceMode: "AI Proposal",
@@ -127,23 +121,17 @@ Analysis plan: Researcher-defined regression specification
       target: { value: "Researcher-edited proposed design" },
     });
 
-    expect(onUpdateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        methodologyWorkspace: expect.objectContaining({
-          reviewState: "AI Suggested",
-          researcherApproval: undefined,
-        }),
-      })
-    );
+    expect(screen.getByLabelText("Design")).toHaveAttribute("readonly");
+    expect(screen.getByRole("button",{name:/approve as researcher/i})).toBeDisabled();
+    expect(onUpdateProject).not.toHaveBeenCalled();
   });
 
   it("requires an attributable signed-in researcher before approval", () => {
     const project = blankProject("Clinical Research", "Randomized controlled trial");
     project.methodologyWorkspace = {
-      sourceMode: "AI Proposal",
-      reviewState: "AI Suggested",
+      sourceMode: "Researcher Entered",
+      reviewState: "Draft",
       fields: { ...createBlankMethodologyFields(), design:"Synthetic reviewed design" },
-      aiProposal: {generatedAt:"2026-08-22T00:00:00.000Z",model:"synthetic fixture",promptVersion:"tq-vsc-003-v1"},
       updatedAt: "2026-08-22T00:00:00.000Z",
     };
     const onUpdateProject = vi.fn();

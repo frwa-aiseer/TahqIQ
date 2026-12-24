@@ -137,7 +137,7 @@ export class LocalGeneralLlmEndpointAdapter extends ConfigurableEndpointProvider
   readonly id: string;
   constructor(configuration: EndpointProviderConfiguration) { super(configuration); this.id = configuration.providerId; }
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
-    const raw = await this.request("/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: request.model || this.model, messages: [{ role: "system", content: String(request.config.systemInstruction || "") }, { role: "user", content: request.contents }], response_format: request.config.responseMimeType === "application/json" ? { type: "json_object" } : undefined, tools: request.config.tools }) });
+    const raw = await this.request("/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: request.model || this.model, messages: [{ role: "system", content: String(request.config.systemInstruction || "") }, { role: "user", content: request.contents }], response_format: request.config.responseMimeType === "application/json" ? { type: "json_object" } : undefined, max_tokens:request.config.maxOutputTokens,stream:false,tools: request.config.tools }) });
     if (!object(raw) || !Array.isArray(raw.choices)) throw new Error("Local general LLM endpoint returned malformed output.");
     const firstChoice = raw.choices[0];
     if (!object(firstChoice) || !object(firstChoice.message) || typeof firstChoice.message.content !== "string") throw new Error("Local general LLM endpoint returned malformed output.");

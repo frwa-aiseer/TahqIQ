@@ -396,8 +396,8 @@ describe("R01c trusted server safe-input classification and stable operation ide
     expect(server).toContain("Use governed literature proposal with exact saved Public question and explicit model-processing consent.");
     expect(server).toContain('permittedProviders: ["local-general-llm"], preferredTier');
     // Existing routes call getAiGateway(...) with only 1 argument (no verifyOpenRouterInput) and default Confidential privacy.
-    expect(server).toContain("await (await getAiGateway(authenticatedRequest)).execute");
-    expect(server).toContain("await (await getAiGateway(req)).execute");
+    expect(server).toContain("Use exact saved local AI intake proposal workflow.");
+    expect(server).toContain("Use exact saved local methodology proposal and separate human adoption workflow.");
     expect(server).toContain('sensitivity: AiTaskPrivacyDeclaration["sensitivity"] = "Confidential"');
     expect(rules).toContain("request.resource.data.get('dataSensitivity', null) == resource.data.get('dataSensitivity', null)");
   });

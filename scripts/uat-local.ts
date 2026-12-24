@@ -1,3 +1,6 @@
+import {createServer as createHttpServer} from "node:http";
+import {LocalGeneralLlmEndpointAdapter} from "../src/server/localModelProviders";
+import {assertGenericConsent} from "../src/server/governedGenericAiRoutes";
 import {createGovernedAiLedger,assertPublicModelConsent} from "../src/server/governedAiLedger";
 /**
  * Isolated, synthetic UAT harness. Not a production entry point.
@@ -41,7 +44,23 @@ console.log("UAT seeded exactly two synthetic emulator accounts and three projec
 let modelCalls=0,retrievalCalls=0,registryCalls=0,suggestionCalls=0;
 const model="uat-fixture-local",provider:AiProvider={id:"gemini",generate:async request=>{modelCalls++;if(request.contents.includes('"maxResultsPerProvider":1'))return {text:"malformed synthetic fixture output",modelVersion:model,usage:{promptTokens:100,outputTokens:4,totalTokens:104}};const systematic=request.contents.includes("synthetic review screening");return {text:JSON.stringify({concepts:[{concept:systematic?"synthetic review screening":"crop irrigation",synonyms:systematic?["review process"]:["watering"]}],controlledVocabularySuggestions:[],inclusionConcepts:["experimental field"],exclusionConcepts:[],ambiguities:[]}),modelVersion:model,usage:{promptTokens:100,outputTokens:40,totalTokens:140}};}};
 const budget=new InMemoryAiBudgetStore();
+let genericCalls=0;
+const genericModel="uat-numeric-loopback-fixture";
+const localFixture=createHttpServer(async(req,res)=>{
+ res.setHeader("Content-Type","application/json");
+ if(req.method==="GET"&&req.url==="/health"){res.end(JSON.stringify({status:"healthy"}));return;}
+ if(req.method!=="POST"||req.url!=="/v1/chat/completions"){res.statusCode=404;res.end("{}");return;}
+ try{const chunks:Buffer[]=[];for await(const c of req)chunks.push(Buffer.from(c));const body=JSON.parse(Buffer.concat(chunks).toString());const input=JSON.parse(body.messages[1].content);
+ if(body.model!==genericModel||body.max_tokens!==1200||body.stream!==false||body.response_format?.type!=="json_object"||!["intake","methodology"].includes(input.kind)||!input.allowed)throw Error("Invalid exact local request.");
+ genericCalls++;const candidate=input.kind==="intake"?{...input.allowed,proposals:input.allowed.proposals.slice(0,2)}:input.allowed;
+ res.end(JSON.stringify({model:genericModel,choices:[{message:{content:JSON.stringify(candidate)},finish_reason:"stop"}],usage:{prompt_tokens:100,completion_tokens:30,total_tokens:130}}));
+ }catch{res.statusCode=400;res.end(JSON.stringify({error:"Synthetic fixture request rejected."}));}
+});
+await new Promise<void>(resolve=>localFixture.listen(0,"127.0.0.1",resolve));
+const localAddress=localFixture.address();if(!localAddress||typeof localAddress==="string"||localAddress.address!=="127.0.0.1")throw Error("Numeric loopback fixture required.");
+const genericEndpoint="http://127.0.0.1:"+localAddress.port;
 const server=await startServer({
+ genericGateway:async req=>{if(req.body.requestKey==="uat-unavailable-local")throw Error("Local model Not Configured (synthetic fixture).");const p=new LocalGeneralLlmEndpointAdapter({providerId:"local-general-llm",capability:"General LLM",model:genericModel,endpoint:genericEndpoint});await p.checkHealth();if(p.getStatus().state!=="Healthy")throw Error("Local fixture unavailable.");const ledger=createGovernedAiLedger(req.projectAuth!.projectRef,(p,a)=>assertGenericConsent(p,a,req.body));return new AiGateway(createModelRouterFromEnv({TEHQIQ_OPENROUTER_ENABLED:"false"}),new Map([[p.id,p]]),new PrivacyAwareTaskRouter("Local-Only",[{providerId:p.id,location:"Local",available:true,models:{FAST:genericModel,MAIN:genericModel,REVIEW:genericModel}}]),new AiBudgetGuard({version:"uat-zero-cost-generic-fixture",effectiveAt:"2026-01-01",entries:[{provider:p.id,model:genericModel,inputUsdPerMillionTokens:0,outputUsdPerMillionTokens:0}]},{softLimitUsd:1,hardLimitUsd:1,maxProviderCallsPerRequest:1,maxAgentLoopIterations:5,minimumRemainingUsdByTier:{}},budget),ledger.record,undefined,undefined,undefined,ledger.begin);},
  searchGateway:async req=>new AiGateway(createModelRouterFromEnv({TEHQIQ_MODEL_FAST:model,TEHQIQ_MODEL_MAIN:model,TEHQIQ_MODEL_REVIEW:model,TEHQIQ_OPENROUTER_ENABLED:"false"}),new Map([["gemini",provider]]),new PrivacyAwareTaskRouter("Standard Cloud",[{providerId:"gemini",location:"Cloud",available:true,models:{FAST:model,MAIN:model,REVIEW:model}}]),new AiBudgetGuard({version:"uat-zero-cost-fixture",effectiveAt:"2026-01-01",entries:[{provider:"gemini",model,inputUsdPerMillionTokens:0,outputUsdPerMillionTokens:0}]},{softLimitUsd:1,hardLimitUsd:1,maxProviderCallsPerRequest:2,maxAgentLoopIterations:3,minimumRemainingUsdByTier:{}},budget),createGovernedAiLedger(req.projectAuth!.projectRef).record,undefined,undefined,undefined,createGovernedAiLedger(req.projectAuth!.projectRef,(p,a)=>assertPublicModelConsent(p,a,req.body)).begin),
  qualitativeGateway:async req=>{const local="uat-local-suggestion-fixture",p:AiProvider={id:"local-general-llm",generate:async request=>{suggestionCalls++;if(!request.contents.includes("Synthetic supportive tool statement")||!request.contents.includes("Tool experience"))throw Error("Exact synthetic input missing.");return {text:JSON.stringify({suggestions:[{passageId:"p1",codeId:"c1"},{passageId:"p2",codeId:"c1"}]}),modelVersion:local,usage:{promptTokens:100,outputTokens:20,totalTokens:120}};}};
  return new AiGateway(createModelRouterFromEnv({TEHQIQ_OPENROUTER_ENABLED:"false"}),new Map([[p.id,p]]),new PrivacyAwareTaskRouter("Local-Only",[{providerId:p.id,location:"Local",available:true,models:{FAST:local,MAIN:local,REVIEW:local}}]),new AiBudgetGuard({version:"uat-zero-cost-local-fixture",effectiveAt:"2026-01-01",entries:[{provider:p.id,model:local,inputUsdPerMillionTokens:0,outputUsdPerMillionTokens:0}]},{softLimitUsd:1,hardLimitUsd:1,maxProviderCallsPerRequest:2,maxAgentLoopIterations:3,minimumRemainingUsdByTier:{}},budget),createGovernedAiLedger(req.projectAuth!.projectRef).record,undefined,undefined,undefined,createGovernedAiLedger(req.projectAuth!.projectRef,(p,a)=>assertPublicModelConsent(p,a,req.body)).begin);},
@@ -51,7 +70,7 @@ const server=await startServer({
 try{
  const child=spawn("python",["scripts/uat-browser.py"],{stdio:"inherit",env:process.env});
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
- if(modelCalls!==5||retrievalCalls!==4||registryCalls!==4||suggestionCalls!==1)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls}`);
+ if(modelCalls!==5||retrievalCalls!==4||registryCalls!==4||suggestionCalls!==1||genericCalls!==4)throw Error(`Unexpected fixture provider counts model=${modelCalls} retrieval=${retrievalCalls} registry=${registryCalls} localSuggestion=${suggestionCalls} genericHttp=${genericCalls}`);
  const files=await db.collection("projects/uat-owner-project/privateFiles").get();
  if(files.size!==1)throw Error("Expected one real private file receipt.");
  const f=files.docs[0].data(),audit=await db.collection("projects/uat-owner-project/privateFileAudits").get();
@@ -59,7 +78,7 @@ try{
  const [meta]=await bucket.file(f.storagePath,{generation:f.generation}).getMetadata();
  if(meta.metadata?.firebaseStorageDownloadTokens||(meta as any).downloadTokens)throw Error("Emulator private object token detected.");
  console.log("Actual Admin GCS emulator object metadata without download-token field; two immutable private audits. Production target bucket not verified.");
- console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls}; no real provider requests.`);
-}finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await db.terminate();await deleteApp(app);}
+ console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}; no real provider requests.`);
+}finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>localFixture.close(()=>resolve()));await db.terminate();await deleteApp(app);}
 // The test-only launcher owns its process; do not leave Vite/SDK background handles running.
 process.exit(0);

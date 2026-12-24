@@ -1,3 +1,4 @@
+import {generateGenericProposal,inspectGenericProposal,decideGenericProposal,assertGenericConsent} from "./src/server/governedGenericAiRoutes";
 import {rejectPersistedLiteraturePlan} from "./src/server/literatureRetrievalRoutes";
 import {createGovernedAiLedger,inspectGovernedAiLedger,assertPublicModelConsent} from "./src/server/governedAiLedger";
 import {reviewComparisonVisuals} from "./src/server/governedResultVisuals";
@@ -84,6 +85,7 @@ export interface LocalUatFixtures {
  retrieval:LiteratureRetrievalAgentOptions;
  registryFetch:typeof fetch;
  qualitativeGateway?:(req:AuthenticatedProjectRequest)=>Promise<AiGateway>;
+ genericGateway?:(req:AuthenticatedProjectRequest)=>Promise<AiGateway>;
 }
 export async function startServer(fixtures?:LocalUatFixtures) {
   if(fixtures){assertLocalEmulatorEnvironment(process.env);if(process.env.NODE_ENV!=="test")throw Error("Fixture providers are test-only.");}
@@ -103,7 +105,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|ai-ledger\/inspect$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -149,7 +151,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
-    const ledger=createGovernedAiLedger(projectRef,(p,a)=>assertPublicModelConsent(p,a,req.body));
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);});
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -356,129 +358,18 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     }
   });
 
-  // 1. AI Agent Orchestrator Endpoint
-  app.post("/api/gemini/agent", protectedProjectRoute(PROJECT_WRITER_ROLES, 1024 * 1024), async (req, res) => {
-    const authenticatedRequest = req as AuthenticatedProjectRequest;
-    try {
-      const requestValidation = validateAgentRequest(req.body);
-      if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
-      const { agentId, context } = requestValidation.value;
-      let agentContract: AgentContract;
-      try {
-        agentContract = agentRegistry.authorizeFrontend(agentId, authenticatedRequest.projectAuth!.role, Object.keys(context));
-      } catch (error: any) {
-        const message = String(error?.message || "Agent invocation is not permitted.");
-        return res.status(message.includes("not registered") ? 404 : 403).json({ status: "failed", error: message });
-      }
-      if (agentContract.modelTier === "Deterministic" || !agentContract.allowedTools.includes("structured-language-model")) {
-        return res.status(403).json({ status: "failed", error: `Agent '${agentId}' is not available through the language-model endpoint.` });
-      }
-      const systemInstruction = `You are TehqIQ's registered ${agentContract.id} agent.
-Purpose: ${agentContract.purpose}
-Allowed tools: ${agentContract.allowedTools.join(", ")}.
-Required workflow state: ${agentContract.requiredWorkflowStates.join("; ")}.
-Output contract: ${agentContract.outputSchema.id} v${agentContract.outputSchema.version}; required fields: ${agentContract.outputSchema.requiredFields.join(", ")}.
-Human review: ${agentContract.humanReviewRequirement}. Output is a proposal and must not represent itself as approved.
-Prohibited behavior: ${agentContract.prohibitedBehavior.join("; ")}.
-Use only the supplied allowed artifacts. Preserve missing information explicitly and do not infer missing research facts.
-
-Notice: TehqIQ assists researchers but does not replace subject expertise, ethical approval, statistical review, scholarly judgment or author responsibility.`;
-
-      const userMessage = `Allowed input artifacts: ${JSON.stringify(context)}\n\nPerform only the registered purpose stated in the system instruction.`;
-
-      const gatewayResult = await (await getAiGateway(authenticatedRequest)).execute({
-        projectId: authenticatedRequest.projectAuth!.projectId, actor: gatewayActor(authenticatedRequest), agentId: agentContract.id,
-        promptVersion: "registered-agent-v1", responseSchemaId: "AgentSuggestionEnvelope-v1", systemInstruction, contents: userMessage,
-        inputArtifacts: Object.keys(context).map((type) => ({ id: `context:${type}`, type })), temperature: 0.2,
-        privacy: taskPrivacy("FAST"),
-        budget: taskBudget(`${systemInstruction}\n${userMessage}`, `request:${authenticatedRequest.projectAuth!.projectId}:research-intake:${Date.now()}`),
-        responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: { type: Type.STRING },
-              proposals: { type: Type.ARRAY, items: { type: Type.STRING } },
-              missingInformationFlags: { type: Type.ARRAY, items: { type: Type.STRING } },
-              evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ["summary", "proposals", "missingInformationFlags", "evidenceIds"],
-        },
-        validateResponse: (text) => parseAndValidateModelJson(text, validateAgentModelOutput),
-      });
-
-      res.json({
-        status: "completed",
-        result: gatewayResult.outputArtifact.data,
-        agentId,
-        timestamp: gatewayResult.ledgerEvent.timestamp,
-        aiGateway: gatewayResult,
-      });
-    } catch (error: any) {
-      console.error("AI agent request failed:", error instanceof AiGatewayError?error.code:"GATEWAY_FAILURE");
-      gatewayFailure(res, error, "AI agent request failed safely.");
-    }
-  });
-
-  // Client-controlled freeform writing/review is disabled. Governed drafts use exact stored claims only.
+  // Legacy arbitrary client-context model routes are deny-only. Use saved Public project proposal receipts.
+  app.post("/api/gemini/agent", protectedProjectRoute(PROJECT_WRITER_ROLES, 1024 * 1024),(_req,res)=>res.status(409).json({status:"failed",error:"Use exact saved local AI intake proposal workflow."}));
   app.post("/api/gemini/draft-section", protectedProjectRoute(PROJECT_WRITER_ROLES, 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Use the governed exact-claim draft workflow. Client content and approval flags are not accepted."}));
   app.post("/api/gemini/peer-review", protectedProjectRoute([...PROJECT_WRITER_ROLES,"Reviewer"], 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Freeform peer review is disabled pending governed critique and exact draft provenance."}));
-
-  // Domain-neutral methodology proposal. Output remains AI Suggested until a researcher approves it.
-  app.post("/api/gemini/methodology-proposal", protectedProjectRoute(PROJECT_WRITER_ROLES, 512 * 1024), async (request, res) => {
-    const req = request as AuthenticatedProjectRequest;
-    try {
-      const requestValidation = validateMethodologyRequest(req.body, req.projectAuth!.projectId);
-      if (!requestValidation.valid) return rejectInvalidRequest(res, requestValidation.errors);
-      const { projectId, projectContext } = requestValidation.value;
-
-      const methodologyProperties = {
-        design: { type: Type.STRING },
-        populationOrDataSource: { type: Type.STRING },
-        sampling: { type: Type.STRING },
-        eligibility: { type: Type.STRING },
-        interventionExposureComparator: { type: Type.STRING },
-        variablesOrOutcomes: { type: Type.STRING },
-        instruments: { type: Type.STRING },
-        dataCollection: { type: Type.STRING },
-        analysisPlan: { type: Type.STRING },
-        ethics: { type: Type.STRING },
-        limitations: { type: Type.STRING },
-      };
-
-      const systemInstruction = `You are a methodology proposal assistant. Return a reviewable proposal, never an approved protocol.
-Use only facts explicitly present in the supplied project context.
-Do not invent participants, sample sizes, power assumptions, instruments, timings, ethics approvals, statistical values, interventions, exposures, comparators, or data sources.
-For every unsupported field, return exactly "Researcher input required".
-Intervention, exposure, and comparator are optional and must remain "Researcher input required" when not supplied.`;
-      const gatewayResult = await (await getAiGateway(req)).execute({
-        projectId, actor: gatewayActor(req), agentId: "methodology-design", promptVersion: "tq-vsc-003-v1",
-        responseSchemaId: "MethodologyProposalOutput-v1", systemInstruction,
-        contents: `Create a domain-neutral methodology proposal using only this researcher-provided project context:\n${JSON.stringify(projectContext)}`,
-        inputArtifacts: [{ id: `project-context:${projectId}`, type: "researcherFacts" }], temperature: 0.1,
-        privacy: taskPrivacy("MAIN"),
-        budget: taskBudget(`${systemInstruction}\n${JSON.stringify(projectContext)}`, `request:${projectId}:methodology-design:${Date.now()}`),
-        responseSchema: {
-            type: Type.OBJECT,
-            properties: methodologyProperties,
-            required: [...METHODOLOGY_KEYS],
-        },
-        validateResponse: (text) => parseAndValidateModelJson(text, validateMethodologyModelOutput),
-      });
-
-      res.json({
-        status: "completed",
-        projectId,
-        reviewState: "AI Suggested",
-        proposal: gatewayResult.outputArtifact.data,
-        model: gatewayResult.model,
-        promptVersion: gatewayResult.promptVersion,
-        timestamp: gatewayResult.ledgerEvent.timestamp,
-        aiGateway: gatewayResult,
-      });
-    } catch (error: any) {
-      console.error("AI methodology request failed:", error instanceof AiGatewayError?error.code:"GATEWAY_FAILURE");
-      gatewayFailure(res, error, "AI methodology proposal failed safely. No fallback content was generated.");
-    }
-  });
+  app.post("/api/gemini/methodology-proposal", protectedProjectRoute(PROJECT_WRITER_ROLES, 512 * 1024),(_req,res)=>res.status(409).json({status:"failed",error:"Use exact saved local methodology proposal and separate human adoption workflow."}));
+  for(const name of ["generate","inspect","decide"]){
+    app.post("/api/projects/:projectId/ai-proposals/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
+      const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:db?.runTransaction?new FirestoreAtomicWorkflowStore(db):undefined};
+      try{const result=name==="generate"?await generateGenericProposal(ctx,req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)):name==="inspect"?await inspectGenericProposal(ctx,req.body):await decideGenericProposal(ctx,req.body);res.json(result);}
+      catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local proposal operation failed safely; no fallback."});}
+    });
+  }
 
   // 4. DOI Lookup Proxy Endpoint (Authoritative Registries)
   app.post("/api/sources/doi", protectedProjectRoute(ALL_PROJECT_ROLES, 16 * 1024), async (req, res) => {

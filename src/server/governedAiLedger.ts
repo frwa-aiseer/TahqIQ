@@ -1,3 +1,4 @@
+import {currentGenericAiDisposition} from "./governedGenericAiRoutes";
 import {parseAiDisposition,dispositionPath,exactGatewayOutput} from "./governedAiDisposition";
 import {currentSearchAiDisposition} from "./literatureRetrievalRoutes";
 import {currentQualitativeAiDisposition} from "./governedQualitativeRoutes";
@@ -40,7 +41,7 @@ export async function readBoundedAiLedger(t:WorkflowTransaction,projectId:string
   let humanDecision:any=null;const rawDecision=await t.get(dispositionPath(projectId,a.traceId)),drec=parseAiDisposition(rawDecision);
   if(drec&&valid&&event.status==="Succeeded"&&drec.projectId===projectId&&drec.traceId===a.traceId&&drec.actorUid===actor.uid&&drec.actorEmail===actor.email&&drec.artifactId===event.outputArtifactId&&drec.artifactDigest===outputDigest){
    const ctx={projectId,actor:{uid:actor.uid,email:actor.email,role:"Owner" as const}};
-   let current=false;try{await exactGatewayOutput(t,projectId,actor.uid,{traceId:drec.traceId,artifactId:drec.artifactId,eventId:drec.eventId,artifactDigest:drec.artifactDigest},a.agentId);current=drec.domain==="search"?await currentSearchAiDisposition(ctx,t,drec):await currentQualitativeAiDisposition(ctx,t,drec);}catch{/* invalid/stale, no approval inference */}
+   let current=false;try{await exactGatewayOutput(t,projectId,actor.uid,{traceId:drec.traceId,artifactId:drec.artifactId,eventId:drec.eventId,artifactDigest:drec.artifactDigest},a.agentId);current=drec.domain==="search"?await currentSearchAiDisposition(ctx,t,drec):drec.domain==="qualitative"?await currentQualitativeAiDisposition(ctx,t,drec):await currentGenericAiDisposition(ctx,t,drec);}catch{/* invalid/stale, no approval inference */}
    humanDecision={decision:drec.decision,current,domain:drec.domain,decidedAt:drec.decidedAt,receiptDigest:digest(drec),scientificApproval:false};
   }
   rows.push({traceId:a.traceId,timestamp:a.timestamp,agentId:a.agentId,actorUid:a.actorUid,provider:a.provider,model:valid?event.model:a.model,promptVersion:a.promptVersion,inputArtifactIds:a.inputArtifactIds,requestDigest:a.requestDigest,attemptDigest:raw.digest,status:valid?event.status:"Outcome unknown",disposition:valid?(event.status==="Failed"?"No proposal; gateway failed":event.disposition):"Not established",humanDecision,outputArtifactId:valid?event.outputArtifactId:null,usage:valid?event.usage:null,failureCode:valid?event.failureCode??null:null});

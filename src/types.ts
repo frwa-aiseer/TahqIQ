@@ -263,6 +263,8 @@ export interface MethodologyWorkspace {
     generatedAt: string;
     model: string;
     promptVersion: string;
+    receiptId?:string;
+    proposalDigest?:string;
   };
   researcherApproval?: {
     approvedAt: string;

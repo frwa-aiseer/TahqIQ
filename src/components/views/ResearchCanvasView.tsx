@@ -1,3 +1,4 @@
+import {GovernedGenericProposalView} from "./GovernedGenericProposalView";
 import React, { useState } from "react";
 import { ResearchCanvas } from "../../types";
 import { Sparkles, Lightbulb, ShieldCheck, FileText, Target, BookOpen } from "lucide-react";
@@ -8,17 +9,19 @@ interface ResearchCanvasViewProps {
   onUpdateCanvas: (updated: ResearchCanvas) => void;
   isDemoProject?: boolean;
   projectId?: string;
+  ownerUid?:string;actorUid?:string;publicProject?:boolean;saved?:boolean;version?:number;revision?:number;
 }
 
 export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
   canvas,
   onUpdateCanvas,
-  projectId, isDemoProject,
+  projectId, isDemoProject,ownerUid,actorUid,publicProject=false,saved=false,version=1,revision=0,
 }) => {
   // Controlled current-project input: never retain demo/previous-project content on switch.
   const formData = canvas;
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [showLocal,setShowLocal]=useState(false);
 
   const handleChange = (field: keyof ResearchCanvas, value: any) => {
     const updated = { ...formData, [field]: value };
@@ -70,7 +73,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
         </div>
 
         <button
-          onClick={handleGenerateAiSuggestions}
+          onClick={()=>isDemoProject?void handleGenerateAiSuggestions():setShowLocal(v=>!v)}
           disabled={isGeneratingAi}
           className="self-start sm:self-center bg-[#053B2E] hover:bg-[#053B2E]/90 text-white font-medium text-xs px-4 py-2 rounded-lg flex items-center space-x-2 transition shadow-xs"
         >
@@ -79,6 +82,7 @@ export const ResearchCanvasView: React.FC<ResearchCanvasViewProps> = ({
         </button>
       </div>
 
+      {!isDemoProject&&showLocal&&projectId&&<div key={"local-intake:"+projectId+":"+actorUid}><GovernedGenericProposalView kind="intake" projectId={projectId} ownerUid={ownerUid} actorUid={actorUid} publicProject={publicProject} saved={saved} version={version} revision={revision}/></div>}
       {aiNotice && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center space-x-2">
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
