@@ -537,3 +537,7 @@ Run `node --import tsx scripts/production-readiness.ts` for sanitized configurat
 
 ### Review-only numeric field evidence (R31a)
 New immutable review packages use `review-package-markdown-manifest-v3`; quantitative Results ledger schema 2 binds exact comparison field occurrences (Welch, paired Student-t, bootstrap) to reviewed computation provenance. Historical V2 packages retain their V1 ledger builder. Unmapped tokens/methods remain Unverified; do not treat a matching value or physical-unit guess as evidence. Unknown units and origin/assumptions require researcher review. No change to final submission hold.
+
+
+### R31b numeric manifest and multi-result transaction resilience
+New review-package V4 emits quantitative Results ledger schema3 for all ten currently governed statistics/simulation methods. Nested group, condition, coefficient fields, count vs code, statistics, p and interval endpoints bind exact reviewed values; physical-unit provenance remains researcher reported or unknown. Historical V2/V3 builders remain available for exact previously reviewed receipts. Multi-result drafts use per-retry transaction read snapshots, never across transactions and never after immediate writes. Current source/analysis review, auth and final-release Hold are unchanged.

@@ -33,7 +33,7 @@ const outletPath=(ctx:Context,id:string)=>root(ctx)+"/publicationOutletProfiles/
 const packagePath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackages/"+id;
 const packageReviewPath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackageReviews/"+id;
 const normalize=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
-const legacyVersion="review-package-markdown-manifest-v2",version="review-package-markdown-manifest-v3";
+const legacyVersion="review-package-markdown-manifest-v2",comparisonVersion="review-package-markdown-manifest-v3",version="review-package-markdown-manifest-v4";
 async function project(ctx:Context,tx:WorkflowTransaction){
  const raw=await tx.get("projects/"+ctx.projectId);
  if(!obj(raw)||raw.id!==ctx.projectId||ctx.actor.role!=="Owner"||raw.ownerUid!==ctx.actor.uid||!obj(raw.members)||raw.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email)return fail("Current authenticated project owner required.","UNAUTHORIZED_SCOPE");
@@ -204,7 +204,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    if(d.sectionId!==s.id)return fail("Selected Results draft belongs to a different section.");
    const evidenceLinks=d.links.map(l=>({label:l.label,approvalId:l.approvalId,approvalDigest:l.approvalDigest,analysisId:l.analysisId,wordingDigest:l.wordingDigest,datasetHash:l.datasetHash,planHash:l.planHash,resultHash:l.resultHash,algorithmVersion:l.algorithmVersion,dataKind:l.dataKind,rawReplicateDigest:l.rawReplicateDigest,rawReplicateCount:l.rawReplicateCount,start:l.start,end:l.end,sentenceSpans:l.sentenceSpans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,analysisId:s.analysisId,resultHash:s.resultHash}))}));
    exactReviewText?.set(s.id,d.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:algorithmVersion===version?2:undefined,spans:resultNumericSpans(d,algorithmVersion===version?2:undefined)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:algorithmVersion===version?3:algorithmVersion===comparisonVersion?2:undefined,spans:resultNumericSpans(d,algorithmVersion===version?3:algorithmVersion===comparisonVersion?2:undefined)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped analysis evidence (not literature citations)\n\n`+d.links.map(l=>`- ${md("["+l.label+"]")} ${md(l.wording.method)} · ${md(l.dataKind)} · exact result SHA-256: ${l.resultHash} · algorithm: ${md(l.algorithmVersion)}`).join("\n")+"\n\n");
   }
  }
@@ -247,7 +247,7 @@ type Package={id:string;projectId:string;actorUid:string;actorEmail:string;selec
 function readPackage(ctx:Context,raw:unknown,id:string){
  if(!obj(raw)||raw.immutable!==true||!obj(raw.package)||raw.packageDigest!==digest(raw.package))return fail("Immutable review package missing or corrupted.");
  const p=raw.package as unknown as Package;
- if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||![version,legacyVersion].includes(p.algorithmVersion)||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
+ if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||![version,comparisonVersion,legacyVersion].includes(p.algorithmVersion)||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
  return p;
 }
 async function validatePackageCurrent(ctx:Context,tx:WorkflowTransaction,p:ProjectState,pkg:Package,timestamp:string,exactReviewText?:Map<string,string>){

@@ -31,16 +31,22 @@ export class FirestoreAtomicWorkflowStore implements AtomicWorkflowStore {
     const scope=this.audit,eventId=randomUUID(),timestamp=new Date().toISOString();
     return this.firestore.runTransaction(async (transaction) => {
       const pending:Array<{path:string,value:Record<string,unknown>,operation:"create"|"set"}>=[];
+      // Each retry gets its own transaction snapshot cache; repeated reads of the same project
+      // during multi-result exact validation otherwise repeatedly contend on the emulator lock.
       const reads=new Map<string,unknown|null>();
+      let immediateWriteStarted=false;
+      const snapshots=new Map<string,{exists:boolean;data:()=>unknown}>();
       const get=async(path:string)=>{
+        if(immediateWriteStarted)throw new WorkflowOrchestrationError("Transaction reads must precede immediate writes.","PREREQUISITES_BLOCKED");
+        if(!scope){let snapshot=snapshots.get(path);if(!snapshot){snapshot=await transaction.get(this.firestore.doc(path));snapshots.set(path,snapshot);}return snapshot.exists?snapshot.data():null;}
         if(reads.has(path))return reads.get(path)??null;
         const snapshot=await transaction.get(this.firestore.doc(path)),value=snapshot.exists?snapshot.data():null;reads.set(path,value);return value;
       };
       const result=await work({
-        get: scope?get:async path=>{const snapshot=await transaction.get(this.firestore.doc(path));return snapshot.exists?snapshot.data():null;},
-        list: async(path,limit)=>{const snapshot=await transaction.get(this.firestore.collection(path).limit(limit));return snapshot.docs.map(d=>({id:d.id,data:d.data()}));},
-        create: (path,value)=>{if(scope)pending.push({path,value,operation:"create"});else transaction.create(this.firestore.doc(path),value);},
-        set: (path,value)=>{if(scope)pending.push({path,value,operation:"set"});else transaction.set(this.firestore.doc(path),value);},
+        get,
+        list: async(path,limit)=>{if(immediateWriteStarted)throw new WorkflowOrchestrationError("Transaction reads must precede immediate writes.","PREREQUISITES_BLOCKED");const snapshot=await transaction.get(this.firestore.collection(path).limit(limit));return snapshot.docs.map(d=>({id:d.id,data:d.data()}));},
+        create: (path,value)=>{if(scope)pending.push({path,value,operation:"create"});else {immediateWriteStarted=true;transaction.create(this.firestore.doc(path),value);}},
+        set: (path,value)=>{if(scope)pending.push({path,value,operation:"set"});else {immediateWriteStarted=true;transaction.set(this.firestore.doc(path),value);}},
       });
       if(!scope)return result;
       const exportRead=scope.exportRead&&["draft-export","review-package-export"].includes(String((result as any)?.status));

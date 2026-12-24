@@ -143,7 +143,7 @@ def verify_review_archive(path,mode,selected=False):
         assert len(manifest["selectedSections"])==len(exact_sections)==6
         ledger=[]
         for sec,para in zip(manifest["selectedSections"],exact_sections):
-            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(2 if mode=="quantitative" and sec["kind"]=="Results" else 1)
+            n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(3 if mode=="quantitative" and sec["kind"]=="Results" else 1)
             assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
             raw=(para.text or "").encode("utf-16-le")
             ids=set()
@@ -1184,6 +1184,7 @@ with sync_playwright() as pw:
         stats=a.get_by_role("region",name="Governed statistics")
         expect(stats).to_be_visible(timeout=30000)
         assert stats.get_by_label("Persisted analysis plan").locator("option[value=plan-unsupported-uat]").evaluate("e=>e.disabled===true")
+        comparison_runs=[]
         for planid,csv,stat,value,pval,word in [
             ("plan-paired-uat","first,second\n8,6\n12,9\n7,8\n15,11\n9,6","t",2.5574480523640246,.06280761100070112,"first minus second measurement"),
             ("plan-anova-uat","score,group\n2,A\n3,A\n4,A\n6,A\n5,B\n6,B\n7,B\n9,B\n10,B\n8,C\n9,C\n11,C\n14,C","f",9.729253706889486,.004507609728796469,"omnibus"),
@@ -1232,6 +1233,9 @@ with sync_playwright() as pw:
                 assert abs(nr["result"]["numericResults"]["coefficients"]["slope"]["oddsRatio"]-1.5421869040684044)<1e-9
             api(b,OWNER,"analysis/execute",{"id":run_id},403)
             check("actual owner "+planid+" UI exact golden result, separate review, Methods and wording lineage",True)
+            exact_approval=api(a,OWNER,"analysis/result-approve",{"analysisId":run_id,"wordingDigest":w["wordingDigest"],"resultHash":nr["resultHash"],"confirmedExactWording":True,"confirmedOriginAndLimits":True,"rationale":"Synthetic exact named result field wording and limitations reviewed."})
+            comparison_runs.append({"plan":planid,"run":run_id,"wording":w["wording"],"resultHash":nr["resultHash"],"approval":exact_approval["approval"]["approvalId"]})
+
             stats.get_by_role("button",name="Start separate proposal").click()
         # Revoke the exact original quantitative receipt only after all numerical UAT checks.
         api(a,OWNER,"analysis/revoke",{"id":an["id"],"rationale":"Synthetic original analysis withdrawn to verify final gate."})
@@ -1250,6 +1254,58 @@ with sync_playwright() as pw:
             demo,_=check_preflight(a,OWNER,quant_body,"actual persisted demo project flag independently blocks final export",{"demo-contamination":"Blocked"})
             assert demo["packageIdentityVerified"] is False and demo["manifestSha256"] is None
         finally:fixture_demo_flag(False)
+        # Run full real authenticated partial-package exports for each newly mapped method.
+        # The original full package has already been revoked and tested; revisions are deliberate.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded")
+        parent_id=rd["draft"]["id"]
+        expected_fields={
+            "plan-paired-uat":["nPairs","mean1","mean2","meanDifference","t","df","pValue","ciLower","ciUpper","cohensDz"],
+            "plan-anova-uat":["groups.0.n","groups.1.mean","groups.2.variance","f","dfBetween","dfWithin","pValue","etaSquared","omegaSquared"],
+            "plan-mann-uat":["n1","n2","u1","pValue","rankBiserial","probabilityOfSuperiority"],
+            "plan-wilcoxon-uat":["nPairs","nNonzero","zeroDifferences","w","pValue","rankBiserial"],
+            "plan-kruskal-uat":["groups.0.n","groups.1.meanRank","groups.2.n","h","df","pValue","rankAdjustedEffect"],
+            "plan-repeated-uat":["subjects","conditionCount","conditions.0.mean","conditions.1.mean","conditions.2.mean","epsilon","correctedDfCondition","correctedDfError","f","pValue","partialEtaSquared"],
+            "plan-linear-uat":["n","df","rSquared","rmse","coefficients.intercept.estimate","coefficients.slope.estimate","coefficients.slope.standardError","coefficients.slope.t","coefficients.slope.pValue","coefficients.slope.ciLower","coefficients.slope.ciUpper"],
+            "plan-logistic-uat":["n","events","nonEvents","logLikelihood","mcfaddenPseudoRSquared","coefficients.intercept.estimate","coefficients.slope.estimate","coefficients.slope.standardError","coefficients.slope.z","coefficients.slope.pValue","coefficients.slope.ciLower","coefficients.slope.ciUpper","coefficients.slope.oddsRatio","coefficients.slope.oddsRatioCiLower","coefficients.slope.oddsRatioCiUpper"]}
+        previous=None
+        for group_id,chosen in enumerate([comparison_runs[:4],comparison_runs[4:]]):
+            d=api(a,OWNER,"analysis/result-draft",{"draftKey":"uat-named-methods-"+str(group_id),"sectionId":"sec-4","approvalIds":[x["approval"] for x in chosen],"parentDraftId":parent_id,"confirmedExactAssembly":True,**version(a)})
+            parent_id=d["draft"]["id"]
+            api(a,OWNER,"analysis/result-review",{"draftId":parent_id,"draftDigest":d["draftDigest"],"confirmedExactDraft":True,"decision":"Reviewed","rationale":"Synthetic exact named method result revision, no new scientific interpretation.",**version(a)})
+            result_pkg=api(a,OWNER,"publication/package",{"packageKey":"uat-named-methods-package-"+str(group_id),"selections":[{"sectionId":"sec-4","kind":"Results","draftId":parent_id,"draftDigest":d["draftDigest"]}],"profileId":None,"confirmedDraftOnly":True,**version(a)})
+            body={"packageId":result_pkg["package"]["id"],"packageDigest":result_pkg["packageDigest"]}
+            api(a,OWNER,"publication/review",{**body,"confirmedExactPackage":True,"confirmedNotReady":True,"decision":"Reviewed","rationale":"Synthetic partial Results numeric manifest review; not final.",**version(a)})
+            a.goto(BASE+"/#step-10",wait_until="domcontentloaded")
+            panel=a.get_by_role("region",name="Governed publication package")
+            panel.get_by_label("Recover review package ID").fill(body["packageId"])
+            panel.get_by_role("button",name="Inspect package").click()
+            expect(panel.get_by_role("button",name="Download review manifest (.json)")).to_be_enabled(timeout=30000)
+            with a.expect_download(timeout=30000) as item:panel.get_by_role("button",name="Download review manifest (.json)").click()
+            file=OUT/("named-methods-manifest-"+str(group_id)+".json");item.value.save_as(str(file))
+            downloaded=json.loads(file.read_bytes());assert hashlib.sha256(file.read_bytes()).hexdigest()==result_pkg["package"]["manifestSha256"] and downloaded["publicationReady"] is False
+            section=downloaded["selectedSections"][0];evidence=section["numericEvidence"];assert evidence["schemaVersion"]==3 and len(section["evidenceLinks"])==4
+            raw=d["draft"]["text"].encode("utf-16-le")
+            for c in chosen:
+                records=[x for x in evidence["records"] if x["analysisRunId"]==c["run"]]
+                paths={x["fieldPath"] for x in records if x["fieldPath"]}
+                assert set("numericResults."+field for field in expected_fields[c["plan"]])<=paths,c["plan"]
+                for record in records:
+                    assert raw[record["start"]*2:record["end"]*2].decode("utf-16-le")==record["rawToken"]
+                    if not record["fieldPath"]:
+                        assert record["verificationState"]=="Unverified"
+                        continue
+                    value=c["wording"]
+                    for component in record["fieldPath"].split("."):value=value[int(component)] if isinstance(value,list) else value[component]
+                    if record["fieldPath"]=="parameters.interval":value=float(value.split("%")[0])
+                    if record["fieldPath"] in ["parameters.event","parameters.nonEvent"]:value=int(value)
+                    assert record["value"]==value and record["verificationState"]=="Verified" and record["receiptDigest"]==c["resultHash"] and record["planHash"]==c["wording"]["planHash"] and record["datasetHash"]==c["wording"]["datasetHash"] and record["measure"] and record["unit"],c["plan"]
+                check("actual review-only downloaded manifest exact named numeric field and current receipt mapping "+c["plan"],True)
+            api(b,OWNER,"publication/export",body,403)
+            if previous:api(a,OWNER,"publication/export",previous,403)
+            previous=body
+        api(a,OWNER,"analysis/revoke",{"id":comparison_runs[-1]["run"],"rationale":"Withdraw synthetic exact numeric field evidence after verified export."})
+        api(a,OWNER,"publication/export",previous,403)
+        check("actual newer Results package revocation blocks named field export; prior superseded package already blocked",True)
         api(b,OWNER,"publication/declarations-save",{},403)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");open_project(b,"UAT Other Synthetic Research")
         # Actual second-owner qualitative workspace: exact corpus input, explicit human coding/review.

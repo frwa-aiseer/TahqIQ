@@ -7,7 +7,7 @@ function fakeDb(failAudit=false){
  const docs=new Map<string,any>([["projects/proj",project],["projects/proj/receipts/current",{state:"Proposed",id:"receipt"}]]);
  return {docs,db:{doc:(path:string)=>path,runTransaction:async(fn:any)=>{
   const writes=new Map<string,any>();
-  const result=await fn({get:async(path:string)=>({exists:docs.has(path),data:()=>docs.get(path)}),create:(path:string,value:any)=>{if(failAudit&&path.includes("trustedOperationAudits"))throw Error("Audit unavailable");if(docs.has(path))throw Error("Already exists");writes.set(path,value);},set:(path:string,value:any)=>writes.set(path,value)});
+  const result=await fn({get:async(path:string)=>({exists:docs.has(path),data:()=>structuredClone(docs.get(path))}),create:(path:string,value:any)=>{if(failAudit&&path.includes("trustedOperationAudits"))throw Error("Audit unavailable");if(docs.has(path))throw Error("Already exists");writes.set(path,value);},set:(path:string,value:any)=>writes.set(path,value)});
   writes.forEach((v,k)=>docs.set(k,v));return result;
  }} as any};
 }
@@ -36,4 +36,18 @@ describe("atomic trusted-operation audit",()=>{
   await new FirestoreAtomicWorkflowStore(db,exportScope).transaction(async()=>({status:"review-package-export",publicationReady:false,files:[{filename:"fixture",content:"private synthetic bytes"}]}));
   const audit=[...docs].find(([k])=>k.includes("trustedOperationAudits"))![1];expect(audit).toMatchObject({action:"EXPORT_RECORDED",entityId:"package-fixture",generationOnly:true});expect(JSON.stringify(audit)).not.toContain("private synthetic bytes");
  });
+});
+
+
+it("caches exact repeated unaudited transaction reads, refreshes across transactions, and forbids post-write reads",async()=>{
+ const {db,docs}=fakeDb(),real=db.runTransaction;let reads=0;
+ db.runTransaction=async(fn:any)=>real((tx:any)=>fn({...tx,get:async(p:string)=>{reads++;return tx.get(p);}}));
+ const store=new FirestoreAtomicWorkflowStore(db);
+ await store.transaction(async tx=>{for(let i=0;i<8;i++)expect(await tx.get("projects/proj")).toEqual(project);});
+ expect(reads).toBe(1);
+ await store.transaction(async tx=>{const local=await tx.get("projects/proj") as any;local.title="temporary caller edit";expect(await tx.get("projects/proj")).not.toHaveProperty("title");});expect(reads).toBe(2);
+ docs.set("projects/proj",{...project,title:"new snapshot"});
+ await store.transaction(async tx=>expect(await tx.get("projects/proj")).toMatchObject({title:"new snapshot"}));expect(reads).toBe(3);
+ await expect(store.transaction(async tx=>{await tx.get("projects/proj");tx.set("projects/proj",{...project,title:"must roll back"});await tx.get("projects/proj");})).rejects.toThrow(/reads must precede/);
+ expect(docs.get("projects/proj").title).toBe("new snapshot");
 });

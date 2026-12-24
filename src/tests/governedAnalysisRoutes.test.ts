@@ -329,3 +329,32 @@ describe("R13c2 governed binary logistic",()=>{
  await revokeAnalysis(f.ctx,{id:p.id,rationale:"Withdraw"});await expect(executeAnalysis(f.ctx,{id:p.id})).rejects.toThrow(/approval/);
  });
 });
+
+
+import {deriveNumericEvidence,resultNumericSpans} from "../server/governedNumericEvidence";
+describe("R31b named field ledger from all exact governed numerical result wordings",()=>{
+ const cases=[
+  {method:"one-way-anova",csv:"score,group\n2,4\n3,4\n4,4\n6,4\n5,5\n6,5\n7,5\n9,5\n10,5\n8,6\n9,6\n11,6\n14,6",fields:["groups.0.n","groups.1.mean","groups.2.variance","dfBetween","dfWithin","f","pValue","etaSquared","omegaSquared"]},
+  {method:"mann-whitney",csv:"score,group\n1,4\n2,4\n2,4\n4,4\n2,5\n3,5\n3,5\n5,5",fields:["n1","n2","u1","pValue","rankBiserial","probabilityOfSuperiority"]},
+  {method:"wilcoxon-signed-rank",csv:"score,group\n0,0\n1,0\n0,1\n2,0\n0,2\n3,0",fields:["nPairs","nNonzero","zeroDifferences","w","pValue","rankBiserial"]},
+  {method:"kruskal-wallis",csv:"score,group\n1,A\n2,A\n3,A\n4,A\n5,A\n4,B\n5,B\n6,B\n7,B\n8,B\n6,C\n7,C\n8,C\n9,C\n10,C",fields:["groups.0.n","groups.1.meanRank","groups.2.n","h","df","pValue","rankAdjustedEffect"]},
+  {method:REPEATED_METHOD,csv:"score,group,third\n2,4,8\n3,5,9\n4,5,7\n5,9,12\n6,8,10\n5,7,14\n4,8,11",fields:["subjects","conditionCount","conditions.0.mean","conditions.1.mean","conditions.2.mean","epsilon","correctedDfCondition","correctedDfError","f","pValue","partialEtaSquared"]},
+  {method:"linear-regression",csv:"score,group\n2,1\n5,2\n4,3\n8,4\n9,5\n10,6\n15,7\n14,8",fields:["n","df","rSquared","rmse","coefficients.intercept.estimate","coefficients.slope.estimate","coefficients.slope.standardError","coefficients.slope.t","coefficients.slope.pValue","coefficients.slope.ciLower","coefficients.slope.ciUpper"]},
+  {method:"binary-logistic-regression",csv:"score,group\n0,0\n0,1\n1,2\n0,3\n1,4\n1,5\n0,6\n1,7",fields:["n","events","nonEvents","logLikelihood","mcfaddenPseudoRSquared","coefficients.intercept.estimate","coefficients.slope.estimate","coefficients.slope.standardError","coefficients.slope.z","coefficients.slope.pValue","coefficients.slope.ciLower","coefficients.slope.ciUpper","coefficients.slope.oddsRatio","coefficients.slope.oddsRatioCiLower","coefficients.slope.oddsRatioCiUpper"]}
+ ];
+ it.each(cases)("$method exact current review, nested fields, labels, result/plan hash and legacy mode",async c=>{
+  const f=fixture(),project=f.store.docs.get("projects/p1");Object.assign(project.analysisPlans[0],{statisticalMethod:c.method,...(c.method===REPEATED_METHOD?{predictorVariables:["group","third"]}:{})});
+  const p=await proposeAnalysis(f.ctx,{...f.body,csv:c.csv});await approveAnalysis(f.ctx,{id:p.id,datasetHash:p.datasetHash,planHash:p.planHash,confirmedExactInputs:true,confirmedAssumptions:true,rationale:"Exact synthetic inputs reviewed."});const r=await executeAnalysis(f.ctx,{id:p.id});expect(r.status).toBe("completed");
+  await reviewAnalysis(f.ctx,{id:p.id,resultHash:r.resultHash,confirmedReviewed:true,decision:"Reviewed",rationale:"Exact synthetic computation reviewed."});
+  const w=await proposeResultWording(f.ctx,{analysisId:p.id}),text=w.wording.text+" [A1]";
+  const d={text,links:[{start:0,end:w.wording.text.length,exactText:w.wording.text,analysisId:p.id,datasetHash:p.datasetHash,resultHash:r.resultHash,wordingDigest:w.wordingDigest,wording:w.wording,dataKind:"Synthetic"}]};
+  const ledger=deriveNumericEvidence({draftId:"fixture",draftDigest:"digest",createdAt:"2026-01-01",text,spans:resultNumericSpans(d,3),fieldVersion:3});
+  for(const path of c.fields){const expected=path.split(".").reduce((v:any,k)=>v[k],(r.result as any).numericResults);expect(ledger.records.find(x=>x.fieldPath==="numericResults."+path)).toMatchObject({value:expected,verificationState:"Verified",analysisRunId:p.id,datasetHash:p.datasetHash,receiptDigest:r.resultHash,planHash:p.planHash,algorithmVersion:p.version});}
+  const named=ledger.records.filter(x=>x.fieldPath);expect(named.every(x=>x.measure&&x.unit&&text.slice(x.start,x.end)===x.rawToken)).toBe(true);expect(new Set(named.map(x=>x.id)).size).toBe(named.length);
+  expect(ledger.records.filter(x=>x.sourceType==="ANALYSIS_OUTPUT"&&!x.fieldPath).every(x=>x.verificationState==="Unverified")).toBe(true);
+  if(c.method==="one-way-anova"||c.method==="mann-whitney"){const same=ledger.records.filter(x=>x.value===4);expect(same.some(x=>x.fieldPath===null&&x.verificationState==="Unverified")).toBe(true);expect(same.some(x=>x.fieldPath&&x.verificationState==="Verified")).toBe(true);}
+  if(c.method==="binary-logistic-regression"){expect(ledger.records.find(x=>x.fieldPath==="parameters.event")).toMatchObject({value:1,unit:"Binary outcome coding"});expect(ledger.records.filter(x=>x.fieldPath==="parameters.interval")).toHaveLength(4);}
+  const old=deriveNumericEvidence({draftId:"fixture",draftDigest:"digest",createdAt:"2026-01-01",text,spans:resultNumericSpans(d,2),fieldVersion:2});expect(old.schemaVersion).toBe(2);expect(old.records.some(x=>x.fieldPath)).toBe(false);
+  const tamper=structuredClone(d),first=c.fields[0].split("."),parent=first.slice(0,-1).reduce((v:any,k)=>v[k],tamper.links[0].wording.numericResults);(parent as any)[first.at(-1)!]+=1;expect(()=>resultNumericSpans(tamper,3)).toThrow(/differs/);
+ });
+});

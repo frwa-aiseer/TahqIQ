@@ -1,5 +1,5 @@
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError} from "./durableWorkflowOrchestrator";
-import {BOOTSTRAP_VERSION,PAIRED_VERSION,WELCH_VERSION} from "../lib/governedStatistics";
+import {BOOTSTRAP_VERSION,PAIRED_VERSION,WELCH_VERSION,ANOVA_VERSION,MANN_WHITNEY_VERSION,WILCOXON_VERSION,KRUSKAL_VERSION,REPEATED_VERSION,LINEAR_VERSION,LOGISTIC_VERSION} from "../lib/governedStatistics";
 import {hasExactNumericStatementSupport} from "../lib/governedScientificText";
 
 type Basis={
@@ -34,20 +34,20 @@ export type NumericEvidenceRecord={
 };
 /** Only accepts exact text resolved from an immutable reviewed draft by the server.
  * Record verification concerns provenance, not independent scientific correctness. */
-export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2}){
+export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2|3}){
  const {text,draftId,draftDigest,createdAt}=input;
  const records:NumericEvidenceRecord[]=[];
  for(const m of text.matchAll(tokenPattern)){
   const start=m.index!,end=start+m[0].length;
-  let basis=(input.fieldVersion===2?input.spans.find(s=>s.start===start&&s.end===end&&s.basis.fieldPath):undefined)?.basis??input.spans.find(s=>s.start<=start&&s.end>=end)?.basis??unknown(draftId,draftDigest);
+  let basis=(input.fieldVersion!==undefined?input.spans.find(s=>s.start===start&&s.end===end&&s.basis.fieldPath):undefined)?.basis??input.spans.find(s=>s.start<=start&&s.end>=end)?.basis??unknown(draftId,draftDigest);
   if(/^\[(?:S|A)\d/.test(m[0]))basis={sourceType:"ADMINISTRATIVE",sourceId:draftId,verificationState:"Verified",unit:"Internal citation/result reference label, not an empirical number",contextDigest:digest(m[0]),receiptDigest:draftDigest,detail:"Exact server-assembled section-scoped bibliography or analysis label."};
   const value=basis.sourceType==="ADMINISTRATIVE"?null:numericValue(m[0]);
-  const record={value,normalizedValue:value,unit:m[0].endsWith("%")&&basis.sourceType!=="ADMINISTRATIVE"&&!basis.fieldPath?"Percent as literally written; no conversion":basis.unit,sourceType:basis.sourceType,sourceId:basis.sourceId,datasetHash:basis.datasetHash??null,analysisRunId:basis.analysisRunId??null,variableName:basis.variableName??null,evidencePassageId:basis.evidencePassageId??null,verificationState:(value===null&&basis.sourceType!=="ADMINISTRATIVE"?"Unverified":basis.verificationState) as Basis["verificationState"],createdAt,rawToken:m[0],start,end,contextDigest:basis.contextDigest,receiptDigest:basis.receiptDigest,detail:basis.detail,relatedEvidenceIds:basis.relatedEvidenceIds??[],sourceStart:basis.sourceStart??null,sourceEnd:basis.sourceEnd??null,sourceTextDigest:basis.sourceTextDigest??null,...(input.fieldVersion===2?{fieldPath:basis.fieldPath??null,measure:basis.measure??null,algorithmVersion:basis.algorithmVersion??null,planHash:basis.planHash??null}:{})};
+  const record={value,normalizedValue:value,unit:m[0].endsWith("%")&&basis.sourceType!=="ADMINISTRATIVE"&&!basis.fieldPath?"Percent as literally written; no conversion":basis.unit,sourceType:basis.sourceType,sourceId:basis.sourceId,datasetHash:basis.datasetHash??null,analysisRunId:basis.analysisRunId??null,variableName:basis.variableName??null,evidencePassageId:basis.evidencePassageId??null,verificationState:(value===null&&basis.sourceType!=="ADMINISTRATIVE"?"Unverified":basis.verificationState) as Basis["verificationState"],createdAt,rawToken:m[0],start,end,contextDigest:basis.contextDigest,receiptDigest:basis.receiptDigest,detail:basis.detail,relatedEvidenceIds:basis.relatedEvidenceIds??[],sourceStart:basis.sourceStart??null,sourceEnd:basis.sourceEnd??null,sourceTextDigest:basis.sourceTextDigest??null,...(input.fieldVersion!==undefined?{fieldPath:basis.fieldPath??null,measure:basis.measure??null,algorithmVersion:basis.algorithmVersion??null,planHash:basis.planHash??null}:{})};
   records.push({id:"numeric-"+digest({draftId,draftDigest,start,end,rawToken:m[0],receiptDigest:basis.receiptDigest}).slice(0,48),...record});
   if(records.length>512)return fail("Numeric provenance exceeds bounded section coverage; select shorter reviewed draft.");
  }
- if(input.fieldVersion===2&&input.spans.filter(s=>s.basis.fieldPath).some(s=>!records.some(r=>r.start===s.start&&r.end===s.end&&r.fieldPath===s.basis.fieldPath)))return fail("Named numeric field occurrence was not captured exactly. Review a new draft before export.");
- return {schemaVersion:input.fieldVersion??1,scope:input.fieldVersion===2?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length};
+ if(input.fieldVersion!==undefined&&input.spans.filter(s=>s.basis.fieldPath).some(s=>!records.some(r=>r.start===s.start&&r.end===s.end&&r.fieldPath===s.basis.fieldPath)))return fail("Named numeric field occurrence was not captured exactly. Review a new draft before export.");
+ return {schemaVersion:input.fieldVersion??1,scope:input.fieldVersion!==undefined?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length};
 }
 export function literatureNumericSpans(d:{id:string;text:string;spans:Array<{text:string;start:number;end:number;claimDigest:string;directEvidence:Array<{sourceId:string;evidenceId:string;exactPassage:string;evidenceDigest:string}>}>}):Span[]{
  return d.spans.map(s=>{
@@ -57,7 +57,7 @@ export function literatureNumericSpans(d:{id:string;text:string;spans:Array<{tex
   return boundedSpan(d.text,s.start,s.end,e?{sourceType:"VERIFIED_SOURCE",sourceId:e.sourceId,evidencePassageId:e.evidenceId,relatedEvidenceIds:matches.map(x=>x.evidenceId),unit:UNKNOWN_UNIT,verificationState:"Verified",contextDigest:digest(s.text),receiptDigest:e.evidenceDigest,detail:"Exact directly supported current approved source sentence; no independently inferred variable, measurement unit or scientific truth."}:unknown(d.id,s.claimDigest));
  });
 }
-type ResultLink={start:number;end:number;exactText:string;analysisId:string;datasetHash:string;resultHash:string;wordingDigest:string;wording:{outcomeVariable:string;algorithmVersion?:string;planHash?:string;numericResults?:unknown;parameters?:unknown;secondMeasurementVariable?:string};dataKind:string};
+type ResultLink={start:number;end:number;exactText:string;analysisId:string;datasetHash:string;resultHash:string;wordingDigest:string;wording:{outcomeVariable:string;algorithmVersion?:string;planHash?:string;numericResults?:unknown;parameters?:unknown;secondMeasurementVariable?:string;predictorColumns?:string[];conditionColumns?:string[]};dataKind:string};
 type Field={path:string;measure:string;unit:string;variableName?:string|null;value:number};
 const unitOutcome="Input outcome units; physical unit not independently established";
 const unitDifference="Input difference units; common physical unit not independently established";
@@ -70,20 +70,21 @@ const regexEscape=(v:string)=>v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 function comparisonFields(text:string,l:ResultLink,base:Basis):Span[]{
  const w=l.wording,n=w.numericResults,p=w.parameters;if(!recordObject(n)||!recordObject(p)||!w.planHash)return fail("Current comparison field provenance missing.");
  const make=(name:string,measure:string,unit:string,variableName:string|null=null):Field=>{
-  const value=n[name];if(typeof value!=="number"||!Number.isFinite(value))return fail("Invalid exact comparison field "+name);
+  let value:unknown=n;for(const part of name.split(".")){if(!recordObject(value)&&!Array.isArray(value))return fail("Invalid nested numeric field "+name);value=(value as Record<string,unknown>)[part];}
+  if(typeof value!=="number"||!Number.isFinite(value))return fail("Invalid exact comparison field "+name);
   return {path:"numericResults."+name,measure,unit,value,variableName};
  };
  const parameter=(name:string,measure:string,unit:string):Field=>{
   const v=p[name];if(typeof v!=="number"||!Number.isFinite(v))return fail("Invalid exact comparison parameter "+name);return {path:"parameters."+name,measure,unit,value:v};
  };
  const interval:Field={path:"parameters.interval",measure:"Method interval level",unit:"Percent",value:95};
- if(typeof p.interval!=="string"||!p.interval.startsWith("95%"))return fail("Exact interval parameter mismatch.");
+ if([WELCH_VERSION,PAIRED_VERSION,BOOTSTRAP_VERSION,LINEAR_VERSION,LOGISTIC_VERSION].includes(w.algorithmVersion??"")&&(typeof p.interval!=="string"||!p.interval.startsWith("95%")))return fail("Exact interval parameter mismatch.");
  const outcome=w.outcomeVariable,spans:Span[]=[];
  // The JSON group and measurement identity is captured as an opaque quoted label, never a numerical observation.
  const q=String.raw`"(?:[^"\\]|\\.)*"`;
  const numeric=String.raw`([-+]?(?:[0-9]+(?:\.[0-9]+)?)(?:e[-+]?[0-9]+)?)`;
  const pct=String.raw`(95%)`;
- const pieces=l.exactText.split("\n\n");if(pieces.length!==4)return fail("Comparison wording paragraphs changed.");
+ const pieces=l.exactText.split("\n\n"),expectedParagraphs=[LINEAR_VERSION,LOGISTIC_VERSION].includes(w.algorithmVersion??"")?5:[MANN_WHITNEY_VERSION,WILCOXON_VERSION].includes(w.algorithmVersion??"")?3:4;if(pieces.length!==expectedParagraphs)return fail("Comparison wording paragraphs changed.");
  const at=(i:number)=>l.start+pieces.slice(0,i).reduce((sum,x)=>sum+x.length+2,0);
  function bind(i:number,pattern:string,fields:Field[]){
   const match=new RegExp("^"+pattern+"$","d").exec(pieces[i]);
@@ -111,15 +112,72 @@ function comparisonFields(text:string,l:ResultLink,base:Basis):Span[]{
  }else if(w.algorithmVersion===BOOTSTRAP_VERSION){
   bind(1,esc("The supplied inputs for outcome "+outcome+" contained ")+numeric+esc(" values in group ")+q+esc(" and ")+numeric+esc(" values in group ")+q+esc("; the input mean difference (first minus second group) was ")+numeric+esc("."),[cnt("group1Count","First group input count"),cnt("group2Count","Second group input count"),out("observedDifference","Input mean difference",unitDifference)]);
   bind(2,esc("The nonparametric independent-group bootstrap used seed ")+numeric+esc(" and ")+numeric+esc(" simulated resamples. The recorded bootstrap standard error was ")+numeric+esc(" and ")+pct+esc(" R7 percentile interval [")+numeric+esc(", ")+numeric+esc("]."),[parameter("seed","PRNG seed","Configuration identifier"),parameter("replicates","Simulated resample count",unitCount),out("bootstrapStandardError","Bootstrap standard error",unitDifference),interval,out("percentileLower95","R7 percentile interval lower",unitDifference),out("percentileUpper95","R7 percentile interval upper",unitDifference)]);
+ }else if(w.algorithmVersion===ANOVA_VERSION||w.algorithmVersion===KRUSKAL_VERSION){
+  const isAnova=w.algorithmVersion===ANOVA_VERSION;
+  if(!Array.isArray(n.groups)||n.groups.length<3||n.groups.length>100||!n.groups.every(g=>recordObject(g)&&typeof g.label==="string"))return fail("Exact current group mapping missing.");
+  const fields:Field[]=[],grammar=n.groups.map((g,i)=>{
+   const name="groups."+i+".";
+   fields.push(cnt(name+"n","Group "+(i+1)+" observation count"));
+   if(isAnova){fields.push(out(name+"mean","Group "+(i+1)+" mean"),out(name+"variance","Group "+(i+1)+" sample variance","Squared input outcome units; physical unit not independently established"));return esc(JSON.stringify(g.label)+" n=")+numeric+esc(", mean=")+numeric+esc(", sample variance=")+numeric;}
+   fields.push(dim(name+"meanRank","Group "+(i+1)+" mean rank"));return esc(JSON.stringify(g.label)+" n=")+numeric+esc(", mean rank=")+numeric;
+  });
+  bind(1,esc(isAnova?"Supplied group descriptives for "+outcome+": ":"Supplied groups: ")+grammar.join(esc("; "))+esc("."),fields);
+  const pField=dim("pValue","Upper-tail p-value"),underflow=pField.value===0;
+  if(isAnova){
+   bind(2,esc("The classical one-way omnibus ANOVA returned F(")+numeric+esc(", ")+numeric+esc(")=")+numeric+esc(", ")+(underflow?esc("upper-tail p-value below numerical representation"):esc("p=")+numeric)+esc(", eta squared=")+numeric+esc(", and unclipped omega squared=")+numeric+esc("."),[dim("dfBetween","Between-group degrees of freedom"),dim("dfWithin","Within-group degrees of freedom"),dim("f","Omnibus F statistic"),...(underflow?[]:[pField]),dim("etaSquared","Eta squared"),dim("omegaSquared","Unclipped omega squared")]);
+  }else{
+   if(typeof n.pMethod!=="string")return fail("Rank probability method absent.");
+   bind(2,esc("The tie-corrected Kruskal–Wallis omnibus statistic H=")+numeric+esc(", df=")+numeric+esc(", ")+(underflow?esc("p below numerical representation"):esc("p=")+numeric)+esc(", unclipped rank-adjusted effect (H-k+1)/(N-k)=")+numeric+esc(". Probability method: "+n.pMethod+"."),[dim("h","Tie-corrected H statistic"),dim("df","Degrees of freedom"),...(underflow?[]:[pField]),dim("rankAdjustedEffect","Unclipped rank-adjusted effect")]);
+  }
+ }else if(w.algorithmVersion===MANN_WHITNEY_VERSION){
+  if(typeof n.pMethod!=="string")return fail("Rank probability method absent.");
+  const pField=dim("pValue","Two-sided p-value"),underflow=pField.value===0;
+  bind(1,esc("For the Mann–Whitney U comparison, group ")+q+esc(" (n=")+numeric+esc(") relative to ")+q+esc(" (n=")+numeric+esc("), U1=")+numeric+esc(", ")+(underflow?esc("two-sided p below numerical representation"):esc("two-sided p=")+numeric)+esc(", probability of superiority (ties half)=")+numeric+esc(", signed rank-biserial=")+numeric+esc(". Probability method: "+n.pMethod+"."),[cnt("n1","First group count"),cnt("n2","Second group count"),dim("u1","Directional U statistic"),...(underflow?[]:[pField]),dim("probabilityOfSuperiority","Probability of superiority"),dim("rankBiserial","Signed rank-biserial")]);
+ }else if(w.algorithmVersion===WILCOXON_VERSION){
+  if(typeof n.pMethod!=="string"||!w.secondMeasurementVariable)return fail("Signed-rank probability/matching scope absent.");
+  const pField=dim("pValue","Two-sided p-value"),underflow=pField.value===0;
+  bind(1,esc("Supplied matched rows=")+numeric+esc("; nonzero first-minus-second differences=")+numeric+esc("; exact zero differences omitted=")+numeric+esc(". First measurement "+JSON.stringify(outcome)+", second "+JSON.stringify(w.secondMeasurementVariable)+". Wilcoxon W (smaller rank sum)=")+numeric+esc(", ")+(underflow?esc("two-sided p below numerical representation"):esc("two-sided p=")+numeric)+esc(", signed matched-pairs rank-biserial=")+numeric+esc(". Probability method: "+n.pMethod+"."),[cnt("nPairs","Matched row count"),cnt("nNonzero","Nonzero difference count"),cnt("zeroDifferences","Omitted zero difference count"),dim("w","Smaller rank sum W"),...(underflow?[]:[pField]),dim("rankBiserial","Signed matched-pairs rank-biserial")]);
+ }else if(w.algorithmVersion===REPEATED_VERSION){
+  if(!Array.isArray(n.conditions)||!Array.isArray(w.conditionColumns)||n.conditions.length!==w.conditionColumns.length||n.conditions.length<3||n.conditions.length>12||!n.conditions.every((g,i)=>recordObject(g)&&g.label===w.conditionColumns![i]))return fail("Exact repeated condition mapping absent.");
+  const fields:Field[]=[cnt("subjects","Matched subject row count"),cnt("conditionCount","Repeated condition count")],grammar=n.conditions.map((g,i)=>{fields.push(out("conditions."+i+".mean","Condition "+(i+1)+" mean",unitOutcome,g.label as string));return esc(JSON.stringify(g.label)+" mean=")+numeric;});
+  bind(1,esc("For ")+numeric+esc(" complete supplied matched subject rows and ")+numeric+esc(" repeated conditions, the recorded means were ")+grammar.join(esc("; "))+esc("."),fields);
+  const pField=dim("pValue","Greenhouse–Geisser corrected upper-tail p-value"),underflow=pField.value===0;
+  bind(2,esc("The one-factor repeated-measures ANOVA used a Greenhouse–Geisser correction, epsilon=")+numeric+esc(". Corrected omnibus F(")+numeric+esc(", ")+numeric+esc(")=")+numeric+esc(", ")+(underflow?esc("p-value below numerical representation"):esc("p=")+numeric)+esc(", partial eta squared=")+numeric+esc("."),[dim("epsilon","Greenhouse–Geisser epsilon"),dim("correctedDfCondition","Corrected condition degrees of freedom"),dim("correctedDfError","Corrected error degrees of freedom"),dim("f","Omnibus F statistic"),...(underflow?[]:[pField]),dim("partialEtaSquared","Partial eta squared")]);
+ }else if(w.algorithmVersion===LINEAR_VERSION||w.algorithmVersion===LOGISTIC_VERSION){
+  const logistic=w.algorithmVersion===LOGISTIC_VERSION;
+  if(!Array.isArray(w.predictorColumns)||w.predictorColumns.length!==1||typeof w.predictorColumns[0]!=="string"||!recordObject(n.coefficients))return fail("Exact regression predictor/coefficients absent.");
+  const predictor=w.predictorColumns[0],outcomeLabel=JSON.stringify(outcome),predictorLabel=JSON.stringify(predictor);
+  if(logistic){
+   // Binary outcome labels are exact model coding, not observed counts.
+   if(p.event!=="1"||p.nonEvent!=="0")return fail("Exact binary event coding absent.");
+   const event:Field={path:"parameters.event",measure:"Binary event coding (not a count)",unit:"Binary outcome coding",value:1,variableName:outcome},nonEvent:Field={path:"parameters.nonEvent",measure:"Binary non-event coding (not a count)",unit:"Binary outcome coding",value:0,variableName:outcome};
+   bind(1,esc("Simple binary logistic regression with intercept used ")+numeric+esc(" complete supplied rows, numeric outcome "+outcomeLabel+" (event ")+numeric+esc(": ")+numeric+esc("; non-event ")+numeric+esc(": ")+numeric+esc("), predictor "+predictorLabel+". Converged unpenalized Bernoulli MLE log likelihood=")+numeric+esc(", McFadden in-sample pseudo R squared=")+numeric+esc(" (not variance explained)."),[cnt("n","Complete supplied row count"),event,cnt("events","Event count"),nonEvent,cnt("nonEvents","Non-event count"),dim("logLikelihood","Bernoulli log likelihood"),dim("mcfaddenPseudoRSquared","McFadden pseudo R squared")]);
+  }else{
+   bind(1,esc("Simple ordinary least squares regression with intercept used ")+numeric+esc(" complete supplied rows, numeric outcome "+outcomeLabel+", predictor "+predictorLabel+", residual df=")+numeric+esc(", in-sample R squared=")+numeric+esc(", residual SD=")+numeric+esc("."),[cnt("n","Complete supplied row count"),dim("df","Residual degrees of freedom"),dim("rSquared","In-sample R squared"),out("rmse","Residual SD")]);
+  }
+  for(const [i,term] of ["intercept","slope"].entries()){
+   const c=n.coefficients[term];if(!recordObject(c))return fail("Exact regression coefficient absent.");
+   const path="coefficients."+term+".",variable=term==="slope"?predictor:outcome,unit=logistic?(term==="slope"?"Log odds per input predictor unit; physical unit not independently established":"Log odds"):(term==="slope"?"Input outcome units per input predictor unit; physical units not independently established":unitOutcome);
+   const cf=(name:string,measure:string)=>out(path+name,term+" "+measure,unit,variable),cd=(name:string,measure:string)=>make(path+name,term+" "+measure,unitless,variable);
+   const pField=cd("pValue","Two-sided p-value"),underflow=pField.value===0;
+   let grammar=esc(term+(logistic?": log-odds coefficient=":": estimate="))+numeric+esc(", SE=")+numeric+esc(logistic?", z=":", t=")+numeric+esc(", ")+(underflow?esc("p below numerical representation"):esc("p=")+numeric)+esc(", ")+pct+esc(logistic?" asymptotic Wald interval [":" Student-t interval [")+numeric+esc(", ")+numeric+esc("].");
+   const fields=[cf("estimate","Coefficient estimate"),cf("standardError","Coefficient standard error"),cd(logistic?"z":"t",logistic?"Wald z statistic":"Student t statistic"),...(underflow?[]:[pField]),interval,cf("ciLower","Coefficient interval lower"),cf("ciUpper","Coefficient interval upper")];
+   if(logistic){
+    if(c.oddsRatio===null)grammar+=esc(" OR and interval not numerically representable.");
+    else{grammar+=esc(" Exponentiated coefficient=")+numeric+esc(", ")+pct+esc(" Wald interval [")+numeric+esc(", ")+numeric+esc("].");fields.push(cd("oddsRatio","Exponentiated coefficient (odds ratio)"),interval,cd("oddsRatioCiLower","Odds ratio interval lower"),cd("oddsRatioCiUpper","Odds ratio interval upper"));}
+   }
+   bind(i+2,grammar,fields);
+  }
  }else return fail("Unsupported exact comparison grammar.");
  return spans;
 }
-export function resultNumericSpans(d:{text:string;links:ResultLink[]},fieldVersion?:2):Span[]{
+export function resultNumericSpans(d:{text:string;links:ResultLink[]},fieldVersion?:2|3):Span[]{
  return d.links.flatMap(l=>{
   if(d.text.slice(l.start,l.end)!==l.exactText)return fail("Exact result span mismatch.");
-  const base:Basis={sourceType:"ANALYSIS_OUTPUT",sourceId:l.analysisId,analysisRunId:l.analysisId,datasetHash:l.datasetHash,variableName:l.wording.outcomeVariable,unit:UNKNOWN_UNIT,verificationState:fieldVersion===2?"Unverified":"Verified",contextDigest:l.wordingDigest,receiptDigest:l.resultHash,detail:fieldVersion===2?"Exact analysis paragraph retained; unclassified numeric context held unless a named field occurrence matches. "+l.dataKind:"Exact current deterministic reviewed Results wording; numeric configuration, uncertainty and input labels interpreted only in original context. "+l.dataKind};
+  const base:Basis={sourceType:"ANALYSIS_OUTPUT",sourceId:l.analysisId,analysisRunId:l.analysisId,datasetHash:l.datasetHash,variableName:l.wording.outcomeVariable,unit:UNKNOWN_UNIT,verificationState:fieldVersion!==undefined?"Unverified":"Verified",contextDigest:l.wordingDigest,receiptDigest:l.resultHash,detail:fieldVersion!==undefined?"Exact analysis paragraph retained; unclassified numeric context held unless a named field occurrence matches. "+l.dataKind:"Exact current deterministic reviewed Results wording; numeric configuration, uncertainty and input labels interpreted only in original context. "+l.dataKind};
   const whole=boundedSpan(d.text,l.start,l.end,base);
-  return fieldVersion===2&&[WELCH_VERSION,PAIRED_VERSION,BOOTSTRAP_VERSION].includes(l.wording.algorithmVersion??"")?[whole,...comparisonFields(d.text,l,base)]:[whole];
+  const supported=fieldVersion===3?[WELCH_VERSION,PAIRED_VERSION,BOOTSTRAP_VERSION,ANOVA_VERSION,MANN_WHITNEY_VERSION,WILCOXON_VERSION,KRUSKAL_VERSION,REPEATED_VERSION,LINEAR_VERSION,LOGISTIC_VERSION]:[WELCH_VERSION,PAIRED_VERSION,BOOTSTRAP_VERSION];
+  return fieldVersion!==undefined&&supported.includes(l.wording.algorithmVersion??"")?[whole,...comparisonFields(d.text,l,base)]:[whole];
  });
 }
 export function reportedNumericSpan(text:string,id:string,hash:string):Span[]{
