@@ -2,16 +2,16 @@ import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWo
 import {publicationRoot} from "./publicationDraftHeads";
 import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import type {ProjectState} from "../types";
-export type LocalProposalDomain="writer"|"editorial"|"editorial-structure"|"specialist"|"intake"|"methodology"|`specialist-${"methods"|"statistics"|"domain"|"citations"|"journal"|"language"}`;
+export type LocalProposalDomain="writer"|"discussion-writer"|"editorial"|"editorial-structure"|"specialist"|"intake"|"methodology"|`specialist-${"methods"|"statistics"|"domain"|"citations"|"journal"|"language"}`;
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 const obj=(v:unknown):v is Record<string,any>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const fail=(m:string,code:"INVALID_OPERATION_REQUEST"|"UNAUTHORIZED_SCOPE"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"OPERATION_IDENTITY_CONFLICT"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(m,code);};
-const domains=["writer","editorial","editorial-structure","specialist","intake","methodology","specialist-methods","specialist-statistics","specialist-domain","specialist-citations","specialist-journal","specialist-language"] as const;
+const domains=["writer","discussion-writer","editorial","editorial-structure","specialist","intake","methodology","specialist-methods","specialist-statistics","specialist-domain","specialist-citations","specialist-journal","specialist-language"] as const;
 export function localProposalIdentity(c:Ctx,domain:LocalProposalDomain,key:string){
  const generic=domain==="intake"||domain==="methodology";
- const category=domain.startsWith("specialist-"),baseDomain=category?"specialist":domain as "writer"|"editorial"|"editorial-structure"|"specialist";
- const id=generic?"generic-"+digest({projectId:c.projectId,actor:c.actor.uid,kind:domain,key}).slice(0,48):({writer:"writer-",editorial:"critic-","editorial-structure":"critic-",specialist:"specialistmodel-"} as const)[baseDomain]+digest({projectId:c.projectId,actorUid:c.actor.uid,key,...(domain==="editorial-structure"||category?{domain}: {})}).slice(0,48);
- const base=generic?"projects/"+c.projectId+"/aiGenericProposals/"+id:publicationRoot(c.projectId)+"/"+({writer:"localWriterProposals",editorial:"editorialCritics","editorial-structure":"editorialCritics",specialist:"specialistModelProposals"} as const)[baseDomain]+"/"+id;
+ const category=domain.startsWith("specialist-"),baseDomain=domain==="discussion-writer"?"writer":category?"specialist":domain as "writer"|"editorial"|"editorial-structure"|"specialist";
+ const id=generic?"generic-"+digest({projectId:c.projectId,actor:c.actor.uid,kind:domain,key}).slice(0,48):({writer:"writer-",editorial:"critic-","editorial-structure":"critic-",specialist:"specialistmodel-"} as const)[baseDomain]+digest({projectId:c.projectId,actorUid:c.actor.uid,key,...(domain==="editorial-structure"||domain==="discussion-writer"||category?{domain}: {})}).slice(0,48);
+ const base=generic?"projects/"+c.projectId+"/aiGenericProposals/"+id:publicationRoot(c.projectId)+"/"+(domain==="discussion-writer"?"localDiscussionProposals":({writer:"localWriterProposals",editorial:"editorialCritics","editorial-structure":"editorialCritics",specialist:"specialistModelProposals"} as const)[baseDomain])+"/"+id;
  return {id,base,generic};
 }
 /** Status-only recovery: no provider invocation, output material or new scientific approval.

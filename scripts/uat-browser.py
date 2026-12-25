@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==9 and known["currentRejected"]==1 and known["modelFailed"]==3 and known["historicalDispositions"]==2
+        if mode=="quantitative":assert known["currentAccepted"]==10 and known["currentRejected"]==1 and known["modelFailed"]==4 and known["historicalDispositions"]==2
         assert known["embeddingDisclosure"]["scope"].endswith("not authorship or evidence approval") and known["embeddingDisclosure"]["tokenUsage"]=="Not reported by embedding adapter"
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
@@ -157,6 +157,9 @@ def verify_review_archive(path,mode,selected=False):
                 if r["sourceType"]=="ANALYSIS_OUTPUT":assert any(x.get("analysisId")==r["analysisRunId"] and x.get("datasetHash")==r["datasetHash"] and x.get("resultHash")==r["receiptDigest"] for x in sec["evidenceLinks"])
             ledger.extend(n["records"])
         sections_by_draft={sec["draftId"]:(sec,exact_sections[i].text or "") for i,sec in enumerate(manifest["selectedSections"])}
+        if mode=="quantitative":
+            discussion_section=next(s for s in manifest["selectedSections"] if s["kind"]=="Discussion");pr=discussion_section["localDiscussionWriter"];assert pr["draftId"]==discussion_section["draftId"] and pr["scientificApproval"] is False and pr["gateway"]["promptVersion"]=="local-discussion-framing-v1" and pr["gateway"]["usage"]["totalTokens"]==pr["gateway"]["usage"]["promptTokens"]+pr["gateway"]["usage"]["outputTokens"]
+
         traced=[]
         for sec in manifest["selectedSections"]:
             for record in sec["numericEvidence"]["records"]:
@@ -1000,6 +1003,24 @@ with sync_playwright() as pw:
                         chosen=opt.get_attribute("value");break
                 if chosen is None:chosen=opts[1].get_attribute("value")
                 sel.select_option(chosen)
+            if kind=="Discussion":
+                inp=api(a,OWNER,"manuscript/synthesis-inputs",{"kind":"Discussion"});context=[]
+                for dep in inp["dependencies"]:
+                    if dep["kind"]=="Introduction":continue
+                    val=int(downstream.get_by_label("Select reviewed "+dep["kind"]+" excerpt").input_value());e=next(e for e in dep["excerpts"] if e["index"]==val);context.append({"sectionId":dep["sectionId"],"excerptIndex":val,"excerptDigest":e["digest"]})
+                gen={"kind":"Discussion","contextSelections":context,"expectedVersion":inp["projectVersion"],"expectedRevision":inp["projectRevision"],"confirmedLocalProcessing":True,"requestKey":"uat-bad-discussion-framing"}
+                api(b,OWNER,"manuscript/discussion-writer-generate",gen,403);api(a,OWNER,"manuscript/discussion-writer-generate",{**gen,"confirmedLocalProcessing":False},400)
+                api(a,OWNER,"manuscript/discussion-writer-generate",{**gen,"contextSelections":[{**context[0],"excerptDigest":"f"*64},context[1]]},403)
+
+                bad=api(a,OWNER,"manuscript/discussion-writer-generate",gen);assert bad["status"]=="failed" and bad["proposed"] is None;api(a,OWNER,"manuscript/discussion-writer-generate",gen,409)
+                framing=downstream.get_by_role("region",name="Local Discussion framing");framing.get_by_label("I authorize local-only processing",exact=False).check();framing.get_by_role("button",name="Request local Discussion framing").click();expect(framing.get_by_text("AI Suggested—Needs Researcher Review",exact=False)).to_be_visible(timeout=60000)
+                proposal_line=framing.get_by_text(re.compile(r"^Proposal writer-[a-f0-9]{48} · SHA-256 ")).inner_text();pid,pdigest=re.search(r"(writer-[a-f0-9]{48}) · SHA-256 ([a-f0-9]{64})",proposal_line).groups();prop=api(a,OWNER,"manuscript/discussion-writer-inspect",{"id":pid});assert prop["current"] and prop["proposed"]["selections"][1:]==context and prop["scientificApproval"] is False
+                exactpreview=api(a,OWNER,"manuscript/synthesis-preview",{"kind":"Discussion","selections":prop["proposed"]["selections"]});use={"kind":"Discussion","selections":prop["proposed"]["selections"],"inputDigest":exactpreview["inputDigest"],"authorChoice":exactpreview["authorChoice"],"confirmedExactDraft":True,"confirmedNoNewFindings":True,"rationale":"Synthetic exact framing use.","draftKey":"uat-unaccepted-discussion","parentDraftId":None,"expectedVersion":inp["projectVersion"],"expectedRevision":inp["projectRevision"],"writerProposalId":pid,"writerProposalDigest":pdigest}
+                api(a,OWNER,"manuscript/synthesis-draft",use,403);api(b,OWNER,"manuscript/discussion-writer-inspect",{"id":pid},403)
+                framing.get_by_label("I separately reviewed the exact framing only",exact=False).check();framing.get_by_label("Discussion framing rationale").fill("Synthetic exact literature framing only. No new claim.");framing.get_by_role("button",name="Accept framing only").click();expect(framing.get_by_role("button",name="Load accepted Discussion framing for separate draft")).to_be_visible(timeout=30000)
+                alt=next(e for e in inp["dependencies"][0]["excerpts"] if e["index"]!=prop["proposed"]["selections"][0]["excerptIndex"]);wrong=[{"sectionId":inp["dependencies"][0]["sectionId"],"excerptIndex":alt["index"],"excerptDigest":alt["digest"]},*context];wp=api(a,OWNER,"manuscript/synthesis-preview",{"kind":"Discussion","selections":wrong});api(a,OWNER,"manuscript/synthesis-draft",{**use,"draftKey":"uat-wrong-discussion-selection","selections":wrong,"inputDigest":wp["inputDigest"]},403)
+                framing.get_by_role("button",name="Load accepted Discussion framing for separate draft").click()
+                check("actual model Discussion exact evidence proposal, failed invented model output, consent/role and unaccepted use denied",True)
             downstream.get_by_role("button",name="Preview exact downstream wording").click()
             expect(downstream.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False)).to_be_visible(timeout=30000)
             downstream.get_by_label("I confirm I selected the exact reviewed excerpts",exact=False).check()
@@ -1007,16 +1028,24 @@ with sync_playwright() as pw:
             downstream.get_by_label("Downstream wording rationale").fill("Synthetic exact reviewed excerpt wording confirmed; no new scientific claims.")
             downstream.get_by_role("button",name="Create downstream draft").click()
             expect(downstream.get_by_label("I separately reviewed exact downstream wording",exact=False)).to_be_visible(timeout=30000)
+            if kind=="Discussion":
+                expect(downstream.get_by_text("Exact accepted local Discussion framing:",exact=False)).to_be_visible();used=api(a,OWNER,"manuscript/discussion-writer-inspect",{"id":pid});assert used["state"]=="Consumed" and used["current"] and used["usedDraftId"];api(a,OWNER,"manuscript/synthesis-draft",{**use,"draftKey":"uat-repeat-discussion"},403);check("actual accepted model Discussion used once, current/source-bound and separate canonical review required",True)
+
             downstream.get_by_label("I separately reviewed exact downstream wording",exact=False).check()
             downstream.get_by_label("Downstream review rationale").fill("Synthetic separately reviewed exact excerpt logic and limitations.")
             downstream.get_by_role("button",name="Record downstream review").click()
             expect(downstream.get_by_text("Disposition: Reviewed.",exact=False)).to_be_visible(timeout=30000)
             check("actual owner "+kind+" UI exact excerpt and separate review",True)
+            if kind=="Discussion":
+                repeat=api(a,OWNER,"manuscript/synthesis-preview",{"kind":"Discussion","selections":prop["proposed"]["selections"]});api(a,OWNER,"manuscript/synthesis-draft",{**use,"draftKey":"uat-repeat-current-discussion","inputDigest":repeat["inputDigest"],"parentDraftId":used["usedDraftId"],"expectedVersion":repeat["projectVersion"],"expectedRevision":repeat["projectRevision"]},403)
+
             downstream.get_by_role("button",name="Prepare next section or explicit revision").click()
         api(b,OWNER,"manuscript/synthesis-inputs",{"kind":"Abstract"},403)
         # Actual generic editor checks every current section without creating new factual text.
         es=api(a,OWNER,"publication/sections",{})["sections"];current_sections=[x for x in es if x.get("head")]
         assert len(current_sections)==6
+        ds=next(x for x in current_sections if x["title"]=="Discussion");assert ds["head"]["draftId"]==used["usedDraftId"]
+
         for x in current_sections:
             ep=api(a,OWNER,"publication/editorial-preview",{"sectionId":x["sectionId"]});assert ep["binding"]["draftDigest"]==x["head"]["draftDigest"] and ep["comparison"]["factChange"] is False and ep["publicationReady"] is False
         ed=a.get_by_role("region",name="Evidence-bound editorial review");expect(ed).to_be_visible(timeout=15000)
@@ -1296,8 +1325,10 @@ with sync_playwright() as pw:
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
         assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
         assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger_read["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Rejected" and x["humanDecision"]["current"] for x in ledger_read["rows"])
-        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(9)
+        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(10)
         expect(lg.get_by_text("Used once in draft "+new_id,exact=False)).to_be_visible()
+        expect(lg.get_by_text("Used once in draft "+used["usedDraftId"],exact=False)).to_be_visible();drs=[x for x in ledger_read["rows"] if x["promptVersion"]=="local-discussion-framing-v1"];assert len(drs)==2 and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in drs) and any(x["status"]=="Succeeded" and x["feature"]=="DiscussionWriter" and x["section"]=="Discussion" and x["humanDecision"]["domain"]=="discussion-framing" and x["humanDecision"]["current"] and x["humanDecision"]["usedDraftId"]==used["usedDraftId"] for x in drs)
+
         expect(lg.get_by_text("Human: Rejected · Current exact domain decision",exact=False)).to_be_visible()
         assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
         api(b,OWNER,"ai-ledger/inspect",{},403);api(a,OWNER,"ai-ledger/inspect",{"forged":True},400)
@@ -1538,6 +1569,8 @@ with sync_playwright() as pw:
             stats.get_by_role("button",name="Start separate proposal").click()
         # Revoke the exact original quantitative receipt only after all numerical UAT checks.
         api(a,OWNER,"analysis/revoke",{"id":an["id"],"rationale":"Synthetic original analysis withdrawn to verify final gate."})
+        stale_discussion=api(a,OWNER,"manuscript/discussion-writer-inspect",{"id":pid});assert stale_discussion["state"]=="Consumed" and not stale_discussion["current"] and stale_discussion["proposed"] is None and stale_discussion["usedDraftId"]==used["usedDraftId"];assert api(a,OWNER,"manuscript/synthesis-inspect",{"draftId":used["usedDraftId"]})["current"] is False;check("actual revoked original result invalidates Discussion model use current scope",True)
+
         check_preflight(a,OWNER,quant_body,"actual revoked original analysis blocks final export independently",{"analysis-approval":"Blocked","citation-validity":"Unknown"})
         api(a,OWNER,"publication/formats",{**quant_body,"selectedArtifactIds":[selected_artifact]},403)
         historical=api(a,OWNER,"publication/export-job-inspect",{"exportId":selected_job["exportId"]});check("actual revoked package cannot regenerate selected supplement; historical receipt only",historical["historicalOnly"] and "files" not in historical)

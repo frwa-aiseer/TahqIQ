@@ -37,6 +37,8 @@ const routes:Record<string,[string,string,boolean?]>={
  "empirical/gap-save":["EMPIRICAL_GAP_QUESTION_REVIEWED","EmpiricalGap"],
  "systematic-review/gap-save":["SYSTEMATIC_GAP_REVIEWED","SystematicGap"],
  "manuscript/draft":["AI_ARRANGEMENT_USED_IN_DRAFT","LiteratureDraft"],
+ "manuscript/synthesis-draft":["AI_ARRANGEMENT_USED_IN_DRAFT","SynthesisDraft"],
+ "manuscript/discussion-writer-decide":["AI_ARTIFACT_DISPOSITIONED","DiscussionFraming"],
  "manuscript/local-writer-decide":["AI_ARTIFACT_DISPOSITIONED","LiteratureArrangement"],
  "manuscript/review":["ARTIFACT_REVIEWED","LiteratureDraft"],
  "manuscript/methods-review":["ARTIFACT_REVIEWED","MethodsDraft"],
@@ -69,7 +71,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/formats":["EXPORT_RECORDED","ReviewExportJob"],
 };
 export function governedAuditScope(projectId:string,actor:{uid:string;email:string|null;role:ProjectRole},route:string,body:unknown):AuditScope|undefined{
- const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec||name==="local-proposal-recovery"&&!(body&&typeof body==="object"&&(body as any).action==="abandon-unclaimed")||name==="manuscript/draft"&&!(body&&typeof body==="object"&&Object.hasOwn(body,"writerProposalId")))return;
+ const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec||name==="local-proposal-recovery"&&!(body&&typeof body==="object"&&(body as any).action==="abandon-unclaimed")||["manuscript/draft","manuscript/synthesis-draft"].includes(name)&&!(body&&typeof body==="object"&&Object.hasOwn(body,"writerProposalId")))return;
  if(!actor.email)throw Error("Authenticated attributable audit actor required.");
  // Entity ID is accepted ONLY for grouping a successful server-validated export;
  // actual before/after authoritative reads and result receipt are hashed.
