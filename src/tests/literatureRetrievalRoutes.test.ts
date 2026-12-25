@@ -1024,6 +1024,9 @@ it("semantic query indexes exact current registry-approved chunks across model s
  const a=await queryGovernedSemanticEvidence(f.ctx,query,adapter);expect(a.method).toBe("Local embedding cosine similarity");expect(a.results[0]).toMatchObject({sourceId:f.id,documentHash:indexed.document.documentHash,verification:"Needs Review",score:1});
  const stored=()=>[...f.store.docs.keys()].filter(x=>x.includes("/semanticEmbeddings/"));
  const count=stored().length;expect(count).toBeGreaterThan(0);expect(embed).toHaveBeenCalledTimes(2);
+ const at=()=>[...f.store.docs.entries()].filter(([k])=>k.includes("/aiEmbeddingAttempts/")),events=()=>[...f.store.docs.entries()].filter(([k])=>k.includes("/aiEmbeddingEvents/"));expect(at()).toHaveLength(2);expect(events()).toHaveLength(2);expect(JSON.stringify(at())).not.toContain(query.query);expect(JSON.stringify(events())).not.toContain("Irrigation improves");
+ const ix=f.store.docs.get(stored()[0])! as any;expect(ix.payload.gateway.traceId).toBeTruthy();const eventKey="projects/p1/aiEmbeddingEvents/"+ix.payload.gateway.traceId,original=f.store.docs.get(eventKey)!;f.store.docs.delete(eventKey);await expect(queryGovernedSemanticEvidence(f.ctx,query,adapter)).rejects.toThrow(/provenance invalid/);expect(embed).toHaveBeenCalledTimes(2);f.store.docs.set(eventKey,original);
+
  const b=await queryGovernedSemanticEvidence(f.ctx,query,adapter);expect(b.results).toEqual(a.results);expect(embed).toHaveBeenCalledTimes(3);expect(stored()).toHaveLength(count);
  await expect(queryGovernedSemanticEvidence(f.ctx,{...query,modelKey:"0".repeat(64)},adapter)).rejects.toThrow(/Not Configured/);expect(embed).toHaveBeenCalledTimes(3);
  const explicit=await queryGovernedSemanticEvidence(f.ctx,{...query,modelKey:a.modelKey},adapter);expect(explicit.results).toEqual(a.results);expect(embed).toHaveBeenCalledTimes(4);

@@ -290,6 +290,12 @@ try{
   }
   if(!byKey.size||[...byKey.values()].some(pair=>pair.length!==2||new Set(pair.map(r=>r.payload.binding.model.modelId)).size!==2||!pair.some(r=>r.payload.binding.model.modelId==="BAAI/bge-small-en-v1.5")||!pair.some(r=>r.payload.binding.model.modelId==="intfloat/e5-small-v2")||digestWorkflowPayload(pair[0].payload.vector)===digestWorkflowPayload(pair[1].payload.vector)))throw Error("Independent per-model vector index identities or same exact source/chunk bindings not verified.");
   console.log("Actual independent Admin verified two distinct immutable 384-dimensional indexes on "+byKey.size+" identical source/chunk bindings; distinct vectors, exact hashes, no mixing; historical after revocation.");
+  const attempts=(await db.collection("projects/uat-owner-project/aiEmbeddingAttempts").get()).docs,events=(await db.collection("projects/uat-owner-project/aiEmbeddingEvents").get()).docs;
+  if(!attempts.length||events.length!==attempts.length)throw Error("Every actual local embedding call requires a durable terminal receipt.");const emap=new Map(events.map(d=>[d.id,d.data()]));
+  for(const d of attempts){const a=d.data(),e=emap.get(d.id),rec=a.attempt,t=e?.terminal;if(a.digest!==digestWorkflowPayload(rec)||!e||e.digest!==digestWorkflowPayload(t)||t.attemptDigest!==a.digest||rec.traceId!==d.id||rec.actorUid!==owner.uid||t.status!=="Succeeded"||t.usage.totalTokens!==null||t.usage.inputCount!==rec.inputCount||t.outputVectorDigests.length!==rec.inputCount||t.scientificApproval!==false||JSON.stringify([a,e]).includes("water supply to plants"))throw Error("Actual model call ledger mismatch.");}
+  for(const row of rows){const g=row.payload.gateway,t=emap.get(g?.traceId)?.terminal;if(!g||!t||t.outputVectorDigests[g.vectorIndex]!==digestWorkflowPayload(row.payload.vector))throw Error("Actual index vector lacks exact gateway output link.");}
+  console.log("Actual local embedding provider attempt/terminal pairs:",attempts.length,"; six indexed vectors bound to exact digest, no raw input or invented token counts.");
+
  }
 
 

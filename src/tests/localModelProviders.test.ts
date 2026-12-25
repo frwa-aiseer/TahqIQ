@@ -102,14 +102,14 @@ describe("open/local endpoint provider abstractions", () => {
       expect(request.model).toBe("qwen-local");
       expect(request.response_format).toEqual({ type: "json_object" });
       expect(request.temperature).toBe(0);
-      return jsonResponse({ model: "qwen-local-v2", choices: [{ finish_reason:"stop",message: { content: "{\"proposal\":true}" } }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } });
+      return jsonResponse({ model: "qwen-local", choices: [{ finish_reason:"stop",message: { content: "{\"proposal\":true}" } }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } });
     });
     const adapter = new LocalGeneralLlmEndpointAdapter({ providerId: "local", capability: "General LLM", endpoint: "http://127.0.0.1:8000", model: "qwen-local", fetchImpl });
 
     await adapter.checkHealth();
     await expect(adapter.generate({ model: "qwen-local", contents: "Draft a proposal", config: { systemInstruction: "Return a draft", responseMimeType: "application/json",temperature:0 } })).resolves.toEqual({
       text: "{\"proposal\":true}",
-      modelVersion: "qwen-local-v2",
+      modelVersion: "qwen-local",
       usage: { promptTokens: 4, outputTokens: 3, totalTokens: 7 },
     });
   });
@@ -121,4 +121,6 @@ describe("open/local endpoint provider abstractions", () => {
       await expect(adapter.generate({model:"local",contents:"synthetic",config:{responseMimeType:"application/json"}})).rejects.toThrow(/incomplete or tool call rejected/);
     }
   });
+  it("rejects local fallback model and unreported or malformed usage without claiming completion",async()=>{const choice={finish_reason:"stop",message:{content:"{}"}};for(const r of [{model:"different",choices:[choice],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}},{model:"local",choices:[choice]},{model:"local",choices:[choice],usage:{prompt_tokens:1,completion_tokens:2,total_tokens:7}},{model:"local",choices:[choice],usage:{prompt_tokens:-1,completion_tokens:2,total_tokens:1}}]){const f=vi.fn<typeof fetch>(async input=>String(input).endsWith("/health")?jsonResponse({status:"ok"}):jsonResponse(r));const adapter=new LocalGeneralLlmEndpointAdapter({providerId:"local",capability:"General LLM",endpoint:"http://127.0.0.1:8000",model:"local",fetchImpl:f});await adapter.checkHealth();await expect(adapter.generate({model:"local",contents:"synthetic",config:{responseMimeType:"application/json"}})).rejects.toThrow(/identity|usage/);}});
+
 });

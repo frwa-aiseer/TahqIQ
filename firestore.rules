@@ -133,6 +133,8 @@ service cloud.firestore {
         allow create, update, delete: if false;
       }
       
+      match /aiEmbeddingAttempts/{traceId} { allow read, write: if false; }
+      match /aiEmbeddingEvents/{traceId} { allow read, write: if false; }
       match /trustedOperationAudits/{eventId} { allow read, write: if false; }
       match /membershipChanges/{eventId} { allow read, write: if false; }
       match /documentIngestionReceipts/{receiptId} { allow read, write: if false; }

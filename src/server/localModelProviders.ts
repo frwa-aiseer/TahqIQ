@@ -138,12 +138,13 @@ export class LocalGeneralLlmEndpointAdapter extends ConfigurableEndpointProvider
   constructor(configuration: EndpointProviderConfiguration) { super(configuration); this.id = configuration.providerId; }
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
     const raw = await this.request("/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: request.model || this.model, messages: [{ role: "system", content: String(request.config.systemInstruction || "") }, { role: "user", content: request.contents }], response_format: request.config.responseMimeType === "application/json" ? { type: "json_object" } : undefined, max_tokens:request.config.maxOutputTokens,stream:false,temperature:typeof request.config.temperature==="number"&&Number.isFinite(request.config.temperature)&&request.config.temperature>=0&&request.config.temperature<=2?request.config.temperature:undefined,tools: request.config.tools }) });
-    if (!object(raw) || !Array.isArray(raw.choices)) throw new Error("Local general LLM endpoint returned malformed output.");
+    if (!object(raw) || raw.error || raw.model!==request.model || request.model!==this.model || !Array.isArray(raw.choices) || raw.choices.length!==1) throw new Error("Local general LLM endpoint returned wrong model identity or malformed output.");
     const firstChoice = raw.choices[0];
     if (!object(firstChoice) || !object(firstChoice.message) || typeof firstChoice.message.content !== "string") throw new Error("Local general LLM endpoint returned malformed output.");
-    if(request.config.responseMimeType==="application/json"&&(firstChoice.finish_reason!=="stop"||Array.isArray(firstChoice.message.tool_calls)&&firstChoice.message.tool_calls.length))throw new Error("Local structured output incomplete or tool call rejected.");
-    const usage = object(raw.usage) ? raw.usage : {};
-    return { text: firstChoice.message.content, modelVersion: typeof raw.model === "string" ? raw.model : this.model, usage: { promptTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined, outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined, totalTokens: typeof usage.total_tokens === "number" ? usage.total_tokens : undefined } };
+    if(request.config.responseMimeType==="application/json"&&(firstChoice.finish_reason!=="stop"||!!firstChoice.message.refusal||Array.isArray(firstChoice.message.tool_calls)&&firstChoice.message.tool_calls.length))throw new Error("Local structured output incomplete or tool call rejected.");
+    const usage = object(raw.usage) ? raw.usage : null;
+    if(!usage||![usage.prompt_tokens,usage.completion_tokens,usage.total_tokens].every(v=>Number.isSafeInteger(v)&&Number(v)>=0)||Number(usage.completion_tokens)<1||Number(usage.total_tokens)!==Number(usage.prompt_tokens)+Number(usage.completion_tokens))throw new Error("Local general LLM endpoint did not report exact valid token usage.");
+    return { text: firstChoice.message.content, modelVersion: raw.model as string, usage: { promptTokens: Number(usage.prompt_tokens), outputTokens: Number(usage.completion_tokens), totalTokens: Number(usage.total_tokens) } };
   }
 }
 

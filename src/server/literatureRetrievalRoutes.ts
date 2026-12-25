@@ -3,7 +3,7 @@ import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinct
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
 import {prepareAiDisposition,exactGatewayOutput,gatewayBinding,parseAiDisposition,dispositionPath,type AiReceiptBinding,type AiDispositionRecord} from "./governedAiDisposition";
-import { configuredLocalSemanticAdapters, cosineScore, normalizeVector, validateStoredUnitVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
+import { configuredLocalSemanticAdapters, cosineScore, validateStoredUnitVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
@@ -20,7 +20,7 @@ import { runLiteratureRetrievalAgent, type LiteratureRetrievalAgentOptions } fro
 import type { ApprovedSearchPlan, LiteratureRetrievalAgentResult, ProjectState, SourceRecord, SearchExecutionSource, SearchExecution, DocumentIngestionJob, FullTextChunk, EvidenceRecord, TrustedTransitionIntegrity, ClaimItem, ClaimEvidenceLink, ClaimEvidenceRelationship, ClaimType } from "../types";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, DurableWorkflowExecutor, isValidWorkflowOperationId, resolveSearchWorkflowKind, WorkflowOrchestrationError, type AtomicWorkflowStore, type DurableWorkflowRun, type WorkflowActorContext, type WorkflowTransaction } from "./durableWorkflowOrchestrator";
 import { executeSearchStrategyServerRoute, resolvePersistedApprovedResearchQuestion } from "./openRouterInputClassifier";
-import {AiGatewayError,type AiGateway,type AiGatewayAttempt,type OpenRouterTrustBinding} from "./aiGateway";
+import {AiGatewayError,AiGateway,exactEmbeddingTerminal,type AiGatewayAttempt,type OpenRouterTrustBinding} from "./aiGateway";
 import { assertTrustedBootstrap, hashPrivilegedState, validateTrustedTransitionIntegrity } from "./trustedTransitions";
 
 type Context = { projectId: string; actor: WorkflowActorContext & { email: string | null }; store?: AtomicWorkflowStore };
@@ -467,15 +467,21 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
    const raw=await tx.get(path(entry.binding));
    if(raw===null){vectors.push(null);continue;}
    if(!obj(raw)||raw.immutable!==true||!obj(raw.payload)||raw.payloadDigest!==digest(raw.payload)||digest(raw.payload.binding)!==digest(entry.binding)||typeof raw.payload.generatedAt!=="string")return error("Stored embedding integrity invalid.");
-   vectors.push(validateStoredUnitVector(raw.payload.vector,model.dimension));
+   const v=validateStoredUnitVector(raw.payload.vector,model.dimension);
+   // Legacy indexes remain historically unbound. New indexes carry exact gateway proof.
+   if(raw.payload.gateway!==undefined){const g=raw.payload.gateway as any;if(!g||typeof g.traceId!=="string"||!Number.isSafeInteger(g.vectorIndex))return error("Embedding gateway binding invalid.");const a=await tx.get(`projects/${ctx.projectId}/aiEmbeddingAttempts/${g.traceId}`) as any,e=await tx.get(`projects/${ctx.projectId}/aiEmbeddingEvents/${g.traceId}`) as any;if(!exactEmbeddingTerminal(a,e)||a.attempt.mode!=="document"||a.attempt.projectId!==ctx.projectId||a.attempt.modelKey!==modelKey||a.attempt.inputArtifactIds[g.vectorIndex]!==entry.chunk.chunkId||e.terminal.outputVectorDigests[g.vectorIndex]!==digest(v))return error("Embedding gateway output provenance invalid.");}
+   vectors.push(v);
   }return vectors;
  };
  const existing=await store.transaction(async tx=>{const current=bindings(await load(tx));if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed.");return read(tx,current);});
  const vectors=existing.slice(),missing=existing.flatMap((v,i)=>v===null?[i]:[]);
+ const traceRefs=new Map<number,{traceId:string;vectorIndex:number}>();
+ const authorize=async(tx:WorkflowTransaction)=>{const current=bindings(await load(tx));if(configured&&!configuredLocalSemanticAdapters().some(a=>semanticModelIdentity(a.model)===modelKey)||digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source/model selection changed before provider call.");};
  let queryVector:number[];
  try{
-  const q=await adapter.embed([String(body.query).trim()],"query");if(q.length!==1)throw Error("Query vector missing.");queryVector=normalizeVector(q[0],model.dimension);
-  for(let start=0;start<missing.length;start+=16){const batch=missing.slice(start,start+16),result=await adapter.embed(batch.map(i=>initial[i].chunk.text),"document");if(result.length!==batch.length)throw Error("Document vectors missing.");batch.forEach((i,j)=>vectors[i]=normalizeVector(result[j],model.dimension));}
+  const execute=(texts:readonly string[],mode:"query"|"document",inputArtifactIds:string[])=>AiGateway.executeEmbedding({projectId:ctx.projectId,actor:ctx.actor,store,adapter:selected,mode,texts,inputArtifactIds,selectionDigest:signature,authorize});
+  const q=await execute([String(body.query).trim()],"query",initial.map(e=>e.chunk.chunkId));queryVector=q.vectors[0];
+  for(let start=0;start<missing.length;start+=16){const batch=missing.slice(start,start+16),result=await execute(batch.map(i=>initial[i].chunk.text),"document",batch.map(i=>initial[i].chunk.chunkId));batch.forEach((i,j)=>{vectors[i]=result.vectors[j];traceRefs.set(i,{traceId:result.traceId,vectorIndex:j});});}
  }catch{return error("Local semantic embedding failed safely; no results or fallback returned.");}
  return store.transaction(async tx=>{
   const current=bindings(await load(tx));if(configured&&!configuredLocalSemanticAdapters().some(a=>semanticModelIdentity(a.model)===modelKey))return error("Configured semantic model changed during processing.");if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed during processing.");
@@ -485,7 +491,7 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
   const timestamp=new Date().toISOString();
   const results=await Promise.all(ranked.map(async({entry:{doc,chunk,binding,metadata,project},score})=>({documentId:doc.documentId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,...metadata,chunkId:chunk.chunkId,documentHash:doc.documentHash,documentVersion:doc.documentVersion,chunkHash:binding.chunkHash,text:chunk.text,...(chunk.page!==undefined?{page:chunk.page}:{}),...(chunk.section?{section:chunk.section}:{}),sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,score,...await currentHitEvidence(ctx,tx,project,doc,chunk,timestamp)})));
   // Firestore requires all transactional reads, including current evidence proofs, before writes.
-  for(let i=0;i<current.length;i++)if(!saved[i]){const payload={binding:current[i].binding,vector:vectors[i],generatedAt:timestamp};tx.create(path(current[i].binding),{immutable:true,payload,payloadDigest:digest(payload)});}
+  for(let i=0;i<current.length;i++)if(!saved[i]){const payload={binding:current[i].binding,vector:vectors[i],generatedAt:timestamp,gateway:traceRefs.get(i)!};tx.create(path(current[i].binding),{immutable:true,payload,payloadDigest:digest(payload)});}
   return {status:results.length?"Completed":"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:snapshot.map(row=>documentSummary(row.doc)),results,chunkCount:current.length,excludedDocumentCount:ids.length-snapshot.length,filters,externalCalls:0,limitations:"Cosine similarity ranks relevance only; no truth, verification, or scientific support inferred. No calibrated threshold or external reranker."};
  });
 }

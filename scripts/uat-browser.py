@@ -100,6 +100,7 @@ def verify_review_archive(path,mode,selected=False):
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
         if mode=="quantitative":assert known["currentAccepted"]==3 and known["currentRejected"]==1 and known["modelFailed"]==1 and known["historicalDispositions"]==1
+        assert known["embeddingDisclosure"]["scope"].endswith("not authorship or evidence approval") and known["embeddingDisclosure"]["tokenUsage"]=="Not reported by embedding adapter"
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
             supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
@@ -1267,6 +1268,14 @@ with sync_playwright() as pw:
         path="projects/"+OWNER+"/aiGatewayAttempts/"+ledger_read["rows"][0]["traceId"]
         client_denied=a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await getFirebaseServices().auth.currentUser.getIdToken()}});return r.status;}""",path)
         check("actual server AI ledger bound trace/readback, proposal-only, legacy consent bypass closed and direct client denied",client_denied==403)
+        if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_SWAP")=="1":
+            erows=ledger_read["embeddingRows"];assert len(erows)>=2 and {r["model"] for r in erows}=={"BAAI/bge-small-en-v1.5","intfloat/e5-small-v2"} and all(r["status"]=="Succeeded" and not r["scientificApproval"] and r["usage"]["totalTokens"] is None and r["outputArtifactId"] for r in erows) and "water supply to plants" not in json.dumps(erows)
+            lg.get_by_text("Local semantic model calls (",exact=False).click();expect(lg.get_by_text("intfloat/e5-small-v2 · document · Succeeded",exact=True)).to_be_visible();expect(lg.get_by_text("BAAI/bge-small-en-v1.5 · document · Succeeded",exact=True)).to_be_visible()
+            for col in ["aiEmbeddingAttempts","aiEmbeddingEvents"]:
+                ep="projects/"+OWNER+"/"+col+"/"+erows[0]["traceId"]
+                assert a.evaluate("""async path=>{const {getFirebaseServices}=await import('/src/lib/firebase.ts');const r=await fetch('http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/'+path,{headers:{Authorization:'Bearer '+await getFirebaseServices().auth.currentUser.getIdToken()}});return r.status;}""",ep)==403
+            check("actual two local semantic providers separately attributed in owner ledger without invented token usage or scientific approval; raw client receipt denied",True)
+
         pub=a.get_by_role("region",name="Governed publication package")
         pub.get_by_label("Recover review package ID").fill(package_id)
         pub.get_by_role("button",name="Inspect package").click()

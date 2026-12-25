@@ -1,3 +1,5 @@
+import {normalizeVector,type SemanticAdapter} from "./governedSemanticEmbedding";
+import {digestWorkflowPayload as digest,type AtomicWorkflowStore,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import type {RuntimeGuard} from "./agentRuntimeRegistry";
 import { createHash, randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
@@ -43,6 +45,8 @@ export interface AiGatewayLedgerEvent {
   status: "Succeeded" | "Failed";
   usage: AiGatewayUsage;
   failureCode?: string;
+  /** Returned-response tokens are not necessarily total retry usage. */
+  usageCompleteness?: "Reported single response" | "Unknown/Incomplete";
   privacyMode: string;
   sensitivity: string;
   includesRawUploads: boolean;
@@ -217,7 +221,33 @@ export interface OpenRouterTrustBinding {
   verifyInput?: (input: { projectId: string; actorUid: string; requestDigest: string; sensitivity: string }) => Promise<TrustedOpenRouterInput | null>;
 }
 
+/** A distinct non-generative capability of the central gateway. No model router
+ * substitutes an LLM for local embeddings, no estimated tokens or scientific approval. */
+export type EmbeddingGatewayAttempt={traceId:string;projectId:string;actorUid:string;actorRole:"Owner";timestamp:string;agentId:"literature-retrieval";feature:"Local semantic evidence";section:"Evidence retrieval (not manuscript authorship)";provider:string;model:string;modelVersion:string;modelKey:string;promptVersion:"local-embedding-v1";mode:"query"|"document";inputArtifactIds:string[];inputDigest:string;inputCount:number;dimension:number;selectionDigest:string};
+export type EmbeddingGatewayTerminal={traceId:string;projectId:string;attemptDigest:string;timestamp:string;status:"Succeeded"|"Failed";providerCalls:1;usage:{inputCount:number;dimension:number;promptTokens:null;outputTokens:null;totalTokens:null};outputArtifactId:string|null;outputVectorDigests:string[];failureCode:string|null;scientificApproval:false;disposition:"Retrieval only—needs evidence review"|"No result"};
+const embeddingPath=(p:string,collection:string,trace:string)=>`projects/${p}/${collection}/${trace}`;
+export function exactEmbeddingTerminal(a:any,e:any){
+ if(!a?.immutable||!a.attempt||a.digest!==digest(a.attempt)||!e?.immutable||!e.terminal||e.digest!==digest(e.terminal))return false;
+ const v=a.attempt,t=e.terminal;
+ return t.traceId===v.traceId&&t.projectId===v.projectId&&t.attemptDigest===a.digest&&t.providerCalls===1&&t.usage?.inputCount===v.inputCount&&t.usage.dimension===v.dimension&&t.scientificApproval===false&&t.usage?.promptTokens===null&&t.usage?.outputTokens===null&&t.usage?.totalTokens===null&&Array.isArray(t.outputVectorDigests)&&(t.status==="Succeeded"?t.outputArtifactId==="embedding-output-"+v.traceId&&t.outputVectorDigests.length===v.inputCount&&t.outputVectorDigests.every((h:unknown)=>typeof h==="string"&&/^[a-f0-9]{64}$/.test(h))&&t.failureCode===null&&t.disposition==="Retrieval only—needs evidence review":t.status==="Failed"&&t.outputArtifactId===null&&t.outputVectorDigests.length===0&&t.failureCode==="EMBEDDING_PROVIDER_FAILED"&&t.disposition==="No result");
+}
 export class AiGateway {
+  static async executeEmbedding(input:{projectId:string;actor:{uid:string;role:string};store:AtomicWorkflowStore;adapter:SemanticAdapter;mode:"query"|"document";texts:readonly string[];inputArtifactIds:readonly string[];selectionDigest:string;authorize:(tx:WorkflowTransaction)=>Promise<void>}){
+    const {projectId,actor,store,adapter,mode,texts,inputArtifactIds,selectionDigest}=input,model=adapter.model;
+    if(actor.role!=="Owner"||!actor.uid||!projectId||!texts.length||texts.length>16||texts.some(t=>typeof t!=="string"||!t.trim()||t.length>2000)||inputArtifactIds.length<1||inputArtifactIds.length>64||new Set(inputArtifactIds).size!==inputArtifactIds.length||inputArtifactIds.some(id=>typeof id!=="string"||id.length>200||!id)||!(/^[a-f0-9]{64}$/).test(selectionDigest)||!Number.isSafeInteger(model.dimension)||model.dimension<2||model.dimension>2048||model.config.transport!=="loopback-v1")throw new AiGatewayError("Exact bounded local embedding scope required.","INVALID_EMBEDDING_SCOPE");
+    const traceId=randomUUID(),attempt:EmbeddingGatewayAttempt={traceId,projectId,actorUid:actor.uid,actorRole:"Owner",timestamp:new Date().toISOString(),agentId:"literature-retrieval",feature:"Local semantic evidence",section:"Evidence retrieval (not manuscript authorship)",provider:model.providerId,model:model.modelId,modelVersion:model.modelVersion,modelKey:digest(model),promptVersion:"local-embedding-v1",mode,inputArtifactIds:[...inputArtifactIds],inputDigest:digest({mode,texts}),inputCount:texts.length,dimension:model.dimension,selectionDigest};
+    const ap=embeddingPath(projectId,"aiEmbeddingAttempts",traceId),ep=embeddingPath(projectId,"aiEmbeddingEvents",traceId),attemptDigest=digest(attempt);
+    await store.transaction(async tx=>{await input.authorize(tx);if(await tx.get(ap)!==null||await tx.get(ep)!==null)throw new AiGatewayError("Embedding trace replay.","LEDGER_ATTEMPT_UNAVAILABLE");tx.create(ap,{immutable:true,attempt,digest:attemptDigest});});
+    let vectors:number[][]|null=null;
+    try{const raw=await adapter.embed(texts,mode);if(!Array.isArray(raw)||raw.length!==texts.length)throw Error("Embedding count mismatch.");vectors=raw.map(v=>normalizeVector(v,model.dimension));}catch{/* No output, no fallback. */}
+    const terminal:EmbeddingGatewayTerminal={traceId,projectId,attemptDigest,timestamp:new Date().toISOString(),status:vectors?"Succeeded":"Failed",providerCalls:1,usage:{inputCount:texts.length,dimension:model.dimension,promptTokens:null,outputTokens:null,totalTokens:null},outputArtifactId:vectors?"embedding-output-"+traceId:null,outputVectorDigests:vectors?vectors.map(v=>digest(v)):[],failureCode:vectors?null:"EMBEDDING_PROVIDER_FAILED",scientificApproval:false,disposition:vectors?"Retrieval only—needs evidence review":"No result"};
+    // Even if access was revoked after dispatch, record the already-attempted
+    // provider's terminal outcome; route revalidates current rights before use.
+    await store.transaction(async tx=>{const a=await tx.get(ap);if(!exactEmbeddingTerminal(a,{immutable:true,terminal,digest:digest(terminal)})||await tx.get(ep)!==null)throw new AiGatewayError("Embedding terminal identity invalid.","LEDGER_WRITE_FAILED");tx.create(ep,{immutable:true,terminal,digest:digest(terminal)});});
+    if(!vectors)throw new AiGatewayError("Local embedding provider failed safely.","EMBEDDING_PROVIDER_FAILED");
+    return {traceId,vectors};
+  }
+
   constructor(
     private readonly router: AiModelRouter,
     private readonly providers: ReadonlyMap<string, AiProvider>,
@@ -339,7 +369,7 @@ export class AiGateway {
         actorEmail: request.actor.email || "Not available", actorRole: request.actor.role, agentId: request.agentId,
         provider: provider.id, model: response.modelVersion || route.model, promptVersion: request.promptVersion,
         responseSchemaId: request.responseSchemaId, inputArtifactIds: [...ids], outputArtifactId: outputArtifact.id,
-        status: "Succeeded", usage,
+        status: "Succeeded", usage, usageCompleteness:providerCalls===1&&[usage.promptTokens,usage.outputTokens,usage.totalTokens].every(tokenCount)&&usage.totalTokens===usage.promptTokens!+usage.outputTokens!?"Reported single response":"Unknown/Incomplete",
         privacyMode: route.privacyMode, sensitivity: route.sensitivity, includesRawUploads: route.includesRawUploads,
         pricingVersion: budget.pricingVersion, estimatedCostUsd: budget.estimatedCostUsd, providerCalls: budget.providerCalls,
         premiumReview: reservation.premiumReview, softBudgetReached: budget.softLimitReached,
@@ -356,7 +386,7 @@ export class AiGateway {
         id: `ai-ledger-${traceId}`, traceId, timestamp, projectId: request.projectId, actorUid: request.actor.uid,
         actorEmail: request.actor.email || "Not available", actorRole: request.actor.role, agentId: request.agentId,
         provider: provider.id, model: route.model, promptVersion: request.promptVersion, responseSchemaId: request.responseSchemaId,
-        inputArtifactIds: [...ids], outputArtifactId: null, status: "Failed", usage, failureCode: gatewayError.code,
+        inputArtifactIds: [...ids], outputArtifactId: null, status: "Failed", usage, usageCompleteness:"Unknown/Incomplete", failureCode: gatewayError.code,
         privacyMode: route.privacyMode, sensitivity: route.sensitivity, includesRawUploads: route.includesRawUploads,
         pricingVersion: budget.pricingVersion, estimatedCostUsd: budget.estimatedCostUsd, providerCalls: budget.providerCalls,
         premiumReview: reservation.premiumReview, softBudgetReached: budget.softLimitReached,
