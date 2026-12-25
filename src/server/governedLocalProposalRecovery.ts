@@ -2,15 +2,15 @@ import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWo
 import {publicationRoot} from "./publicationDraftHeads";
 import {validateTrustedTransitionIntegrity} from "./trustedTransitions";
 import type {ProjectState} from "../types";
-export type LocalProposalDomain="writer"|"editorial"|"specialist"|"intake"|"methodology";
+export type LocalProposalDomain="writer"|"editorial"|"editorial-structure"|"specialist"|"intake"|"methodology";
 type Ctx={projectId:string;actor:WorkflowActorContext&{email:string|null};store?:AtomicWorkflowStore};
 const obj=(v:unknown):v is Record<string,any>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const fail=(m:string,code:"INVALID_OPERATION_REQUEST"|"UNAUTHORIZED_SCOPE"|"PREREQUISITES_BLOCKED"|"DURABLE_ORCHESTRATION_NOT_CONFIGURED"|"OPERATION_IDENTITY_CONFLICT"="PREREQUISITES_BLOCKED"):never=>{throw new WorkflowOrchestrationError(m,code);};
-const domains=["writer","editorial","specialist","intake","methodology"] as const;
+const domains=["writer","editorial","editorial-structure","specialist","intake","methodology"] as const;
 export function localProposalIdentity(c:Ctx,domain:LocalProposalDomain,key:string){
  const generic=domain==="intake"||domain==="methodology";
- const id=generic?"generic-"+digest({projectId:c.projectId,actor:c.actor.uid,kind:domain,key}).slice(0,48):({writer:"writer-",editorial:"critic-",specialist:"specialistmodel-"} as const)[domain]+digest({projectId:c.projectId,actorUid:c.actor.uid,key}).slice(0,48);
- const base=generic?"projects/"+c.projectId+"/aiGenericProposals/"+id:publicationRoot(c.projectId)+"/"+({writer:"localWriterProposals",editorial:"editorialCritics",specialist:"specialistModelProposals"} as const)[domain]+"/"+id;
+ const id=generic?"generic-"+digest({projectId:c.projectId,actor:c.actor.uid,kind:domain,key}).slice(0,48):({writer:"writer-",editorial:"critic-","editorial-structure":"critic-",specialist:"specialistmodel-"} as const)[domain]+digest({projectId:c.projectId,actorUid:c.actor.uid,key,...(domain==="editorial-structure"?{domain}: {})}).slice(0,48);
+ const base=generic?"projects/"+c.projectId+"/aiGenericProposals/"+id:publicationRoot(c.projectId)+"/"+({writer:"localWriterProposals",editorial:"editorialCritics","editorial-structure":"editorialCritics",specialist:"specialistModelProposals"} as const)[domain]+"/"+id;
  return {id,base,generic};
 }
 /** Status-only recovery: no provider invocation, output material or new scientific approval.

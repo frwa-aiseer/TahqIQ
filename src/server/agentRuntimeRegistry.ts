@@ -31,18 +31,18 @@ const table:Record<AgentId,Runtime>={
  "peer-review":available("publication/specialist-model-generate","Local model prioritizes six exact package-bound specialist checklist IDs; no independent AI or human peer review, findings or approval.",model("specialist-priority-v1","specialist-priority-v1",["priorityCheckIds"],["manuscriptSections"],local)),
  "compliance":deterministic("publication/submission-preflight","Current five category preflight only; unknown official verification holds final submission."),
  "integrity-review":deterministic("publication/submission-preflight","Scoped current provenance and review gates; whole historical AI completeness unknown."),
- "manuscript-editor":available("publication/editorial-critic-generate","Configured local model prioritizes exact review-check IDs only. No manuscript content or scientific approval; semantic model editing unavailable.",model("editorial-priority-v1","editorial-priority-v2",["priorityCheckIds"],["approvedManuscriptSection"],local)),
+ "manuscript-editor":available("publication/editorial-critic-generate","Configured local model prioritizes exact review-check IDs or selects bounded neutral structural signposts on reviewed Welch Results. No scientific claim rewrite or approval.",model("editorial-priority-v1","editorial-priority-v2",["priorityCheckIds"],["approvedManuscriptSection"],local)),
  "export":manual("Review-only formats available through publication/formats; final submission-ready export contract disabled."),
 };
 const ids=agentRegistry.list().map(c=>c.id);
 if(ids.length!==Object.keys(table).length||ids.some(id=>!table[id]))throw Error("Incomplete runtime agent registry.");
-export function listAgentRuntime(){return ids.map(id=>{const c=agentRegistry.get(id)!,r=table[id];return {id,status:r.status,route:r.route,note:r.note,role:r.model?"Owner":null,proposalOnly:true,automaticNextAgent:null,scientificApproval:false,modelContract:r.model?{schema:r.model.schema,prompt:r.model.prompt,requiredFields:[...r.model.fields],inputArtifacts:[...r.model.artifacts]}:null,declaredContract:c.outputSchema.id};});}
+export function listAgentRuntime(){return ids.map(id=>{const c=agentRegistry.get(id)!,r=table[id];return {id,status:r.status,route:r.route,note:r.note,role:r.model?"Owner":null,...(id==="manuscript-editor"?{additionalModelContract:{schema:"editorial-structure-v1",prompt:"editorial-structure-v1",requiredFields:["actionIds"],inputArtifacts:["approvedManuscriptSection"]}}:{}),proposalOnly:true,automaticNextAgent:null,scientificApproval:false,modelContract:r.model?{schema:r.model.schema,prompt:r.model.prompt,requiredFields:[...r.model.fields],inputArtifacts:[...r.model.artifacts]}:null,declaredContract:c.outputSchema.id};});}
 const same=(a:readonly string[],b:readonly string[])=>a.length===b.length&&new Set(a).size===a.length&&a.every(v=>b.includes(v));
 export type RuntimeGuard=(r:AiGatewayRequest<unknown>)=>string|null;
 /** Bound to authenticated server route actor, not client agent ID/role, to prevent legacy generic invocation. */
 export function boundAgentRuntime(auth:{projectId:string;actorUid:string;actorEmail:string|null;role:string},allowFixtureOnly=false):RuntimeGuard{
  return r=>{
-  const entry=table[r.agentId],m=entry?.model;
+  const entry=table[r.agentId],m=r.agentId==="manuscript-editor"&&r.responseSchemaId==="editorial-structure-v1"?model("editorial-structure-v1","editorial-structure-v1",["actionIds"],["approvedManuscriptSection"],local):entry?.model;
   if(!m||(!allowFixtureOnly&&entry.status==="Fixture-tested model proposal — production unavailable"))return "Registered language-agent execution is unavailable.";
   if(r.projectId!==auth.projectId||r.actor.uid!==auth.actorUid||r.actor.email!==auth.actorEmail||r.actor.role!==auth.role||auth.role!=="Owner")return "Authenticated owner and exact project required.";
   if(r.responseSchemaId!==m.schema||r.promptVersion!==m.prompt||r.taskMode&&r.taskMode!=="Structured Output"||r.controlledTools?.length)return "Exact mounted proposal schema/prompt and no callable tool required.";

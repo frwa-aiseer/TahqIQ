@@ -1,7 +1,7 @@
 import {deploymentPort,deploymentHost,railwayPreviewStatus,railwayServiceAccount,compiledClientMatchesRuntime} from "./src/server/deploymentContract";
 import {recoverLocalProposal} from "./src/server/governedLocalProposalRecovery";
 import {generateSpecialistModel,inspectSpecialistModel,decideSpecialistModel,assertSpecialistModelConsent} from "./src/server/governedSpecialistModelRoutes";
-import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy,generateEditorialCritic,inspectEditorialCritic,decideEditorialCritic,assertEditorialModelConsent} from "./src/server/governedEditorialRoutes";
+import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy,generateEditorialCritic,inspectEditorialCritic,decideEditorialCritic,assertEditorialModelConsent,exportEditorialStructure} from "./src/server/governedEditorialRoutes";
 import {productionReadiness,configuredFirebaseProjectId,assertAdminProjectScope,isPublicClientAssetPath} from "./src/server/productionReadiness";
 import {reviewFactualCover} from "./src/server/governedCoverLetter";
 import {inspectEmpiricalGap,saveEmpiricalGap} from "./src/server/governedEmpiricalGapRoutes";
@@ -635,6 +635,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   }
 
+  app.post("/api/projects/:projectId/publication/editorial-structure-export",protectedProjectRoute(["Owner"],16*1024,true),async(request,res)=>{const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore;try{res.json(await exportEditorialStructure({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)},req.body));}catch(e){if(e instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,e);res.status(500).json({status:"failed",error:"Structural review copy withheld."});}});
   for(const name of ["generate","inspect","decide"]){
     app.post("/api/projects/:projectId/publication/editorial-critic-"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
       const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};

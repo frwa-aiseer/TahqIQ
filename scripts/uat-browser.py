@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==3 and known["currentRejected"]==1 and known["modelFailed"]==1 and known["historicalDispositions"]==1
+        if mode=="quantitative":assert known["currentAccepted"]==3 and known["currentRejected"]==1 and known["modelFailed"]==2 and known["historicalDispositions"]==2
         assert known["embeddingDisclosure"]["scope"].endswith("not authorship or evidence approval") and known["embeddingDisclosure"]["tokenUsage"]=="Not reported by embedding adapter"
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
@@ -1039,6 +1039,24 @@ with sync_playwright() as pw:
         failed_read=api(a,OWNER,"publication/editorial-critic-inspect",{"id":failed_critic["id"]});assert failed_read["state"]=="Failed" and failed_read["candidate"] is None
         api(a,OWNER,"publication/editorial-critic-generate",pr_request,409)
         check("actual local unavailable failure persisted, recoverable and duplicate not dispatched",True)
+        structure=ed.get_by_role("region",name="Local model structural editorial proposal");expect(structure).to_be_visible(timeout=15000)
+        expect(structure.get_by_role("button",name="Request structural edit")).to_be_disabled();structure.get_by_label("I authorize local-only processing of these Public structural options.").check();structure.get_by_role("button",name="Request structural edit").click()
+        expect(structure.get_by_text("Needs structural review",exact=False)).to_be_visible(timeout=45000)
+        sid=structure.get_by_label("Recover structural edit ID").input_value();st=api(a,OWNER,"publication/editorial-critic-inspect",{"id":sid});assert st["mode"]=="structure" and st["state"]=="Proposed" and st["structureCopy"]["comparison"]["originalBytesPreserved"] and st["structureCopy"]["comparison"]["beforeSha256"]==st["structureCopy"]["comparison"]["restoredSourceSha256"]
+        source_text=pr_source["sourceText"];restored=st["structureCopy"]["candidateText"]
+        for change in reversed(st["structureCopy"]["changes"]):assert restored[change["candidateStart"]:change["candidateEnd"]]==change["inserted"];restored=restored[:change["candidateStart"]]+restored[change["candidateEnd"]:]
+        assert restored==source_text and hashlib.sha256(source_text.encode()).hexdigest()==st["structureCopy"]["comparison"]["beforeSha256"]
+        api(b,OWNER,"publication/editorial-critic-inspect",{"id":sid},403);api(a,OWNER,"publication/editorial-structure-export",{"proposalId":sid,"proposalDigest":st["proposalDigest"]},403)
+        api(a,OWNER,"publication/editorial-critic-decide",{"id":sid,"proposalDigest":st["proposalDigest"],"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Wrong review mode for structural candidate."},403)
+        structure.get_by_role("button",name="Check saved local request").click();expect(structure.get_by_text("Exact terminal receipt found",exact=False)).to_be_visible(timeout=30000)
+        structure.get_by_label("I reviewed each structural insertion",exact=False).check();structure.get_by_label("Structural review rationale").fill("Synthetic exact non-inventive signposts separately reviewed.");structure.get_by_role("button",name="Accept structural review copy").click();expect(structure.get_by_role("button",name="Download reviewed structural copy")).to_be_enabled(timeout=30000)
+        with a.expect_download(timeout=30000) as dl:structure.get_by_role("button",name="Download reviewed structural copy").click()
+        dl.value.save_as(str(OUT/"section-structure-REVIEW-ONLY.txt"));assert (OUT/"section-structure-REVIEW-ONLY.txt").read_text().endswith(st["structureCopy"]["candidateText"])
+        unsupported=api(a,OWNER,"publication/editorial-critic-generate",{**pr_request,"mode":"structure","requestKey":"uat-unsupported-editor-output"});assert unsupported["status"]=="failed" and unsupported["candidate"] is None and unsupported["structureCopy"] is None and "Invalid bounded model output" in unsupported["failure"]
+        api(a,OWNER,"publication/editorial-critic-generate",{**pr_request,"mode":"structure","requestKey":"uat-unsupported-editor-output"},409)
+        exact_ledger=api(a,OWNER,"ai-ledger/inspect",{});assert any(x["promptVersion"]=="editorial-structure-v1" and x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in exact_ledger["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["domain"]=="editorial-structure" and x["humanDecision"]["current"] for x in exact_ledger["rows"])
+        check("actual genuine model structural edit, exact insertion-only source restoration, separate acceptance, review-only export and unsupported model-introduced factual claim blocked with failed ledger",True)
+
 
         candidate.fill(original_copy+"\nInvented unsupported scientific claim.");ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_label("Editorial proposal rationale").fill("Synthetic exact source editorial copy review.");ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_role("alert")).to_contain_text("Unsupported edit",timeout=30000)
         candidate.fill(original_copy);ed.get_by_label("I compared the exact source",exact=False).check();ed.get_by_role("button",name="Save editorial proposal").click();expect(ed.get_by_text("Needs separate human review · review-only",exact=True)).to_be_visible(timeout=30000)

@@ -54,6 +54,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/editorial-propose":["EDITORIAL_PROPOSAL_RECORDED","EditorialProposal"],
  "publication/editorial-decide":["EDITORIAL_REVIEW_DISPOSITIONED","EditorialProposal"],
  "publication/editorial-export":["EXPORT_RECORDED","EditorialProposal",true],
+ "publication/editorial-structure-export":["EXPORT_RECORDED","EditorialStructure",true],
  "publication/revision-decide":["REVISION_DECISION_RECORDED","RevisionDecision"],
  "publication/specialist-respond":["SPECIALIST_RESPONSE_RECORDED","SpecialistReview"],
  "publication/ethics-save":["ETHICS_SCOPE_RECORDED","EthicsScope"],

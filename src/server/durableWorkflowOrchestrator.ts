@@ -50,7 +50,7 @@ export class FirestoreAtomicWorkflowStore implements AtomicWorkflowStore {
       });
       if(!scope)return result;
       const exportStatus=String((result as any)?.status);
-      const exportRead=scope.exportRead&&(["draft-export","review-package-export"].includes(exportStatus)||(scope.route==="publication/editorial-export"&&exportStatus==="review-copy"));
+      const exportRead=scope.exportRead&&(["draft-export","review-package-export"].includes(exportStatus)||(["publication/editorial-export","publication/editorial-structure-export"].includes(scope.route)&&exportStatus==="review-copy"));
       if(!pending.length&&!exportRead)return result;
       if(pending.length>100||new Set(pending.map(p=>p.path)).size!==pending.length)throw new WorkflowOrchestrationError("Bounded distinct audited mutations required.","PREREQUISITES_BLOCKED");
       const projectPath="projects/"+scope.projectId,workflowPath="workflowOrchestrationProjects/"+digestWorkflowPayload(scope.projectId)+"/";

@@ -1,7 +1,7 @@
 import React,{useRef,useState} from "react";
 import {authenticatedProjectFetch} from "../lib/authenticatedFetch";
 import {readOperationResponse} from "../lib/operationState";
-export type RecoveryDomain="writer"|"editorial"|"specialist"|"intake"|"methodology";
+export type RecoveryDomain="writer"|"editorial"|"editorial-structure"|"specialist"|"intake"|"methodology";
 type State="Check required"|"Not claimed"|"Claimed — outcome unknown"|"Proposed"|"Failed"|"Canceled before dispatch";
 const terminal=(s:State)=>["Proposed","Failed","Canceled before dispatch"].includes(s);
 const validKey=(s:unknown):s is string=>typeof s==="string"&&/^[a-zA-Z0-9_-]{8,100}$/.test(s);
