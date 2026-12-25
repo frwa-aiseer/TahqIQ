@@ -16,7 +16,7 @@ const table:Record<AgentId,Runtime>={
  "outlet-matching":manual("Manual outlet selection and bounded catalogue tools exist; autonomous verified matching contract unavailable."),
  "search-planning":available("agents/literature-retrieval/propose","Exact approved Public question and provider consent; deterministic query compiler and explicit plan approval.",model("SearchStrategyCandidate-v1","search-planning-r01c-v1",["concepts","controlledVocabularySuggestions","inclusionConcepts","exclusionConcepts","ambiguities"],["approvedResearchQuestion","searchConstraints"],search)),
  "literature-retrieval":deterministic("agents/literature-retrieval","Exact approved plan; actual provider configuration required; separate disposition and import."),
- "screening":manual("Independent human systematic title/full-text screening exists; no model decisions."),
+ "screening":deterministic("agents/literature-retrieval/screening-prepare","Exact reviewed imported Public title cohort and separately owner-confirmed saved criteria; literal metadata-only proposals, no automatic decisions. Independent systematic screening unchanged."),
  "evidence-extraction":manual("Exact document locators and human evidence approval exist; no autonomous extraction."),
  "literature-synthesis":manual("Reviewed exact claim and systematic manuscript drafting exist; autonomous evidence synthesis unavailable."),
  "contradiction-detection":manual("Explicit researcher conflict disposition exists; no automatic truth adjudication."),

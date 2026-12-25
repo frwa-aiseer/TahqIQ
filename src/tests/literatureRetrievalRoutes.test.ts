@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { previewImportedScreening, executeImportedScreening, approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -45,6 +45,25 @@ async function fixture(qualitative=false) {
   return {store,ctx,project,proposal,op,runPath,request,approvalBody,approve};
 }
 describe("Persisted literature retrieval approval and execution", () => {
+  it("real deterministic screening checkpoint binds immutable imported cohort and exact explicitly confirmed owner criteria without source or decision mutation",async()=>{
+    const f=await importFixture(false,true);await f.review();await importReviewedLiterature(f.ctx,f.body);
+    const path="projects/"+f.ctx.projectId,p=f.store.docs.get(path)!;
+    const criteria=[{criterionId:"criterion-1",projectId:f.ctx.projectId,kind:"Include",description:"Synthetic title topic criterion",keywords:["Synthetic"],keywordMatch:"Any",approval:{status:"Approved",approvedByUid:f.ctx.actor.uid,approvedByEmail:f.ctx.actor.email,approvedAt:"2026-01-01T00:00:00Z"}}];
+    await expect(previewImportedScreening(f.ctx,{proposalOperationId:f.op})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+    f.store.docs.set(path,{...p,screeningCriteria:criteria});
+    const prev=await previewImportedScreening(f.ctx,{proposalOperationId:f.op});expect(prev.run).toBeNull();
+    const b={proposalOperationId:f.op,expectedInputDigest:prev.inputDigest,confirmedExactCriteriaAndTitles:true,rationale:"Exact synthetic criterion and title reviewed."};
+    await expect(executeImportedScreening(f.ctx,{...b,confirmedExactCriteriaAndTitles:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+    await expect(executeImportedScreening(f.ctx,{...b,expectedInputDigest:"0".repeat(64)})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+    const before=structuredClone(f.store.docs.get(path)),r=await executeImportedScreening(f.ctx,b);expect(r.run.output).toMatchObject({scientificApproval:false,sourceMutation:false,screeningDecisionMade:false,providerCalls:0,proposals:[{sourceId:f.id,decision:expect.stringMatching(/^Suggested |^Uncertain$/),criterionIds:["criterion-1"]}]});
+    expect(f.store.docs.get(path)).toEqual(before);expect((await executeImportedScreening(f.ctx,b)).replayed).toBe(true);
+    expect((await previewImportedScreening(f.ctx,{proposalOperationId:f.op})).run).toEqual(r.run);
+    await expect(executeImportedScreening(f.ctx,{...b,rationale:"Changed exact affirmation rationale."})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+    f.store.docs.set(path,{...before,screeningCriteria:[{...criteria[0],keywords:["changed"]}]});
+    await expect(executeImportedScreening(f.ctx,b)).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+    expect((await previewImportedScreening(f.ctx,{proposalOperationId:f.op})).run).toBeNull();
+  });
+
   it("advances exact owner approval and retrieval once, holds for disposition, replay and conflicting intent denied",async()=>{
     const f=await fixture(),provider=vi.fn(async()=>({results:[]})),options={allowedTools:{Crossref:provider,OpenAlex:provider}},b={...f.approvalBody,confirmedRunNow:true};
     await expect(approveAndRetrievePersistedLiterature(f.ctx,{...b,confirmedRunNow:false},options)).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});

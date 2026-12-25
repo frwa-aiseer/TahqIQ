@@ -1,3 +1,5 @@
+import {runLiteratureScreeningAgent} from "../lib/literatureScreeningAgent";
+import type {ScreeningCriterion} from "../types";
 import {localProposalIdentity} from "./governedLocalProposalRecovery";
 import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
@@ -336,6 +338,56 @@ async function requireImportedSource(ctx:Context,tx:WorkflowTransaction,op:strin
   // the actual current title is not accepted as citation provenance.
   if(!exactSourceMatch(sources[0],original))return error("Current source no longer matches reviewed provider identity.");
   return {record:records[0],source:sources[0],project,receiptDigest:digest(receipt),sourceDigest:digest(records[0])};
+}
+/** Deterministic title-only checkpoint on the exact authoritative imported
+ * source cohort. Saved criteria are not trusted approval merely because they
+ * have client fields: the owner must separately affirm this exact input digest. */
+async function screeningInputs(ctx:Context,tx:WorkflowTransaction,op:string){
+ const {project:raw}=await verifyApproval(ctx,tx,op),project=raw as unknown as ProjectState;
+ if(project.projectType==="Systematic review")return error("Use the separate independent systematic title/full-text screening workflow.");
+ const receipt=await tx.get(importPath(ctx,op));if(!obj(receipt)||!Array.isArray(receipt.addedSourceIds)||!Array.isArray(receipt.matched))return error("Exact reviewed metadata import must precede screening.");
+ const ids=[...receipt.addedSourceIds,...receipt.matched.map(r=>obj(r)?r.existingSourceId:null)];
+ if(!ids.length||ids.length>20||ids.some(id=>!boundedId(id))||new Set(ids).size!==ids.length)return error("Screening requires 1–20 unique imported sources; review the manual path for larger or ambiguous cohorts.");
+ const criteria=project.screeningCriteria;
+ if(!Array.isArray(criteria)||!criteria.length||criteria.length>20||new Set(criteria.map(c=>c.criterionId)).size!==criteria.length||criteria.some(c=>!exact(c,["criterionId","projectId","kind","description","keywords","keywordMatch","approval"])||!boundedId(c.criterionId)||c.projectId!==ctx.projectId||!["Include","Exclude"].includes(c.kind)||!text(c.description)||!Array.isArray(c.keywords)||!c.keywords.length||c.keywords.length>20||c.keywords.some(k=>typeof k!=="string"||!k.trim()||k.length>100)||!["Any","All"].includes(c.keywordMatch)||!exact(c.approval,["status","approvedByUid","approvedByEmail","approvedAt"])||c.approval.status!=="Approved"||c.approval.approvedByUid!==ctx.actor.uid||c.approval.approvedByEmail!==ctx.actor.email||typeof c.approval.approvedAt!=="string"||!Number.isFinite(Date.parse(c.approval.approvedAt))))return error("Save bounded exact owner-reviewed eligibility criteria first, then confirm the server-read criteria.");
+ const sources=[] as {sourceId:string;title:string;sourceDigest:string;receiptDigest:string}[];
+ for(const id of ids as string[]){const v=await requireImportedSource(ctx,tx,op,id);if(v.receiptDigest!==digest(receipt)||!v.record.title||v.record.title.length>2000)return error("Exact bounded imported title and receipt required.");sources.push({sourceId:id,title:v.record.title,sourceDigest:v.sourceDigest,receiptDigest:v.receiptDigest});}
+ const scope={algorithm:"literal-title-screening-v1",projectId:ctx.projectId,actorUid:ctx.actor.uid,proposalOperationId:op,projectType:project.projectType,receiptDigest:digest(receipt),criteria:criteria as ScreeningCriterion[],sources};
+ return {project:raw,scope,inputDigest:digest(scope)};
+}
+const screeningArtifacts=[{key:"retrievedSources",state:"Available",source:"TehqIQ Workflow"},{key:"approvedScreeningCriteria",state:"Researcher Approved",source:"Researcher Input"}] as const;
+const screeningKey=(op:string,inputDigest:string)=>"screening:"+digest({op,inputDigest});
+function screeningOperation(ctx:Context,op:string,inputDigest:string){return deriveWorkflowOperationId({projectId:ctx.projectId,actorUid:ctx.actor.uid,agentId:"screening",idempotencyKey:screeningKey(op,inputDigest)});}
+async function readScreeningRun(ctx:Context,tx:WorkflowTransaction,op:string,inputDigest:string){
+ const operationId=screeningOperation(ctx,op,inputDigest),raw=await tx.get(root(ctx.projectId)+"/runs/"+digest(operationId));if(raw===null)return null;
+ if(!obj(raw)||raw.projectId!==ctx.projectId||raw.actorUid!==ctx.actor.uid||raw.agentId!=="screening"||raw.operationId!==operationId||raw.prerequisiteArtifactId!==op||!["Pending","Claimed","Failed","Cancelled","Completed"].includes(String(raw.state)))return error("Exact screening run provenance invalid.");
+ const run=raw as unknown as DurableWorkflowRun,output=run.state==="Completed"?run.outputPayload as any:null;
+ if(run.state==="Completed"&&(!obj(output)||output.inputDigest!==inputDigest||output.projectId!==ctx.projectId||output.proposalOperationId!==op||output.scientificApproval!==false||output.sourceMutation!==false||!obj(output.ownerConfirmation)||output.ownerConfirmation.actorUid!==ctx.actor.uid||output.ownerConfirmation.actorEmail!==ctx.actor.email||output.ownerConfirmation.inputDigest!==inputDigest||!obj(output.approvedScope)||digest(output.approvedScope)!==inputDigest||!text(output.ownerConfirmation.rationale)||run.requestDigest!==digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,workflowKind:run.workflowKind,stage:"Literature",agentId:"screening",artifacts:[...screeningArtifacts].sort((a,b)=>a.key.localeCompare(b.key)),payloadDigest:digest(output.ownerConfirmation)})||!Array.isArray(output.proposals)||run.approvalState!=="Pending Researcher Review"||run.completionDigest!==digest({outputArtifactId:run.outputArtifactId,outputPayload:output})))return error("Exact screening output provenance invalid.");
+ return {operationId,state:run.state,output};
+}
+export async function previewImportedScreening(ctx:Context,b:unknown){
+ if(!exact(b,["proposalOperationId"]))return error("Exact imported proposal ID only.","INVALID_OPERATION_REQUEST");
+ const op=operation(b.proposalOperationId);
+ return requireStore(ctx).transaction(async tx=>{const p=await screeningInputs(ctx,tx,op),run=await readScreeningRun(ctx,tx,op,p.inputDigest);return {status:"screening-preview",scope:p.scope,inputDigest:p.inputDigest,operationId:screeningOperation(ctx,op,p.inputDigest),run,scientificApproval:false,sourceMutation:false};});
+}
+export async function executeImportedScreening(ctx:Context,b:unknown){
+ if(!exact(b,["proposalOperationId","expectedInputDigest","confirmedExactCriteriaAndTitles","rationale"])||typeof b.expectedInputDigest!=="string"||!SHA256.test(b.expectedInputDigest)||b.confirmedExactCriteriaAndTitles!==true||!text(b.rationale))return error("Explicit exact title-only criteria confirmation and rationale required.","INVALID_OPERATION_REQUEST");
+ const op=operation(b.proposalOperationId),store=requireStore(ctx),p=await store.transaction(tx=>screeningInputs(ctx,tx,op));
+ if(b.expectedInputDigest!==p.inputDigest)return error("Current screening input changed; preview and review again.","OPERATION_IDENTITY_CONFLICT");
+ const confirmation={actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,rationale:String(b.rationale).trim(),inputDigest:p.inputDigest};
+ const execution=await new DurableWorkflowExecutor(store).executeWithLease({projectId:ctx.projectId,actor:ctx.actor,project:p.project,workflowKind:resolveSearchWorkflowKind(String(p.project.projectType)),stage:"Literature",agentId:"screening",artifacts:screeningArtifacts,idempotencyKey:screeningKey(op,p.inputDigest),payloadDigest:digest(confirmation),prerequisiteArtifactId:op,workerId:"tehqiq-screening-"+process.pid,maxAttempts:1,leaseTtlMs:60000,verifyPersistedPrerequisites:async tx=>{const latest=await screeningInputs(ctx,tx,op);if(latest.inputDigest!==p.inputDigest)return error("Current import or criteria changed before dispatch.");}},async()=>{
+   const createdAt=new Date().toISOString(),proposals=p.scope.sources.map(s=>{
+      // No current user-entered abstract or whole document: only the immutable returned title.
+      const result=runLiteratureScreeningAgent(ctx.projectId,{id:s.sourceId,title:s.title} as SourceRecord,p.scope.criteria,()=>createdAt);
+      return {sourceId:s.sourceId,sourceDigest:s.sourceDigest,decision:result.outcome,criterionIds:result.criterionIds,rationale:result.reasons.join(" "),assessments:result.assessments,limitations:["Title metadata only; abstract/full-text eligibility unknown.","Literal substring term matching is not semantic assessment or scientific inclusion."],status:"Deterministic proposal — Researcher Review Required"};
+   });
+   const output={projectId:ctx.projectId,proposalOperationId:op,inputDigest:p.inputDigest,approvedScope:p.scope,ownerConfirmation:confirmation,createdAt,algorithm:p.scope.algorithm,proposals,scientificApproval:false,sourceMutation:false,screeningDecisionMade:false,providerCalls:0};
+   if(Buffer.byteLength(JSON.stringify(output),"utf8")>450000)return error("Bounded screening output exceeds durable storage limit.");
+   return {outputArtifactId:"screening-"+p.inputDigest.slice(0,48),outputPayload:output,value:output};
+ });
+ const current=await store.transaction(async tx=>{const a=await screeningInputs(ctx,tx,op);if(a.inputDigest!==p.inputDigest)return error("Screening scope changed before readback.");return readScreeningRun(ctx,tx,op,p.inputDigest);});
+ if(!current||current.state!=="Completed")return error("Exact screening checkpoint completion not established.");
+ return {status:"screening-prepared",run:current,replayed:execution.replayed,scientificApproval:false,sourceMutation:false};
 }
 function documentSummary(doc:CorpusDocument){return {documentId:doc.documentId,projectId:doc.projectId,sourceId:doc.sourceId,sourceTitle:doc.sourceTitle,documentHash:doc.documentHash,documentVersion:doc.documentVersion,filename:doc.job.filename,format:doc.job.formatCategory,chunkCount:doc.chunks.length,parser:doc.job.parserProvenance,rightsBasis:doc.rightsBasis,createdAt:doc.createdAt,warnings:doc.warnings};}
 export async function uploadGovernedLiteratureDocument(ctx:Context,body:unknown,now=()=>new Date().toISOString()){

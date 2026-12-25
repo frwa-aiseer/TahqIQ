@@ -2684,6 +2684,31 @@ with sync_playwright() as pw:
         screen.get_by_placeholder("Criterion description").fill("Synthetic irrigation topic relevance")
         screen.get_by_placeholder("Terms, comma separated").fill("irrigation")
         screen.get_by_role("button",name="Approve & add").click();expect(screen.get_by_text("Criterion explicitly approved",exact=False)).to_be_visible(timeout=30000)
+        await_saved_project(b,newid,lambda p:bool(p.get("screeningCriteria")))
+        b.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);b.get_by_role("button",name="Check saved workflow",exact=True).click()
+        scpanel=b.get_by_role("region",name="Imported title screening checkpoint");expect(scpanel).to_be_visible(timeout=30000)
+        scpanel.get_by_role("button",name="Load exact imported screening scope").click();expect(scpanel.get_by_text("Synthetic irrigation topic relevance",exact=False)).to_be_visible(timeout=30000)
+        pre=api(b,newid,base+"/screening-preview",{"proposalOperationId":nop});assert pre["run"] is None and len(pre["scope"]["sources"])==1 and pre["scope"]["sources"][0]["sourceId"]==ns
+        scbody={"proposalOperationId":nop,"expectedInputDigest":pre["inputDigest"],"confirmedExactCriteriaAndTitles":True,"rationale":"Exact synthetic title and criterion reviewed for provisional screening only."}
+        api(a,newid,base+"/screening-prepare",scbody,403);api(b,newid,base+"/screening-prepare",{**scbody,"expectedInputDigest":"0"*64},409);api(b,newid,base+"/screening-prepare",{**scbody,"confirmedExactCriteriaAndTitles":False},400)
+        scpanel.get_by_label("I personally confirm these exact",exact=False).check();scpanel.get_by_label("Screening checkpoint rationale").fill(scbody["rationale"])
+        lost_screen=[];screen_url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/agents/literature-retrieval/screening-prepare$")
+        def lose_screen(route):
+            actual=route.fetch();assert actual.status==200 and actual.json()["run"]["state"]=="Completed"
+            lost_screen.append(actual.json());route.abort()
+        b.route(screen_url,lose_screen)
+        try:
+            scpanel.get_by_role("button",name="Prepare imported title screening").click();expect(scpanel.get_by_role("alert")).to_be_visible(timeout=30000);assert len(lost_screen)==1
+        finally:b.unroute(screen_url,lose_screen)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        b.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);b.get_by_role("button",name="Check saved workflow",exact=True).click()
+        scpanel=b.get_by_role("region",name="Imported title screening checkpoint");scpanel.get_by_role("button",name="Load exact imported screening scope").click();expect(scpanel.get_by_text("Suggested Include · needs researcher review",exact=True)).to_be_visible(timeout=30000)
+        sread=api(b,newid,base+"/screening-preview",{"proposalOperationId":nop});assert sread["run"]==lost_screen[0]["run"] and sread["run"]["output"]["providerCalls"]==0 and sread["run"]["output"]["screeningDecisionMade"] is False
+        sr=api(b,newid,base+"/screening-prepare",scbody);assert sr["replayed"] and sr["run"]==sread["run"]
+        api(b,newid,base+"/screening-prepare",{**scbody,"rationale":"Different exact confirmation denied."},409)
+        assert not await_saved_project(b,newid,lambda p:True).get("literatureScreening")
+        check("actual imported title-only durable screening checkpoint, lost response/reload exact recovery, no repeat/no automatic decisions, actual human review separate",True)
+        screen=b.get_by_role("region",name="Literature Screening Workbench")
         screen.get_by_role("button",name="Run suggestion").click();expect(screen.get_by_text("No researcher decision was made",exact=False)).to_be_visible(timeout=30000)
         screen.get_by_label("Decision rationale for UAT synthetic irrigation fixture").fill("Exact fixture title included for bounded review only.")
         screen.get_by_role("button",name="Record Included").click()
