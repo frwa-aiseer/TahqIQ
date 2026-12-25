@@ -2723,12 +2723,41 @@ with sync_playwright() as pw:
         nev.get_by_role("button",name="Index lawful document").click();expect(nev.get_by_text("Indexed 1 traceable text chunks",exact=False)).to_be_visible(timeout=30000)
         ndid=nev.get_by_label("Indexed document IDs",exact=False).input_value()
         nev.get_by_label("Evidence query",exact=True).fill("irrigation crop yield");nev.get_by_role("button",name="Search indexed evidence (lexical)",exact=True).click();expect(nev.get_by_text(ndoc.decode(),exact=True)).to_be_visible(timeout=30000)
-        ncard=nev.locator("article").filter(has_text=ndoc.decode())
-        ncard.get_by_label("Relevance rationale for",exact=False).fill("Synthetic exact passage reviewed for topic relevance.");ncard.get_by_role("button",name="Relevant",exact=True).click()
-        expect(ncard.get_by_text("Relevance recorded: Relevant (unverified evidence).")).to_be_visible(timeout=30000)
+        ndhit=api(b,newid,base+"/evidence-query",{"proposalOperationId":nop,"documentIds":[ndid],"query":"irrigation crop yield","limit":5})["results"][0]
+        eb={"proposalOperationId":nop,"question":"irrigation crop yield","terms":["irrigation","crop yield"],"match":"All","selections":[{"documentId":ndid,"chunkId":ndhit["chunkId"],"documentHash":ndhit["documentHash"],"chunkHash":ndhit["chunkHash"]}]}
+        api(b,newid,base+"/extraction-preview",eb,403)
         nev.get_by_label("I authorize sending the exact public DOI",exact=False).check();nev.get_by_role("button",name="Check exact DOI registry").click();expect(nev.get_by_text("Registry outcome: Match",exact=True)).to_be_visible(timeout=30000)
         nev.get_by_label("I reviewed the exact returned bibliographic identity",exact=False).check();nev.get_by_label("Source approval rationale").fill("Exact synthetic fixture registry identity reviewed.");nev.get_by_role("button",name="Approve verified source metadata").click()
         expect(nev.get_by_text("Source metadata verified by exact registry",exact=False)).to_be_visible(timeout=30000)
+        epanel=nev.get_by_role("region",name="Literal evidence extraction checkpoint");expect(epanel).to_be_visible(timeout=30000)
+        epanel.get_by_label("Literal extraction terms (comma separated)").fill("irrigation, crop yield");epanel.get_by_label("Select extraction passage "+ndhit["chunkId"],exact=False).check();epanel.get_by_role("button",name="Load exact extraction scope").click()
+        expect(epanel.get_by_label("I confirm the exact verified source passages",exact=False)).to_be_visible(timeout=30000)
+        epre=api(b,newid,base+"/extraction-preview",eb);assert epre["run"] is None and epre["passages"][0]["text"]==ndoc.decode()
+        ereq={**eb,"expectedInputDigest":epre["inputDigest"],"confirmedExactExtraction":True,"rationale":"Exact synthetic passage and literal extraction criteria reviewed."}
+        api(a,newid,base+"/extraction-prepare",ereq,403);api(b,newid,base+"/extraction-prepare",{**ereq,"expectedInputDigest":"0"*64},409);api(b,newid,base+"/extraction-prepare",{**ereq,"confirmedExactExtraction":False},400)
+        epanel.get_by_label("I confirm the exact verified source passages",exact=False).check();epanel.get_by_label("Extraction checkpoint rationale").fill(ereq["rationale"])
+        lost_extract=[];extract_url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/agents/literature-retrieval/extraction-prepare$")
+        def lose_extract(route):
+            actual=route.fetch();assert actual.status==200 and actual.json()["run"]["state"]=="Completed"
+            lost_extract.append(actual.json());route.abort()
+        b.route(extract_url,lose_extract)
+        try:
+            epanel.get_by_role("button",name="Prepare exact evidence extraction").click();expect(epanel.get_by_role("alert")).to_be_visible(timeout=30000);assert len(lost_extract)==1
+        finally:b.unroute(extract_url,lose_extract)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        b.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);b.get_by_role("button",name="Check saved workflow",exact=True).click()
+        nev=b.get_by_role("region",name="Governed text evidence");expect(nev).to_be_visible(timeout=30000);nev.get_by_label("Indexed document IDs",exact=False).fill(ndid);nev.get_by_label("Evidence query",exact=True).fill("irrigation crop yield");nev.get_by_role("button",name="Search indexed evidence (lexical)",exact=True).click()
+        epanel=nev.get_by_role("region",name="Literal evidence extraction checkpoint");expect(epanel).to_be_visible(timeout=30000)
+        epanel.get_by_label("Literal extraction terms (comma separated)").fill("irrigation, crop yield");epanel.get_by_label("Select extraction passage "+ndhit["chunkId"],exact=False).check();epanel.get_by_role("button",name="Load exact extraction scope").click()
+        expect(epanel.get_by_text("Proposals · needs researcher review",exact=True)).to_be_visible(timeout=30000)
+        er=api(b,newid,base+"/extraction-preview",eb)["run"];assert er==lost_extract[0]["run"] and er["output"]["exactPassages"][0]["exactPassage"]==ndoc.decode() and er["output"]["providerCalls"]==0 and er["output"]["evidenceApproved"] is False
+        again=api(b,newid,base+"/extraction-prepare",ereq);assert again["replayed"] and again["run"]==er
+        api(b,newid,base+"/extraction-prepare",{**ereq,"rationale":"Different exact extraction confirmation denied."},409)
+        assert not await_saved_project(b,newid,lambda p:True).get("evidenceRecords")
+        check("actual registered literal extraction checkpoint verified source/locator, deliberate loss/reload recovery, exact one run and no automatic evidence approval",True)
+        ncard=nev.locator("article").filter(has_text=ndoc.decode())
+        ncard.get_by_label("Relevance rationale for",exact=False).fill("Synthetic exact passage reviewed for topic relevance.");ncard.get_by_role("button",name="Relevant",exact=True).click()
+        expect(ncard.get_by_text("Relevance recorded: Relevant (unverified evidence).")).to_be_visible(timeout=30000)
         ncard.get_by_label("I checked the exact passage",exact=False).check();ncard.get_by_label("Passage approval rationale").fill("Exact synthetic source passage and hash reviewed.");ncard.get_by_role("button",name="Approve exact passage evidence").click()
         expect(ncard.get_by_text("Researcher Verified:",exact=False)).to_be_visible(timeout=30000)
         nh=api(b,newid,base+"/evidence-query",{"proposalOperationId":nop,"documentIds":[ndid],"query":"irrigation crop yield","limit":5})["results"][0];neid=nh["evidenceId"]

@@ -17,7 +17,7 @@ const table:Record<AgentId,Runtime>={
  "search-planning":available("agents/literature-retrieval/propose","Exact approved Public question and provider consent; deterministic query compiler and explicit plan approval.",model("SearchStrategyCandidate-v1","search-planning-r01c-v1",["concepts","controlledVocabularySuggestions","inclusionConcepts","exclusionConcepts","ambiguities"],["approvedResearchQuestion","searchConstraints"],search)),
  "literature-retrieval":deterministic("agents/literature-retrieval","Exact approved plan; actual provider configuration required; separate disposition and import."),
  "screening":deterministic("agents/literature-retrieval/screening-prepare","Exact reviewed imported Public title cohort and separately owner-confirmed saved criteria; literal metadata-only proposals, no automatic decisions. Independent systematic screening unchanged."),
- "evidence-extraction":manual("Exact document locators and human evidence approval exist; no autonomous extraction."),
+ "evidence-extraction":deterministic("agents/literature-retrieval/extraction-prepare","Verified imported sources, lawful indexed exact chunks and owner-confirmed question/literal criteria, whole-passage candidate extraction only. Human relevance and evidence approval separate."),
  "literature-synthesis":manual("Reviewed exact claim and systematic manuscript drafting exist; autonomous evidence synthesis unavailable."),
  "contradiction-detection":manual("Explicit researcher conflict disposition exists; no automatic truth adjudication."),
  "research-gap":manual("Human systematic research-gap recording exists; no novel finding inferred."),

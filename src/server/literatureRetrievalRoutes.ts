@@ -679,6 +679,66 @@ async function verifyGovernedSourceApproval(ctx:Context,tx:WorkflowTransaction,o
   if(!obj(approved)||approved.projectId!==ctx.projectId||approved.proposalOperationId!==op||approved.sourceId!==sourceId||approved.actorUid!==ctx.actor.uid||approved.actorEmail!==ctx.actor.email||approved.checkId!==v.checkId||approved.transitionId!==v.transitionId||approved.sourceDigest!==v.sourceDigest||approved.receiptDigest!==v.receiptDigest||approved.registryResponseHash!==v.registryResponseHash||result.responseSha256!==v.registryResponseHash||!obj(audit)||audit.projectId!==ctx.projectId||audit.actorUid!==ctx.actor.uid||audit.entityId!==sourceId||audit.transitionType!=="GOVERNED_SOURCE_VERIFIED"||audit.immutable!==true||audit.trustedServerCreated!==true)return error("Authoritative source approval audit is invalid.");
   return {...binding,checkId:v.checkId};
 }
+/** Registered literal evidence extraction: exact current verified source, lawful
+ * indexed chunks and explicit extraction question/criteria. Whole chunks only
+ * preserve original wording and qualification; candidates are not approvals. */
+const extractionArtifacts=[{key:"verifiedSource",state:"Verified",source:"TehqIQ Workflow"},{key:"fullTextChunks",state:"Verified",source:"TehqIQ Workflow"},{key:"extractionQuestion",state:"Available",source:"Researcher Input"}] as const;
+type ExtractionSelection={documentId:string;chunkId:string;documentHash:string;chunkHash:string};
+type ExtractionRequest={op:string;question:string;terms:string[];match:"Any"|"All";selections:ExtractionSelection[]};
+function parseExtractionRequest(b:Record<string,unknown>):ExtractionRequest{
+ if(!text(b.question)||b.question.length>500||!Array.isArray(b.terms)||b.terms.length<1||b.terms.length>8||b.terms.some(t=>typeof t!=="string"||!t.trim()||t.trim().length>100)||new Set(b.terms.map(t=>String(t).normalize("NFKC").trim().toLowerCase())).size!==b.terms.length||!["Any","All"].includes(String(b.match))||!Array.isArray(b.selections)||b.selections.length<1||b.selections.length>8)return error("Explicit bounded extraction question, literal terms and 1–8 exact selected passages required.","INVALID_OPERATION_REQUEST");
+ const selections=b.selections as unknown[];
+ if(selections.some(s=>!exact(s,["documentId","chunkId","documentHash","chunkHash"])||typeof s.documentId!=="string"||!docIdPattern.test(s.documentId)||typeof s.chunkId!=="string"||!/^chunk-[a-f0-9]{24}$/.test(s.chunkId)||typeof s.documentHash!=="string"||!SHA256.test(s.documentHash)||typeof s.chunkHash!=="string"||!SHA256.test(s.chunkHash)))return error("Exact selected document and chunk hashes required.","INVALID_OPERATION_REQUEST");
+ const rows=selections as ExtractionSelection[];if(new Set(rows.map(s=>s.documentId+":"+s.chunkId)).size!==rows.length)return error("Duplicate selected passage.","INVALID_OPERATION_REQUEST");
+ return {op:operation(b.proposalOperationId),question:b.question.trim(),terms:b.terms.map(t=>String(t).trim()),match:b.match as "Any"|"All",selections:rows};
+}
+async function extractionInputs(ctx:Context,tx:WorkflowTransaction,r:ExtractionRequest,now:string){
+ const {project,approval}=await verifyApproval(ctx,tx,r.op),rows=[];
+ for(const selected of r.selections){
+  const doc=await validatedDocument(ctx,tx,r.op,selected.documentId,await tx.get(documentPath(ctx,selected.documentId))),chunks=doc.chunks.filter(c=>c.chunkId===selected.chunkId),chunk=chunks[0];
+  if(chunks.length!==1||doc.documentHash!==selected.documentHash||!chunk.text||chunk.text.length>24000||hashBytes(Buffer.from(chunk.text,"utf8"))!==selected.chunkHash)return error("Exact indexed document/chunk/hash mismatch.");
+  const source=await verifyGovernedSourceApproval(ctx,tx,r.op,doc.sourceId,now),proof=await systematicProof(ctx,tx,doc,now);
+  const binding={...selected,sourceId:doc.sourceId,sourceDigest:doc.sourceDigest,receiptDigest:doc.receiptDigest,sourceCheckId:source.checkId,registryResponseHash:source.source.governedVerification!.registryResponseHash,documentVersion:doc.documentVersion,sourceLocation:chunk.surroundingContext.sourceLocation,characterStart:chunk.surroundingContext.characterStart,characterEnd:chunk.surroundingContext.characterEnd,parserId:chunk.provenance.parserId,parserVersion:chunk.provenance.parserVersion,page:chunk.page??null,systematicProof:proof};
+  rows.push({binding,text:chunk.text});
+ }
+ const scope={algorithm:"literal-whole-chunk-extraction-v1",projectId:ctx.projectId,actorUid:ctx.actor.uid,proposalOperationId:r.op,projectType:project.projectType,approvedQuestionDigest:approval.questionDigest,question:r.question,terms:r.terms,match:r.match,passages:rows.map(x=>x.binding)};
+ if(Buffer.byteLength(JSON.stringify(rows),"utf8")>200000)return error("Selected exact passage scope exceeds safe checkpoint size.");
+ return {project,scope,rows,inputDigest:digest(scope)};
+}
+type ExtractionInputs=Awaited<ReturnType<typeof extractionInputs>>;
+function literalExtraction(p:ExtractionInputs){
+ const normalize=(s:string)=>s.normalize("NFKC").toLowerCase();
+ const fields=p.rows.map(row=>{const matchedTerms=p.scope.terms.filter(t=>normalize(row.text).includes(normalize(t))),matched=p.scope.match==="All"?matchedTerms.length===p.scope.terms.length:matchedTerms.length>0;return {sourceId:row.binding.sourceId,sourceChunkId:row.binding.chunkId,matchedTerms,status:matched?"Literal terms matched":"No literal match"};});
+ const exactPassages=p.rows.filter((_,i)=>fields[i].status==="Literal terms matched").map(row=>({...row.binding,exactPassage:row.text,verification:"Needs Researcher Review"}));
+ return {fields,sourceChunkIds:exactPassages.map(x=>x.chunkId),exactPassages,status:exactPassages.length?"Proposals":"No literal matches",limitations:["Exact whole indexed passages only; no inference, summarization, interpretation or scientific evidence acceptance.","Literal term matching does not establish relevance, completeness or claim support. Separate researcher passage relevance and exact evidence approval required."]};
+}
+const extractionKey=(op:string,inputDigest:string)=>"extraction:"+digest({op,inputDigest});
+const extractionOperation=(ctx:Context,op:string,inputDigest:string)=>deriveWorkflowOperationId({projectId:ctx.projectId,actorUid:ctx.actor.uid,agentId:"evidence-extraction",idempotencyKey:extractionKey(op,inputDigest)});
+async function readExtractionRun(ctx:Context,tx:WorkflowTransaction,r:ExtractionRequest,p:ExtractionInputs){
+ const operationId=extractionOperation(ctx,r.op,p.inputDigest),raw=await tx.get(root(ctx.projectId)+"/runs/"+digest(operationId));if(raw===null)return null;
+ if(!obj(raw)||raw.projectId!==ctx.projectId||raw.actorUid!==ctx.actor.uid||raw.agentId!=="evidence-extraction"||raw.operationId!==operationId||raw.prerequisiteArtifactId!==r.op||!["Pending","Claimed","Failed","Cancelled","Completed"].includes(String(raw.state)))return error("Exact extraction receipt provenance invalid.");
+ const run=raw as unknown as DurableWorkflowRun,output=run.state==="Completed"?run.outputPayload as any:null;
+ if(run.state==="Completed"){const expected=literalExtraction(p);if(!obj(output)||output.projectId!==ctx.projectId||output.proposalOperationId!==r.op||output.inputDigest!==p.inputDigest||!obj(output.approvedScope)||digest(output.approvedScope)!==p.inputDigest||output.scientificApproval!==false||output.evidenceApproved!==false||output.sourceMutation!==false||output.providerCalls!==0||!obj(output.ownerConfirmation)||output.ownerConfirmation.actorUid!==ctx.actor.uid||output.ownerConfirmation.actorEmail!==ctx.actor.email||output.ownerConfirmation.inputDigest!==p.inputDigest||!text(output.ownerConfirmation.rationale)||run.requestDigest!==digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,workflowKind:run.workflowKind,stage:"Evidence",agentId:"evidence-extraction",artifacts:[...extractionArtifacts].sort((a,b)=>a.key.localeCompare(b.key)),payloadDigest:digest(output.ownerConfirmation)})||run.approvalState!=="Pending Researcher Review"||run.completionDigest!==digest({outputArtifactId:run.outputArtifactId,outputPayload:output})||Object.keys(expected).some(k=>digest(output[k])!==digest((expected as any)[k])))return error("Exact current literal extraction receipt or deterministic output invalid.");}
+ return {operationId,state:run.state,output};
+}
+export async function previewEvidenceExtraction(ctx:Context,b:unknown){
+ if(!exact(b,["proposalOperationId","question","terms","match","selections"]))return error("Exact extraction criteria and selected passage IDs required.","INVALID_OPERATION_REQUEST");
+ const r=parseExtractionRequest(b);
+ return requireStore(ctx).transaction(async tx=>{const p=await extractionInputs(ctx,tx,r,new Date().toISOString()),run=await readExtractionRun(ctx,tx,r,p);return {status:"extraction-preview",scope:p.scope,inputDigest:p.inputDigest,passages:p.rows,operationId:extractionOperation(ctx,r.op,p.inputDigest),run,scientificApproval:false,evidenceApproved:false};});
+}
+export async function executeEvidenceExtraction(ctx:Context,b:unknown){
+ if(!exact(b,["proposalOperationId","question","terms","match","selections","expectedInputDigest","confirmedExactExtraction","rationale"])||typeof b.expectedInputDigest!=="string"||!SHA256.test(b.expectedInputDigest)||b.confirmedExactExtraction!==true||!text(b.rationale))return error("Explicit exact extraction scope confirmation and rationale required.","INVALID_OPERATION_REQUEST");
+ const r=parseExtractionRequest(b),store=requireStore(ctx),p=await store.transaction(tx=>extractionInputs(ctx,tx,r,new Date().toISOString()));
+ if(b.expectedInputDigest!==p.inputDigest)return error("Current extraction source or criteria changed; preview again.","OPERATION_IDENTITY_CONFLICT");
+ const confirmation={actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,inputDigest:p.inputDigest,rationale:String(b.rationale).trim()};
+ const execution=await new DurableWorkflowExecutor(store).executeWithLease({projectId:ctx.projectId,actor:ctx.actor,project:p.project,workflowKind:resolveSearchWorkflowKind(String(p.project.projectType)),stage:"Evidence",agentId:"evidence-extraction",artifacts:extractionArtifacts,idempotencyKey:extractionKey(r.op,p.inputDigest),payloadDigest:digest(confirmation),prerequisiteArtifactId:r.op,workerId:"tehqiq-extraction-"+process.pid,maxAttempts:1,leaseTtlMs:60000,verifyPersistedPrerequisites:async tx=>{const latest=await extractionInputs(ctx,tx,r,new Date().toISOString());if(latest.inputDigest!==p.inputDigest)return error("Current extraction source/criteria changed before dispatch.");}},async()=>{
+   const output={projectId:ctx.projectId,proposalOperationId:r.op,inputDigest:p.inputDigest,approvedScope:p.scope,ownerConfirmation:confirmation,createdAt:new Date().toISOString(),...literalExtraction(p),scientificApproval:false,evidenceApproved:false,sourceMutation:false,providerCalls:0};
+   if(Buffer.byteLength(JSON.stringify(output),"utf8")>450000)return error("Extraction output exceeds safe durable size.");return {outputArtifactId:"extraction-"+p.inputDigest.slice(0,48),outputPayload:output,value:output};
+ });
+ const current=await store.transaction(async tx=>{const a=await extractionInputs(ctx,tx,r,new Date().toISOString());if(a.inputDigest!==p.inputDigest)return error("Current extraction scope changed before readback.");return readExtractionRun(ctx,tx,r,a);});
+ if(!current||current.state!=="Completed")return error("Exact extraction checkpoint completion not established.");
+ return {status:"extraction-prepared",run:current,replayed:execution.replayed,scientificApproval:false,evidenceApproved:false};
+}
 export async function approveGovernedPassageEvidence(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
   if(!exact(body,["proposalOperationId","documentId","chunkId","expectedDocumentHash","expectedChunkHash","confirmedExactPassage","rationale","expectedRevision","expectedVersion"])||typeof body.documentId!=="string"||!docIdPattern.test(body.documentId)||typeof body.chunkId!=="string"||!/^chunk-[a-f0-9]{24}$/.test(body.chunkId)||typeof body.expectedDocumentHash!=="string"||!SHA256.test(body.expectedDocumentHash)||typeof body.expectedChunkHash!=="string"||!SHA256.test(body.expectedChunkHash)||body.confirmedExactPassage!==true||!text(body.rationale)||!revisions(body))return error("Explicit exact passage/hash review and current revision/version required.","INVALID_OPERATION_REQUEST");
   const op=operation(body.proposalOperationId),documentId=body.documentId as string,timestamp=now();

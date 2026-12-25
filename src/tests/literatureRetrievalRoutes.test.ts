@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { previewImportedScreening, executeImportedScreening, approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { previewEvidenceExtraction, executeEvidenceExtraction, previewImportedScreening, executeImportedScreening, approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -439,6 +439,28 @@ async function approvedRegistryFixture(extended=false,qualitative=false){
   const approved=await approveGovernedSourceRegistry(f.ctx,approve);
   return {...f,mock,checked,approve,approved};
 }
+it("registered evidence extraction binds exact currently verified lawful chunks, explicit criteria; literal matches/no matches and replay, no scientific mutation",async()=>{
+ const f=await approvedRegistryFixture(),indexed=await uploadGovernedLiteratureDocument(f.ctx,f.payload),found=await queryGovernedLiteratureEvidence(f.ctx,{...f.request,documentIds:[indexed.document.documentId],query:"irrigation crop yield",limit:5}),hit=found.results[0];
+ const body={...f.request,question:"What is described about crop irrigation?",terms:["irrigation","crop yield"],match:"All",selections:[{documentId:hit.documentId,chunkId:hit.chunkId,documentHash:hit.documentHash,chunkHash:hit.chunkHash}]};
+ const before=structuredClone(f.store.docs.get("projects/p1"));
+ await expect(previewEvidenceExtraction({...f.ctx,actor:{uid:"collaborator",email:"other@example.org",role:"Co-author"}},body)).rejects.toMatchObject({code:"UNAUTHORIZED_SCOPE"});
+ await expect(previewEvidenceExtraction(f.ctx,{...body,selections:[{...body.selections[0],chunkHash:"0".repeat(64)}]})).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+ const prev=await previewEvidenceExtraction(f.ctx,body);expect(prev.run).toBeNull();
+ const req={...body,expectedInputDigest:prev.inputDigest,confirmedExactExtraction:true,rationale:"Exact synthetic extraction question and source chunk reviewed."};
+ await expect(executeEvidenceExtraction(f.ctx,{...req,confirmedExactExtraction:false})).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+ await expect(executeEvidenceExtraction(f.ctx,{...req,expectedInputDigest:"0".repeat(64)})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+ const result=await executeEvidenceExtraction(f.ctx,req);expect(result.run.output).toMatchObject({status:"Proposals",sourceChunkIds:[hit.chunkId],exactPassages:[{exactPassage:hit.text,chunkHash:hit.chunkHash,sourceLocation:hit.sourceLocation,verification:"Needs Researcher Review"}],sourceMutation:false,evidenceApproved:false,scientificApproval:false,providerCalls:0});
+ expect((await executeEvidenceExtraction(f.ctx,req)).replayed).toBe(true);expect((await previewEvidenceExtraction(f.ctx,body)).run).toEqual(result.run);
+ await expect(executeEvidenceExtraction(f.ctx,{...req,rationale:"Different exact extraction affirmation."})).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+ const none={...body,terms:["not-a-real-phrase-anywhere"]},np=await previewEvidenceExtraction(f.ctx,none);
+ expect((await executeEvidenceExtraction(f.ctx,{...none,expectedInputDigest:np.inputDigest,confirmedExactExtraction:true,rationale:"Check explicit no-match outcome."})).run.output).toMatchObject({status:"No literal matches",sourceChunkIds:[],exactPassages:[]});
+ expect(f.store.docs.get("projects/p1")).toEqual(before);
+ await checkGovernedSourceRegistry(f.ctx,checkInput(f,"fixture-check-stale"),f.mock as unknown as typeof fetch);
+ await expect(previewEvidenceExtraction(f.ctx,body)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+ await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw exact synthetic approval."});
+ await expect(executeEvidenceExtraction(f.ctx,req)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
+});
+
 it("authoritative exact DOI registry plus explicit source and passage approval upgrades v2 seal atomically; no claims approved",async()=>{
   const f=await approvedRegistryFixture();
   expect(f.checked.result).toMatchObject({status:"Match",metadata:{doi:"10.1234/example"},integrity:{status:"Clear"},responseSha256:expect.stringMatching(/^[a-f0-9]{64}$/)});

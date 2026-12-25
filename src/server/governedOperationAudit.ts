@@ -9,6 +9,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "agents/literature-retrieval/review":["LITERATURE_RESULTS_DISPOSITIONED","LiteratureResult"],
  "agents/literature-retrieval/import":["SOURCE_IMPORTED","Source"],
  "agents/literature-retrieval/screening-prepare":["SCREENING_PROPOSAL_CHECKPOINT","ScreeningProposal"],
+ "agents/literature-retrieval/extraction-prepare":["EVIDENCE_EXTRACTION_CHECKPOINT","EvidenceProposal"],
  "agents/literature-retrieval/passage-review":["PASSAGE_REVIEWED","EvidencePassage"],
  "agents/literature-retrieval/source-approve":["SOURCE_VERIFICATION_CHANGED","Source"],
  "agents/literature-retrieval/evidence-approve":["EVIDENCE_APPROVED","EvidencePassage"],
