@@ -1364,9 +1364,7 @@ with sync_playwright() as pw:
         item.value.save_as(str(OUT/"quantitative-literature-review.zip"));
         with zipfile.ZipFile(OUT/"quantitative-literature-review.zip") as archive:
             assert archive.testzip() is None;ix=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"));bs=archive.read("literature-review-REVIEW-ONLY.json");obj=json.loads(bs);core=json.loads(archive.read("manifest-REVIEW-ONLY.json"));assert len(core["selectedSections"])==6 and core["manuscriptSha256"]==first_index["sourceManuscriptSha256"] and ix["selectedArtifactIds"]==[lr_option["id"]] and ix["selectedArtifactBindings"][0]==obj["binding"] and obj["binding"]["draftId"]==lrid and obj["binding"]["textSha256"]==hashlib.sha256(obj["text"].encode()).hexdigest() and obj["citations"] and obj["spans"][0]["claimId"]==lrclaim and "exactPassage" not in bs.decode() and hashlib.sha256(bs).hexdigest()==next(x["sha256"] for x in ix["files"] if x["filename"]=="literature-review-REVIEW-ONLY.json")
-        pub.get_by_label(optional_label).uncheck();lrpanel=a.get_by_role("region",name="Governed manuscript drafting");lrpanel.get_by_label("Recover draft ID").fill(lrid);lrpanel.get_by_role("button",name="Inspect saved draft").click();expect(lrpanel.get_by_role("button",name="Withdraw Literature Review")).to_be_visible(timeout=30000);lrpanel.get_by_label("Withdraw this exact optional Literature Review",exact=False).check();lrpanel.get_by_label("Literature Review withdrawal rationale").fill("Withdraw exact optional review artifact from future archives.");lrpanel.get_by_role("button",name="Withdraw Literature Review").click();expect(lrpanel.get_by_text("Optional Literature Review withdrawn",exact=False)).to_be_visible(timeout=30000)
-        lrbody={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"selectedArtifactIds":[lr_option["id"]]};api(a,OWNER,"publication/formats",lrbody,403);api(a,OWNER,"publication/journal-compliance",lrbody,403);assert all(x["id"]!=lr_option["id"] for x in api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["options"])
-        check("actual explicitly selected distinct Literature Review ZIP supplement exact source, claim, hash and six-section compatibility; withdrawal blocks reuse",True)
+        pub.get_by_label(optional_label).uncheck()
         pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
         expect(pub.get_by_text("Comparison table and interval figure · Needs separate review",exact=False)).to_be_visible()
         v=api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["visual"]
@@ -1404,6 +1402,29 @@ with sync_playwright() as pw:
         api(a,OWNER,"publication/visual-review",{**vb,"unit":"invented volts"},403)
         check("actual table/caption exact field, dataset, plan, method and unit provenance; forged field denied",True)
         check("actual reviewed numerical summary and SVG hashes, exact archive, prior unreviewed and outsider denied",True)
+        # Exhaust each actual eligible combination for this current canonical package (three kinds, 2^3 cases).
+        opts_all=api(a,OWNER,"publication/format-options",preview_identity);avail=opts_all["availability"]
+        assert [r["state"] for r in avail]==["Eligible","Eligible","Unavailable","Eligible"] and all(not r["selected"] for r in avail)
+        choices=[(r["id"],next(o["label"] for o in opts_all["options"] if o["id"]==r["id"]),r["filenames"]) for r in avail if r["state"]=="Eligible"]
+        for mask in range(8):
+            for i,(_,label,_) in enumerate(choices):
+                pub.get_by_label(label).set_checked(bool(mask&(1<<i)))
+            expected_ids={id for i,(id,_,_) in enumerate(choices) if mask&(1<<i)}
+            expected_files={name for i,(_,_,names) in enumerate(choices) if mask&(1<<i) for name in names}
+            optional_names={name for _,_,names in choices for name in names}
+            with a.expect_download(timeout=60000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
+            path=OUT/f"quantitative-selection-{mask}.zip";item.value.save_as(str(path))
+            with zipfile.ZipFile(path) as z:
+                ix=json.loads(z.read("archive-manifest-REVIEW-ONLY.json"));assert z.testzip() is None and len(z.namelist())==len(set(z.namelist())) and set(z.namelist())=={r["filename"] for r in ix["files"]}|{"archive-manifest-REVIEW-ONLY.json"}
+                assert set(ix["selectedArtifactIds"])==expected_ids and {r["id"] for r in ix["optionalArtifactAvailability"] if r["selected"]}==expected_ids and set(z.namelist())&optional_names==expected_files and ix["publicationReady"] is False
+                for f in ix["files"]:
+                    bs=z.read(f["filename"]);assert bs and len(bs)==f["size"] and hashlib.sha256(bs).hexdigest()==f["sha256"] and f["mime"]
+                rec=api(a,OWNER,"publication/export-job-inspect",{"exportId":ix["exportId"]});assert rec["job"]["archive"]["sha256"]==hashlib.sha256(path.read_bytes()).hexdigest() and rec["job"]["archiveManifest"]["sha256"]==hashlib.sha256(z.read("archive-manifest-REVIEW-ONLY.json")).hexdigest()
+            check(f"actual optional selection mask {mask} exact files/hash/size/MIME, no placeholders",True)
+        for _,label,_ in choices:pub.get_by_label(label).uncheck()
+        lrpanel=a.get_by_role("region",name="Governed manuscript drafting");lrpanel.get_by_label("Recover draft ID").fill(lrid);lrpanel.get_by_role("button",name="Inspect saved draft").click();expect(lrpanel.get_by_role("button",name="Withdraw Literature Review")).to_be_visible(timeout=30000);lrpanel.get_by_label("Withdraw this exact optional Literature Review",exact=False).check();lrpanel.get_by_label("Literature Review withdrawal rationale").fill("Withdraw exact optional review artifact from future archives.");lrpanel.get_by_role("button",name="Withdraw Literature Review").click();expect(lrpanel.get_by_text("Optional Literature Review withdrawn",exact=False)).to_be_visible(timeout=30000)
+        lrbody={"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"],"selectedArtifactIds":[lr_option["id"]]};api(a,OWNER,"publication/formats",lrbody,403);api(a,OWNER,"publication/journal-compliance",lrbody,403);assert all(x["id"]!=lr_option["id"] for x in api(a,OWNER,"publication/format-options",{"packageId":first_index["packageId"],"packageDigest":first_index["packageDigest"]})["options"])
+        check("actual explicitly selected distinct Literature Review ZIP supplement exact source, claim, hash and six-section compatibility; withdrawal blocks reuse",True)
         pub.get_by_label("I reviewed the exact summary and file hashes.").check();pub.get_by_label("Artifact review rationale").fill("Withdraw synthetic artifact review for regression.")
         pub.get_by_role("button",name="Withdraw comparison artifact review").click()
         expect(pub.get_by_text("Comparison artifact disposition recorded.",exact=False)).to_be_visible(timeout=30000)
