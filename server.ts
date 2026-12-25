@@ -42,7 +42,7 @@ import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, reso
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
 import { getAuth as getAdminAuth } from "firebase-admin/auth";
-import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
+import { getFirestore as getAdminFirestore, FieldPath } from "firebase-admin/firestore";
 import {governedAuditScope} from "./src/server/governedOperationAudit";
 import {updateGovernedMembership} from "./src/server/governedMembership";
 import type { ProjectRole } from "./src/types";
@@ -303,13 +303,16 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });res.set("Cache-Control","no-store").json(result);}catch{return res.status(503).json({status:"failed",error:"Current integrity diagnostic unavailable. No trust or approval inferred."});}
   });
   app.get("/api/projects/:projectId/trusted-audit",protectedProjectRoute(["Owner"],2048,true),async(request,res)=>{
-    const auth=(request as AuthenticatedProjectRequest).projectAuth!;
+    const auth=(request as AuthenticatedProjectRequest).projectAuth!,cursor=request.query.cursor;
+    if(Object.keys(request.query).some(k=>k!=="cursor")||cursor!==undefined&&(typeof cursor!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursor)))return res.status(400).json({status:"failed",error:"Exact bounded audit cursor required."});
     try{const {adminDb}=getTrustedFirebaseAdmin();const result=await adminDb.runTransaction(async tx=>{
       const p=await tx.get(adminDb.doc("projects/"+auth.projectId));if(!p.exists||p.data()?.ownerUid!==auth.actor.uid||p.data()?.members?.[auth.actor.uid]!=="Owner")throw Error("Current owner required.");
-      const docs=await tx.get(adminDb.collection("projects/"+auth.projectId+"/trustedOperationAudits").orderBy("timestamp","desc").limit(100));
-      const events=docs.docs.map(d=>{const {eventDigest,...event}=d.data();if(event.id!==d.id||event.projectId!==auth.projectId||event.immutable!==true||event.trustedServerCreated!==true||digestWorkflowPayload(event)!==eventDigest)throw Error("Invalid audit receipt.");return {...event,eventDigest};});
-      return {status:"ok",projectId:auth.projectId,events,scope:"Latest up to 100 committed governed-operation events. Historical completeness and scientific truth not established.",historicalComplete:false};
-    });res.json(result);}catch{return res.status(503).json({status:"failed",error:"Current trusted audit history unavailable; no success inferred."});}
+      const collection=adminDb.collection("projects/"+auth.projectId+"/trustedOperationAudits"),validate=(d:any)=>{const {eventDigest,...event}=d.data()||{};if(!d.exists||event.id!==d.id||event.projectId!==auth.projectId||event.immutable!==true||event.trustedServerCreated!==true||typeof event.timestamp!=="string"||digestWorkflowPayload(event)!==eventDigest)throw Error("Invalid audit receipt.");return {...event,eventDigest};};
+      let query=collection.orderBy("timestamp","desc").orderBy(FieldPath.documentId(),"desc");
+      if(typeof cursor==="string"){const anchor=await tx.get(collection.doc(cursor));validate(anchor);query=query.startAfter(anchor);}
+      const docs=await tx.get(query.limit(101)),events=docs.docs.slice(0,100).map(validate),hasMore=docs.size>100;
+      return {status:"ok",projectId:auth.projectId,events,nextCursor:hasMore?events.at(-1)!.id:null,scope:"Up to 100 committed governed-operation events per exact owner-scoped page. New events may arrive; historical completeness and scientific truth not established.",historicalComplete:false};
+    });res.set("Cache-Control","no-store").json(result);}catch{return res.status(503).json({status:"failed",error:"Current trusted audit history or exact scoped cursor unavailable; no success inferred."});}
   });
 
   // Legacy arbitrary client-context model routes are deny-only. Use saved Public project proposal receipts.

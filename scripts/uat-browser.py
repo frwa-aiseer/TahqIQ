@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==3 and known["currentRejected"]==1 and known["modelFailed"]==2 and known["historicalDispositions"]==2
+        if mode=="quantitative":assert known["currentAccepted"]==9 and known["currentRejected"]==1 and known["modelFailed"]==3 and known["historicalDispositions"]==2
         assert known["embeddingDisclosure"]["scope"].endswith("not authorship or evidence approval") and known["embeddingDisclosure"]["tokenUsage"]=="Not reported by embedding adapter"
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
@@ -1251,6 +1251,25 @@ with sync_playwright() as pw:
         api(a,OWNER,"publication/specialist-model-generate",badscope,409)
         api(a,OWNER,"publication/specialist-model-decide",{"id":spid,"proposalDigest":sp["proposalDigest"],"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Duplicate synthetic disposition."},403)
         check("actual unavailable specialist receipt recoverable and replay denied",True)
+        availability_panel.get_by_text("Six independent local model specialist proposals",exact=True).click()
+        category_specs=[("methods","MethodologicalReviewAgent"),("statistics","StatisticalReviewAgent"),("domain","DomainReviewAgent"),("citations","CitationAuditAgent"),("journal","JournalEditorReviewAgent"),("language","LanguageClarityReviewAgent")]
+        cat_ids=[]
+        for key,name in category_specs:
+            card=availability_panel.get_by_role("region",name=name+" local scoped proposal");expect(card).to_be_visible();expect(card.get_by_role("button",name="Generate category proposal")).to_be_disabled()
+            card.get_by_label("Allow this category's Public issue-key processing locally.").check();card.get_by_role("button",name="Generate category proposal").click();expect(card.get_by_text("AI Suggested—Needs Researcher Review",exact=True)).to_be_visible(timeout=45000)
+            rid=card.get_by_label("Recover category proposal ID").input_value();cat_ids.append(rid);rec=api(a,OWNER,"publication/specialist-model-inspect",{"id":rid});assert rec["reviewerKey"]==key and rec["reviewerStatus"]=="AI Suggested—Needs Researcher Review" and rec["state"]=="Proposed" and len(rec["checks"])==1 and rec["checks"][0]["reviewer"]==name and not rec["scientificApproval"] and all(i["key"].startswith(key+"-") and i["manuscriptLocation"]==rec["checks"][0]["sectionId"] and i["sectionTextSha256"]==rec["checks"][0]["sectionTextSha256"] and i["evidenceOrResultIds"] and i["confidenceBasis"].endswith("scientific validity not established.") for i in rec["issues"])
+            if key=="methods":
+                api(b,OWNER,"publication/specialist-model-inspect",{"id":rid},403);api(a,OWNER,"publication/specialist-model-decide",{"id":rid,"proposalDigest":rec["proposalDigest"],"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Wrong category review mode."},403)
+                card.get_by_role("button",name="Check saved local request").click();expect(card.get_by_text("Exact terminal receipt found",exact=False)).to_be_visible(timeout=30000)
+            card.get_by_label("Category-only disposition rationale").fill("Synthetic exact metadata issue selection reviewed; no scientific approval.");card.get_by_role("button",name="Accept scoped issue selection").click();expect(card.get_by_text("Category disposition: Accepted; no scientific approval.",exact=True)).to_be_visible(timeout=30000)
+        assert len(set(cat_ids))==6
+        cateledger=api(a,OWNER,"ai-ledger/inspect",{});catrows=[r for r in cateledger["rows"] if r["promptVersion"]=="specialist-category-v1" and r["status"]=="Succeeded"];assert len(catrows)==6 and len({r["feature"] for r in catrows})==6 and len({r["traceId"] for r in catrows})==6 and all(r["humanDecision"]["domain"]=="specialist-category" and r["humanDecision"]["current"] and not r["humanDecision"]["scientificApproval"] for r in catrows)
+        cross=api(a,OWNER,"publication/specialist-model-generate",{**badscope,"reviewerKey":"statistics","requestKey":"uat-cross-category-specialist"});assert cross["status"]=="failed" and cross["reviewerStatus"]=="Reviewer Unavailable" and not cross["issues"] and cross["candidate"] is None
+        api(a,OWNER,"publication/specialist-model-generate",{**badscope,"reviewerKey":"statistics","requestKey":"uat-cross-category-specialist"},409)
+        unavailable=api(a,OWNER,"publication/specialist-model-generate",{**badscope,"reviewerKey":"journal"});assert unavailable["status"]=="failed" and unavailable["reviewerStatus"]=="Reviewer Unavailable" and not unavailable["issues"]
+        api(a,OWNER,"publication/specialist-model-generate",{**badscope,"reviewerKey":"invented"},400)
+        check("actual six independent configured model specialist category calls, exact structured issue/source receipts, separate human dispositions, cross-category invented issue and unavailable reviewer yield no issues or approval",True)
+
 
 
         assignment=api(a,OWNER,"publication/specialist-assign",{"packageId":package_id,"packageDigest":current_package["packageDigest"],"reviewerUid":"uat-specialist-synthetic","previousAssignmentId":None,"confirmedScopedPublicDisclosure":True,"rationale":"Synthetic exact Public quantitative package only."})
@@ -1277,7 +1296,7 @@ with sync_playwright() as pw:
         ledger_read=api(a,OWNER,"ai-ledger/inspect",{})
         assert ledger_read["historyCompleteness"]=="Unknown/Incomplete" and ledger_read["rows"] and any(x["status"]=="Succeeded" and x["disposition"]=="Proposed" for x in ledger_read["rows"]) and any(x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" and x["outputArtifactId"] is None for x in ledger_read["rows"])
         assert any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Accepted" and x["humanDecision"]["current"] for x in ledger_read["rows"]) and any(x.get("humanDecision") and x["humanDecision"]["decision"]=="Rejected" and x["humanDecision"]["current"] for x in ledger_read["rows"])
-        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(3)
+        expect(lg.get_by_text("Human: Accepted · Current exact domain decision",exact=False)).to_have_count(9)
         expect(lg.get_by_text("Used once in draft "+new_id,exact=False)).to_be_visible()
         expect(lg.get_by_text("Human: Rejected · Current exact domain decision",exact=False)).to_be_visible()
         assert all(x["traceId"] and x["requestDigest"] and x["attemptDigest"] for x in ledger_read["rows"]) and "researchQuestion" not in json.dumps(ledger_read)
@@ -2077,7 +2096,14 @@ with sync_playwright() as pw:
         check("actual qualitative revoked input blocks previously reviewed package export",True)
         api(a,OTHER,"publication/specialist-reviewer-inspect",{"assignmentId":newaid},403)
         check("actual revoked package blocks scoped independent reviewer access",True)
-        owner_audit=api(a,OWNER,"trusted-audit")
+        owner_audit=api(a,OWNER,"trusted-audit");all_audits=list(owner_audit["events"]);cursor=owner_audit.get("nextCursor");assert cursor and len(all_audits)==100
+        api(b,OWNER,"trusted-audit?cursor="+cursor,None,403);api(a,OWNER,"trusted-audit?cursor=bad",None,400);api(a,OWNER,"trusted-audit?cursor=00000000-0000-4000-8000-000000000000",None,503)
+        for _ in range(5):
+            if not cursor:break
+            page_audit=api(a,OWNER,"trusted-audit?cursor="+cursor);assert page_audit["historicalComplete"] is False and page_audit["projectId"]==OWNER and len(page_audit["events"])<=100
+            all_audits.extend(page_audit["events"]);cursor=page_audit.get("nextCursor")
+        assert cursor is None and len(all_audits)>100 and len({e["id"] for e in all_audits})==len(all_audits)
+        owner_audit["events"]=all_audits
         actions={e["action"] for e in owner_audit["events"]}
         assert {"ROLE_CHANGED","SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","EXPORT_RECORDED"}.issubset(actions),actions
         assert any(e["action"]=="AUTHOR_SIGNED_OFF_REVIEW_ONLY" and e["actor"]["uid"]=="uat-other-synthetic" for e in owner_audit["events"])
