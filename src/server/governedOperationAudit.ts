@@ -38,6 +38,8 @@ const routes:Record<string,[string,string,boolean?]>={
  "systematic-review/gap-save":["SYSTEMATIC_GAP_REVIEWED","SystematicGap"],
  "manuscript/draft":["AI_ARRANGEMENT_USED_IN_DRAFT","LiteratureDraft"],
  "manuscript/synthesis-draft":["AI_ARRANGEMENT_USED_IN_DRAFT","SynthesisDraft"],
+ "manuscript/conclusion-writer-decide":["AI_ARTIFACT_DISPOSITIONED","ConclusionFraming"],
+ "manuscript/abstract-writer-decide":["AI_ARTIFACT_DISPOSITIONED","AbstractFraming"],
  "manuscript/discussion-writer-decide":["AI_ARTIFACT_DISPOSITIONED","DiscussionFraming"],
  "manuscript/local-writer-decide":["AI_ARTIFACT_DISPOSITIONED","LiteratureArrangement"],
  "manuscript/review":["ARTIFACT_REVIEWED","LiteratureDraft"],

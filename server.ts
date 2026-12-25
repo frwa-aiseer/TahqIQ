@@ -21,7 +21,7 @@ import {saveEthicsScope,inspectEthicsScope,withdrawEthicsScope} from "./src/serv
 import {assignSpecialistReview,inspectSpecialistReviewer,submitSpecialistReview,inspectSpecialistOwner,respondSpecialistReview,inspectSpecialistAvailability,inspectRevisionWorkspace,recordRevisionDecision} from "./src/server/governedSpecialistReviewRoutes";
 import {previewQualitativeDraft,createQualitativeDraft,inspectQualitativeDraft,reviewQualitativeDraft} from "./src/server/governedQualitativeDraftRoutes";
 import {proposeQualitative,approveQualitative,codeQualitative,reviewQualitative,inspectQualitative,inspectCurrentQualitative,revokeQualitative,suggestQualitative,disposeQualitativeSuggestions,suggestQualitativeTheme,disposeQualitativeTheme,approveQualitativeQuote,revokeQualitativeQuote,inspectQualitativeComparison,compareQualitative,resolveQualitativeComparison} from "./src/server/governedQualitativeRoutes";
-import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft,generateDiscussionWriter,inspectDiscussionWriter,decideDiscussionWriter,assertDiscussionWriterConsent} from "./src/server/governedSynthesisRoutes";
+import {listSynthesisInputs,previewSynthesis,createSynthesisDraft,inspectSynthesisDraft,reviewSynthesisDraft,generateDiscussionWriter,inspectDiscussionWriter,decideDiscussionWriter,assertDiscussionWriterConsent,isDownstreamWriterSchema} from "./src/server/governedSynthesisRoutes";
 import {previewMethods,createMethodsDraft,inspectMethodsDraft,reviewMethodsDraft} from "./src/server/governedMethodsRoutes";
 import {getStorage as getAdminStorage} from "firebase-admin/storage";
 import {PRIVATE_FILE_BODY_LIMIT,PrivateFileError,uploadPrivateFile,readPrivateFile,readLegacyProjectFile} from "./src/server/privateProjectFiles";
@@ -171,7 +171,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
-    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertSpecialistModelConsent(p,a,req.body);if(a.responseSchemaId==="local-discussion-key-v1")assertDiscussionWriterConsent(p,a,req.body);else assertLocalWriterConsent(p,a,req.body);});
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertSpecialistModelConsent(p,a,req.body);if(isDownstreamWriterSchema(a.responseSchemaId))assertDiscussionWriterConsent(p,a,req.body);else assertLocalWriterConsent(p,a,req.body);});
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,
@@ -663,8 +663,10 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   }
 
-  for(const [name,action] of Object.entries({inspect:inspectDiscussionWriter,decide:decideDiscussionWriter}))app.post("/api/projects/:projectId/manuscript/discussion-writer-"+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute(action));
-  app.post("/api/projects/:projectId/manuscript/discussion-writer-generate",protectedProjectRoute(["Owner"],32*1024,true),async(request,res)=>{const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!;try{res.json(await generateDiscussionWriter({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor((auth.projectRef as any).firestore,auth,req)},req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req)));}catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local Discussion framing failed safely; no fallback."});}});
+  for(const kind of ["Discussion","Conclusion","Abstract"] as const){const route=kind.toLowerCase()+"-writer-";
+    for(const [name,action] of Object.entries({inspect:inspectDiscussionWriter,decide:decideDiscussionWriter}))app.post("/api/projects/:projectId/manuscript/"+route+name,protectedProjectRoute(["Owner"],32*1024,true),literatureRoute((ctx,body)=>action(ctx,body,kind)));
+    app.post("/api/projects/:projectId/manuscript/"+route+"generate",protectedProjectRoute(["Owner"],32*1024,true),async(request,res)=>{const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!;try{res.json(await generateDiscussionWriter({projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor((auth.projectRef as any).firestore,auth,req)},req.body,()=>fixtures?.genericGateway?fixtures.genericGateway(req):getAiGateway(req),kind));}catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local downstream framing failed safely; no fallback."});}});
+  }
   app.use("/api", safeApiErrorHandler);
   // Unknown API and wrong method must never fall through to HTTP 200 SPA HTML.
   app.use("/api",(_req,res)=>res.status(404).json({status:"failed",error:"API route or method not available."}));
