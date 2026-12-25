@@ -105,6 +105,7 @@ def verify_review_archive(path,mode,selected=False):
         if selected:
             supplement=json.loads(archive.read("results-provenance-REVIEW-ONLY.json"));assert supplement["artifactId"]==index["selectedArtifactIds"][0] and supplement["binding"]==index["selectedArtifactBindings"][0] and supplement["binding"]["packageDigest"]==index["packageDigest"]
             assert hashlib.sha256(json.dumps(supplement["links"],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()==supplement["binding"]["evidenceDigest"]
+            assert supplement["numericEvidence"]["coverageAudit"]["version"]=="numeric-occurrence-coverage-v1"
             assert "score,group" not in json.dumps(supplement) and "exactPassage" not in json.dumps(supplement)
         check("actual "+mode+(" selected" if selected else " default")+" archive has real preflight/AI/integrity reports and no unselected placeholders",True)
 
@@ -147,6 +148,15 @@ def verify_review_archive(path,mode,selected=False):
             n=sec["numericEvidence"];assert n["draftId"]==sec["draftId"] and n["draftDigest"]==sec["draftDigest"] and n["schemaVersion"]==(6 if sec["kind"] in ("Abstract","Discussion","Conclusion") else 5 if mode=="quantitative" and sec["kind"]=="Results" else 1)
             assert n["unresolved"]==sum(r["verificationState"]=="Unverified" for r in n["records"])
             raw=(para.text or "").encode("utf-16-le")
+            coverage=n["coverageAudit"];assert coverage["version"]=="numeric-occurrence-coverage-v1" and coverage["textDigest"]==n["textDigest"] and coverage["issueCount"]==len(coverage["issues"])
+            assert all(raw[i["start"]*2:i["end"]*2].decode("utf-16-le")==i["rawToken"] and all(any(r["id"]==rid for r in n["records"]) for rid in i["recordIds"]) for i in coverage["issues"])
+            assert coverage["status"]==("Needs review" if coverage["issues"] else "No flagged coverage gaps")
+            import unicodedata
+            cursor=0
+            for ch in para.text or "":
+                width=len(ch.encode("utf-16-le"))//2
+                if unicodedata.category(ch).startswith("N"):assert any(r["start"]<=cursor and r["end"]>=cursor+width for r in n["records"]+coverage["issues"])
+                cursor+=width
             ids=set()
             for r in n["records"]:
                 assert r["id"] not in ids;ids.add(r["id"])
@@ -1443,6 +1453,7 @@ with sync_playwright() as pw:
         item.value.save_as(str(OUT/"quantitative-literature-review.zip"));
         with zipfile.ZipFile(OUT/"quantitative-literature-review.zip") as archive:
             assert archive.testzip() is None;ix=json.loads(archive.read("archive-manifest-REVIEW-ONLY.json"));bs=archive.read("literature-review-REVIEW-ONLY.json");obj=json.loads(bs);core=json.loads(archive.read("manifest-REVIEW-ONLY.json"));assert len(core["selectedSections"])==6 and core["manuscriptSha256"]==first_index["sourceManuscriptSha256"] and ix["selectedArtifactIds"]==[lr_option["id"]] and ix["selectedArtifactBindings"][0]==obj["binding"] and obj["binding"]["draftId"]==lrid and obj["binding"]["textSha256"]==hashlib.sha256(obj["text"].encode()).hexdigest() and obj["citations"] and obj["spans"][0]["claimId"]==lrclaim and "exactPassage" not in bs.decode() and hashlib.sha256(bs).hexdigest()==next(x["sha256"] for x in ix["files"] if x["filename"]=="literature-review-REVIEW-ONLY.json")
+            cov=obj["numericEvidence"]["coverageAudit"];raw=obj["text"].encode("utf-16-le");assert cov["version"]=="numeric-occurrence-coverage-v1" and cov["issueCount"]==len(cov["issues"]) and all(raw[x["start"]*2:x["end"]*2].decode("utf-16-le")==x["rawToken"] for x in cov["issues"])
         pub.get_by_label(optional_label).uncheck()
         pub.get_by_role("button",name="Check optional reviewed artifacts").click();expect(pub.get_by_label("Reviewed Results provenance (JSON supplement)")).to_be_visible(timeout=30000)
         expect(pub.get_by_text("Comparison table and interval figure · Needs separate review",exact=False)).to_be_visible()
@@ -1666,7 +1677,7 @@ with sync_playwright() as pw:
             with a.expect_download(timeout=30000) as item:panel.get_by_role("button",name="Download review manifest (.json)").click()
             file=OUT/("named-methods-manifest-"+str(group_id)+".json");item.value.save_as(str(file))
             downloaded=json.loads(file.read_bytes());assert hashlib.sha256(file.read_bytes()).hexdigest()==result_pkg["package"]["manifestSha256"] and downloaded["publicationReady"] is False
-            section=downloaded["selectedSections"][0];evidence=section["numericEvidence"];assert evidence["schemaVersion"]==5 and len(section["evidenceLinks"])==4
+            section=downloaded["selectedSections"][0];evidence=section["numericEvidence"];assert evidence["schemaVersion"]==5 and evidence["coverageAudit"]["version"]=="numeric-occurrence-coverage-v1" and len(section["evidenceLinks"])==4
             raw=d["draft"]["text"].encode("utf-16-le")
             for c in chosen:
                 records=[x for x in evidence["records"] if x["analysisRunId"]==c["run"]]

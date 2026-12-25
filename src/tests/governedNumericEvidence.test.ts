@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {deriveNumericEvidence,literatureNumericSpans,resultNumericSpans,reportedNumericSpan,downstreamNumericSpans} from "../server/governedNumericEvidence";
+import {deriveNumericEvidence,auditNumericCoverage,literatureNumericSpans,resultNumericSpans,reportedNumericSpan,downstreamNumericSpans} from "../server/governedNumericEvidence";
 const base={draftId:"draft-fixture",draftDigest:"draft-hash",createdAt:"2026-01-01T00:00:00Z"};
 describe("server-derived exact reviewed numeric evidence",()=>{
  it("binds an exact source number to source and passage, not a reused value",()=>{
@@ -108,5 +108,28 @@ describe("R31c exact current transitive numerical occurrence provenance",()=>{
   const tampered=structuredClone(src);tampered.ledger.records[0].unit="Volts";
   expect(()=>transitiveNumericSpans(d,author,new Map([[src.draftId,tampered]]))).toThrow(/binding differs/);
   expect(()=>transitiveNumericSpans(d,author,new Map())).toThrow(/binding differs/);
+ });
+});
+
+describe("R52a independent whole-section occurrence coverage audit",()=>{
+ it("finds formerly omitted Unicode glyphs and ambiguous decimals/fractions, never assigns meaning, preserves historical ledger",()=>{
+  const text="CO2 and R7, .5 mg, 3/4 dose, 5mg, H₂O, threefold, dozen, ١٨, and 12 volts. [S1]",span=reportedNumericSpan(text,"protocol","proto");
+  const old=deriveNumericEvidence({...base,text,spans:span}),modern=deriveNumericEvidence({...base,text,spans:span,coverageAudit:true});
+  expect(old).not.toHaveProperty("coverageAudit");expect(modern.records).toEqual(old.records);
+  const a=modern.coverageAudit!;expect(a.status).toBe("Needs review");expect(a.issues.some(i=>i.rawToken==="2"&&i.start===text.indexOf("2")&&i.reason.includes("not captured"))).toBe(true);
+  expect(a.issues.some(i=>i.rawToken==="₂"&&i.reason.includes("not captured"))).toBe(true);
+  expect(a.issues.some(i=>i.rawToken==="5"&&i.reason.includes("partial decimal"))).toBe(true);
+  expect(a.issues.some(i=>i.reason.includes("fraction"))).toBe(true);
+  expect(a.issues.some(i=>i.rawToken==="threefold")).toBe(true);expect(a.issues.some(i=>i.rawToken==="dozen")).toBe(true);
+  expect(a.issues.some(i=>i.reason.includes("planned/protocol"))).toBe(true);
+  expect(a.issues.every(i=>text.slice(i.start,i.end)===i.rawToken)).toBe(true);
+  expect(a.issues.some(i=>i.rawToken==="[S1]")).toBe(false);
+  expect(auditNumericCoverage("No numbers.",[])).toMatchObject({status:"No flagged coverage gaps",issueCount:0});
+ });
+ it("flags exact source wording with missing semantic unit and multiple source ambiguity without changing attribution or trusting equal numbers",()=>{
+  const text="The source reported 12 ammeter readings.",ev=(id:string)=>({sourceId:id,evidenceId:id,evidenceDigest:id,exactPassage:text}),spans=literatureNumericSpans({id:"draft",text,spans:[{start:0,end:text.length,text,claimDigest:"claim",directEvidence:[ev("a"),ev("b")]}]});
+  const result=deriveNumericEvidence({...base,text,spans,coverageAudit:true});
+  expect(result.records[0]).toMatchObject({value:12,verificationState:"Verified",relatedEvidenceIds:["a","b"]});
+  expect(result.coverageAudit!.issues).toEqual(expect.arrayContaining([expect.objectContaining({reason:expect.stringContaining("Multiple or absent"),recordIds:[result.records[0].id]}),expect.objectContaining({reason:expect.stringContaining("physical measure")})]));
  });
 });

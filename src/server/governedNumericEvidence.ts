@@ -36,9 +36,54 @@ export type NumericEvidenceRecord={
  verificationState:Basis["verificationState"];createdAt:string;rawToken:string;start:number;end:number;
  contextDigest:string;receiptDigest:string;detail:string;relatedEvidenceIds:string[];sourceStart:number|null;sourceEnd:number|null;sourceTextDigest:string|null;fieldPath?:string|null;measure?:string|null;algorithmVersion?:string|null;planHash?:string|null;originSourceType?:OriginNumericSource|null;transitiveChain?:NumericHop[];unitBasis?:UnitBasis;unitDeclarationDigest?:string|null;unitInputs?:ReportedUnitColumn[];
 };
+/** Independent conservative coverage check of the exact reviewed text. A literal
+ * token can be attributable without its numerical meaning/physical unit being
+ * established. Do not silently ignore numeric glyphs inside words/identifiers,
+ * partial decimals/fractions or ambiguous numbered source statements. This
+ * report does not alter historical ledger schemas/records or normalize guessed values. */
+export function auditNumericCoverage(text:string,records:readonly NumericEvidenceRecord[]){
+ type Issue={start:number;end:number;rawToken:string;reason:string;recordIds:string[]};
+ const issues:Issue[]=[];
+ function issue(start:number,end:number,reason:string,linked:readonly NumericEvidenceRecord[]=[]){
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>text.length)return fail("Numeric coverage audit offset invalid.");
+  issues.push({start,end,rawToken:text.slice(start,end),reason,recordIds:linked.map(r=>r.id)});
+  if(issues.length>1024)return fail("Numeric coverage audit exceeds bounded occurrence scope.");
+ }
+ // Independent Unicode glyph scan; source text uses JS UTF-16 offsets.
+ for(const m of text.matchAll(/\p{N}+/gu)){
+  const start=m.index!,end=start+m[0].length;
+  for(let k=start;k<end;){const point=text.codePointAt(k)!,size=point>0xffff?2:1;
+   if(!records.some(r=>r.start<=k&&r.end>=k+size))issue(k,k+size,"Numeric glyph not captured by the legacy token grammar; meaning unknown.");
+   k+=size;
+  }
+ }
+ // Detect quantitative words not covered by the historic number-word parser,
+ // without assigning them a value or interpreting a non-quantitative usage.
+ for(const m of text.matchAll(/\b(?:dozens?|double[ds]?|triple[ds]?|quadruple[ds]?|twofold|threefold|fourfold|[a-z]+fold|per\s+cent|one-half|one-third)\b/giu)){
+  const start=m.index!,end=start+m[0].length;
+  // Leave candidates for review, not inferred numbers.
+  if(!records.some(r=>r.start<=start&&r.end>=end))issue(start,end,"Possible quantitative wording; no numerical value inferred.");
+ }
+ for(const r of records){
+  if(r.sourceType==="ADMINISTRATIVE")continue;
+  if(text.slice(r.start,r.end)!==r.rawToken)return fail("Numeric coverage record differs from exact text.");
+  const prefix=text.slice(Math.max(0,r.start-3),r.start),suffix=text.slice(r.end,r.end+3);
+  if(!r.fieldPath&&(!r.transitiveChain?.length||r.originSourceType!=="ANALYSIS_OUTPUT")){
+   if(/[.\/⁄]$/.test(prefix)&&/^[.\/⁄]?[-+−]?\p{N}/u.test(r.rawToken)||/^[\/⁄]\p{N}/u.test(suffix))issue(r.start,r.end,"Possible partial decimal, fraction or composite numeric expression; legacy value is not a verified interpretation.",[r]);
+   if(/[\p{L}_]$/u.test(prefix)&&/^[-+−]?\p{N}/u.test(r.rawToken)||/^\p{L}/u.test(suffix)&&/\p{N}$/u.test(r.rawToken))issue(r.start,r.end,"Adjacent identifier or unit token; exact measure/unit semantics not inferred.",[r]);
+  }
+  if(r.sourceType==="VERIFIED_SOURCE"||r.originSourceType==="VERIFIED_SOURCE"){
+   if(r.relatedEvidenceIds.length!==1||!r.evidencePassageId)issue(r.start,r.end,"Multiple or absent exact direct passage identities require contextual review.",[r]);
+   if(!r.measure||!r.variableName||!r.unitBasis||r.unitBasis==="Unknown")issue(r.start,r.end,"Exact source wording does not establish a named physical measure, variable or unit independently.",[r]);
+  }
+  if(r.sourceType==="RESEARCHER_PROTOCOL"||r.originSourceType==="RESEARCHER_PROTOCOL")issue(r.start,r.end,"Researcher-reported planned/protocol wording; actual performed or measured fact not verified.",[r]);
+  if(r.verificationState==="Unverified")issue(r.start,r.end,"Unresolved numeric provenance or contextual interpretation.",[r]);
+ }
+ return {version:"numeric-occurrence-coverage-v1",textDigest:digest(text),status:issues.length?"Needs review":"No flagged coverage gaps",issues,issueCount:issues.length,scope:"Exact reviewed text only. Administrative labels are not empirical claims. Candidate flags do not assert scientific truth or completeness of semantic interpretation; independent factual/unit review remains required."};
+}
 /** Only accepts exact text resolved from an immutable reviewed draft by the server.
  * Record verification concerns provenance, not independent scientific correctness. */
-export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2|3|4|5|6}){
+export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;createdAt:string;text:string;spans:Span[];fieldVersion?:2|3|4|5|6;coverageAudit?:boolean}){
  const {text,draftId,draftDigest,createdAt}=input;
  const records:NumericEvidenceRecord[]=[];
  for(const m of text.matchAll(tokenPattern)){
@@ -51,7 +96,7 @@ export function deriveNumericEvidence(input:{draftId:string;draftDigest:string;c
   if(records.length>512)return fail("Numeric provenance exceeds bounded section coverage; select shorter reviewed draft.");
  }
  if(input.fieldVersion!==undefined&&input.spans.filter(s=>s.basis.fieldPath||((input.fieldVersion===4||input.fieldVersion===6)&&s.basis.transitiveChain?.length)).some(s=>!records.some(r=>r.start===s.start&&r.end===s.end&&r.fieldPath===(s.basis.fieldPath??null)&&(!s.basis.transitiveChain||digest(r.transitiveChain)===digest(s.basis.transitiveChain)))))return fail("Named numeric field occurrence was not captured exactly. Review a new draft before export.");
- return {schemaVersion:input.fieldVersion??1,scope:[4,6].includes(input.fieldVersion??0)?"Exact reviewed downstream occurrence with literal excerpt-to-upstream field/passage chain when current and supported; no new fact, physical-unit inference or scientific approval. Unresolved context remains held.":input.fieldVersion!==undefined?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length};
+ return {schemaVersion:input.fieldVersion??1,scope:[4,6].includes(input.fieldVersion??0)?"Exact reviewed downstream occurrence with literal excerpt-to-upstream field/passage chain when current and supported; no new fact, physical-unit inference or scientific approval. Unresolved context remains held.":input.fieldVersion!==undefined?"Exact reviewed numeric occurrences; explicit computed field bindings where supported, unresolved labels/context remain held. No independently established physical units or scientific validity.":"Exact reviewed text numeric occurrences; source binding only, not independent scientific validity. Null values are unresolved literal tokens or administrative labels; no unit conversion or invented precision.",draftId,draftDigest,textDigest:digest(text),records,unresolved:records.filter(r=>r.verificationState==="Unverified").length,...(input.coverageAudit?{coverageAudit:auditNumericCoverage(text,records)}:{})};
 }
 export function literatureNumericSpans(d:{id:string;text:string;spans:Array<{text:string;start:number;end:number;claimDigest:string;directEvidence:Array<{sourceId:string;evidenceId:string;exactPassage:string;evidenceDigest:string}>}>}):Span[]{
  return d.spans.map(s=>{

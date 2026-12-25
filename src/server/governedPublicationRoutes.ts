@@ -34,7 +34,7 @@ const outletPath=(ctx:Context,id:string)=>root(ctx)+"/publicationOutletProfiles/
 const packagePath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackages/"+id;
 const packageReviewPath=(ctx:Context,id:string)=>root(ctx)+"/publicationPackageReviews/"+id;
 const normalize=(s:string)=>s.normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase("en-US");
-const legacyVersion="review-package-markdown-manifest-v2",comparisonVersion="review-package-markdown-manifest-v3",fieldVersion="review-package-markdown-manifest-v4",transitiveVersion="review-package-markdown-manifest-v5",version="review-package-markdown-manifest-v6";
+const legacyVersion="review-package-markdown-manifest-v2",comparisonVersion="review-package-markdown-manifest-v3",fieldVersion="review-package-markdown-manifest-v4",transitiveVersion="review-package-markdown-manifest-v5",reportedUnitsVersion="review-package-markdown-manifest-v6",version="review-package-markdown-manifest-v7";
 async function project(ctx:Context,tx:WorkflowTransaction){
  const raw=await tx.get("projects/"+ctx.projectId);
  if(!obj(raw)||raw.id!==ctx.projectId||ctx.actor.role!=="Owner"||raw.ownerUid!==ctx.actor.uid||!obj(raw.members)||raw.members[ctx.actor.uid]!=="Owner"||!ctx.actor.email)return fail("Current authenticated project owner required.","UNAUTHORIZED_SCOPE");
@@ -181,7 +181,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
  // transaction. Never cache across requests, owners, versions or writes.
  const validatedDrafts=new Map<string,unknown>();
  async function loadReviewed<T>(family:string,id:string,hash:string,load:()=>Promise<T>):Promise<T>{
-  if(![version,transitiveVersion].includes(algorithmVersion))return load();
+  if(![version,reportedUnitsVersion,transitiveVersion].includes(algorithmVersion))return load();
   const key=family+":"+id+":"+hash;if(validatedDrafts.has(key))return validatedDrafts.get(key) as T;
   const value=await load();validatedDrafts.set(key,value);return value;
  }
@@ -199,21 +199,21 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    const finish=(id:string,sectionId:string,draftDigest:string,reviewDigest:string,text:string,ledger:ReturnType<typeof deriveNumericEvidence>):ReviewedNumericLedger=>({draftId:id,sectionId,draftDigest,reviewDigest,text,ledger,ledgerDigest:digest(ledger)});
    if(b.kind==="Introduction"){
     const r=await loadReviewed("literature",b.draftId,b.draftDigest,()=>resolvePublicationLiteratureDraft(ctx,tx,b.draftId,b.draftDigest,timestamp)),d=r.draft;
-    current=finish(d.id,d.sectionId,r.draftDigest,r.reviewDigest,d.text,deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)}));
+    current=finish(d.id,d.sectionId,r.draftDigest,r.reviewDigest,d.text,deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)}));
    }else if((b.kind==="Methods"||b.kind==="Results")&&b.draftId.startsWith("sysdraft-")){
     const r=await loadReviewed("systematic",b.draftId,b.draftDigest,()=>resolvePublicationSystematicDraft(ctx,tx,b.draftId,b.draftDigest,timestamp)),d=r.draft;
     if(d.assembly.kind!==b.kind)return fail("Wrong current systematic numeric ancestor.");
-    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:systematicNumericSpans(d)}));
+    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:systematicNumericSpans(d)}));
    }else if((b.kind==="Methods"||b.kind==="Results")&&b.draftId.startsWith("qualdraft-")){
     const r=await loadReviewed("qualitative",b.draftId,b.draftDigest,()=>resolvePublicationQualitativeDraft(ctx,tx,b.draftId,b.draftDigest)),d=r.draft;
     if(d.assembly.kind!==b.kind)return fail("Wrong current qualitative numeric ancestor.");
-    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,r.draftDigest)}));
+    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,r.draftDigest)}));
    }else if(b.kind==="Methods"){
     const r=await loadReviewed("methods",b.draftId,b.draftDigest,()=>resolvePublicationMethodsDraft(ctx,tx,b.draftId,b.draftDigest)),d=r.draft;
-    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,r.draftDigest)}));
+    current=finish(d.id,d.assembly.sectionId,r.draftDigest,r.reviewDigest,d.assembly.text,deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,r.draftDigest)}));
    }else if(b.kind==="Results"){
     const r=await loadReviewed("results",b.draftId,b.draftDigest,()=>resolvePublicationResultDraft(ctx,tx,b.draftId,b.draftDigest)),d=r.draft;
-    current=finish(d.id,d.sectionId,r.draftDigest,r.reviewDigest,d.text,deriveNumericEvidence({draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:algorithmVersion===version?5:3,spans:resultNumericSpans(d,algorithmVersion===version?5:3)}));
+    current=finish(d.id,d.sectionId,r.draftDigest,r.reviewDigest,d.text,deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest:r.draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:[version,reportedUnitsVersion].includes(algorithmVersion)?5:3,spans:resultNumericSpans(d,[version,reportedUnitsVersion].includes(algorithmVersion)?5:3)}));
    }else{
     const r=await loadReviewed("synthesis",b.draftId,b.draftDigest,()=>resolvePublicationSynthesisDraft(ctx,tx,b.draftId,b.draftDigest,timestamp)),d=r.draft;
     if(d.kind!==b.kind)return fail("Wrong downstream numeric ancestor kind.");
@@ -227,7 +227,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
   const known=ledgerCache.get(draftId);if(known){if(known.draftDigest!==draftDigest||known.text!==assembly.text)return fail("Current cached numeric ancestor differs.");return known.ledger;}
   const upstream=new Map<string,ReviewedNumericLedger>();
   for(const b of assembly.blocks)upstream.set(b.draftId,await resolveNumericAncestor(b));
-  return deriveNumericEvidence({draftId,draftDigest,createdAt,text:assembly.text,fieldVersion:algorithmVersion===version?6:4,spans:transitiveNumericSpans(assembly,authorChoice,upstream)});
+  return deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId,draftDigest,createdAt,text:assembly.text,fieldVersion:[version,reportedUnitsVersion].includes(algorithmVersion)?6:4,spans:transitiveNumericSpans(assembly,authorChoice,upstream)});
  }
 
  const systematic=p.projectType==="Systematic review";
@@ -242,40 +242,40 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
    if(d.sectionId!==s.id)return fail("Selected literature draft belongs to a different section.");
    const citations=d.citations.map(c=>({...c,...(systematic?{sourceScope:s.id}:{})})),evidenceLinks=d.spans.map(span=>({sentenceId:span.sentenceId,start:span.start,end:span.end,claimId:span.claimId,claimDigest:span.claimDigest,claimProposalId:span.claimProposalId,citationLabels:span.citationLabels,directEvidence:span.directEvidence.map(safeEvidence),contextEvidence:span.contextEvidence.map(e=>({relationship:e.relationship,binding:safeEvidence(e.binding)}))}));
    exactReviewText?.set(s.id,d.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations,...(d.localWriterProvenance?{localWriterProvenance:d.localWriterProvenance}:{}),numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Literature",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations,evidenceLinks,limitations:d.limitations,...(d.localWriterProvenance?{localWriterProvenance:d.localWriterProvenance}:{}),numericEvidence:deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,spans:literatureNumericSpans(d)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped literature citations\n\n`+d.citations.map(c=>`- ${md("["+c.label+"]")} ${md(c.authors.join(", "))} (${c.year??"year unavailable"}). ${md(c.title)}. ${md(c.venue)}. DOI: ${md(c.doi)}`).join("\n")+"\n\n");
   }else if((selection.kind==="Methods"||selection.kind==="Results")&&selection.draftId.startsWith("sysdraft-")){
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("systematic",selection.draftId,selection.draftDigest,()=>resolvePublicationSystematicDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp));
    if(!systematic||d.assembly.sectionId!==s.id||d.assembly.kind!==selection.kind)return fail("Selected systematic draft belongs to another section.");
    const citations=d.assembly.citations.map(c=>({...c,sourceScope:s.id}));
    exactReviewText?.set(s.id,d.assembly.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations,evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:systematicNumericSpans(d)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations,evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:systematicNumericSpans(d)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`+(citations.length?"### Section-scoped literature citations\n\n"+formatCitations(citations)+"\n\n":""));
   }else if((selection.kind==="Methods"||selection.kind==="Results")&&selection.draftId.startsWith("qualdraft-")){
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("qualitative",selection.draftId,selection.draftDigest,()=>resolvePublicationQualitativeDraft(ctx,tx,selection.draftId,selection.draftDigest));
    if(d.assembly.sectionId!==s.id||d.assembly.kind!==selection.kind)return fail("Selected qualitative draft belongs to another section.");
    exactReviewText?.set(s.id,d.assembly.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,draftDigest)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:selection.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,draftDigest)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`);
   }else if(selection.kind==="Methods"){
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("methods",selection.draftId,selection.draftDigest,()=>resolvePublicationMethodsDraft(ctx,tx,selection.draftId,selection.draftDigest));
    if(d.assembly.sectionId!==s.id)return fail("Selected Methods draft belongs to a different section.");
    exactReviewText?.set(s.id,d.assembly.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Methods",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,draftDigest)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Methods",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:[],evidenceLinks:[d.assembly.links],limitations:d.assembly.limitations,numericEvidence:deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:reportedNumericSpan(d.assembly.text,d.id,draftDigest)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`);
   }else if(["Discussion","Conclusion","Abstract"].includes(selection.kind)){
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("synthesis",selection.draftId,selection.draftDigest,()=>resolvePublicationSynthesisDraft(ctx,tx,selection.draftId,selection.draftDigest,timestamp));
    if(d.sectionId!==s.id||d.kind!==selection.kind)return fail("Selected downstream draft belongs to a different section.");
    const exactLinks=d.assembly.blocks.map(({exactText:_,...link})=>link);
    exactReviewText?.set(s.id,d.assembly.text);
-   sections.push({...(d.localDiscussionWriter?{localDiscussionWriter:d.localDiscussionWriter}:{}),...(d.localDownstreamWriter?{localDownstreamWriter:d.localDownstreamWriter}:{}),sectionId:s.id,title:s.title,order:s.order,kind:d.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:d.assembly.basis.flatMap(b=>b.citations.map(c=>systematic?{...(c as object),sourceScope:b.sectionId}:c)),evidenceLinks:[...exactLinks,...d.assembly.basis],limitations:d.assembly.limitations,numericEvidence:[version,transitiveVersion].includes(algorithmVersion)?await assembleTransitiveLedger(d.id,draftDigest,d.createdAt,d.authorChoice,d.assembly):deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:downstreamNumericSpans(d.assembly)})});
+   sections.push({...(d.localDiscussionWriter?{localDiscussionWriter:d.localDiscussionWriter}:{}),...(d.localDownstreamWriter?{localDownstreamWriter:d.localDownstreamWriter}:{}),sectionId:s.id,title:s.title,order:s.order,kind:d.kind,draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.assembly.text),wordCount:wordCount(d.assembly.text),citations:d.assembly.basis.flatMap(b=>b.citations.map(c=>systematic?{...(c as object),sourceScope:b.sectionId}:c)),evidenceLinks:[...exactLinks,...d.assembly.basis],limitations:d.assembly.limitations,numericEvidence:[version,reportedUnitsVersion,transitiveVersion].includes(algorithmVersion)?await assembleTransitiveLedger(d.id,draftDigest,d.createdAt,d.authorChoice,d.assembly):deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.assembly.text,spans:downstreamNumericSpans(d.assembly)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.assembly.text)}\n\n`+(systematic?"### Transitive source-scoped citations (labels refer to the named source)\n\n"+formatCitations(d.assembly.basis.flatMap(b=>b.citations.map(c=>({...c as object,sourceScope:b.sectionId}))))+"\n\n":""));
   }else{
    const {draft:d,draftDigest,reviewDigest}=await loadReviewed("results",selection.draftId,selection.draftDigest,()=>resolvePublicationResultDraft(ctx,tx,selection.draftId,selection.draftDigest));
    if(d.sectionId!==s.id)return fail("Selected Results draft belongs to a different section.");
    const evidenceLinks=d.links.map(l=>({label:l.label,approvalId:l.approvalId,approvalDigest:l.approvalDigest,analysisId:l.analysisId,wordingDigest:l.wordingDigest,datasetHash:l.datasetHash,planHash:l.planHash,resultHash:l.resultHash,algorithmVersion:l.algorithmVersion,dataKind:l.dataKind,rawReplicateDigest:l.rawReplicateDigest,rawReplicateCount:l.rawReplicateCount,start:l.start,end:l.end,sentenceSpans:l.sentenceSpans.map(s=>({sentenceId:s.sentenceId,start:s.start,end:s.end,analysisId:s.analysisId,resultHash:s.resultHash}))}));
    exactReviewText?.set(s.id,d.text);
-   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations,numericEvidence:deriveNumericEvidence({draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:algorithmVersion===version?5:[transitiveVersion,fieldVersion].includes(algorithmVersion)?3:algorithmVersion===comparisonVersion?2:undefined,spans:resultNumericSpans(d,algorithmVersion===version?5:[transitiveVersion,fieldVersion].includes(algorithmVersion)?3:algorithmVersion===comparisonVersion?2:undefined)})});
+   sections.push({sectionId:s.id,title:s.title,order:s.order,kind:"Results",draftId:d.id,draftDigest,reviewDigest,textSha256:sha(d.text),wordCount:wordCount(d.text),citations:[],evidenceLinks,limitations:d.limitations,numericEvidence:deriveNumericEvidence({coverageAudit:algorithmVersion===version,draftId:d.id,draftDigest,createdAt:d.createdAt,text:d.text,fieldVersion:[version,reportedUnitsVersion].includes(algorithmVersion)?5:[transitiveVersion,fieldVersion].includes(algorithmVersion)?3:algorithmVersion===comparisonVersion?2:undefined,spans:resultNumericSpans(d,[version,reportedUnitsVersion].includes(algorithmVersion)?5:[transitiveVersion,fieldVersion].includes(algorithmVersion)?3:algorithmVersion===comparisonVersion?2:undefined)})});
    markdownSections.push(`## ${md(s.title)}\n\n${md(d.text)}\n\n### Section-scoped analysis evidence (not literature citations)\n\n`+d.links.map(l=>`- ${md("["+l.label+"]")} ${md(l.wording.method)} · ${md(l.dataKind)} · exact result SHA-256: ${l.resultHash} · algorithm: ${md(l.algorithmVersion)}`).join("\n")+"\n\n");
   }
  }
@@ -288,7 +288,7 @@ async function buildPackage(ctx:Context,tx:WorkflowTransaction,p:ProjectState,se
   for(const audit of reporting.sections){const selected=selectedScopes.get(audit.sectionId!)!;for(const ref of audit.citations){if(!selected.citations.some((x:any)=>(x.sourceScope??selected.sectionId)===ref.scope&&x.label===ref.label&&x.sourceId===ref.sourceId&&x.sourceCheckId===ref.sourceCheckId&&x.doi===ref.doi))return fail("Systematic citation audit does not match exact selected section/source scope.");}}
  }
  const selectedIds=new Set(sections.map(s=>s.sectionId)),coverage=[...p.sections].sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id)).map(s=>({sectionId:s.id,title:s.title,order:s.order,status:selectedIds.has(s.id)?"Current reviewed draft selected":"Missing selected current reviewed draft"}));
- const blockers:Blocker[]=[...(sections.some(s=>s.numericEvidence.unresolved>0)?[{key:"numeric-context",status:"Needs review" as const,detail:"Some exact numeric wording remains researcher-reported, transitive, or unclassified; inspect per-section numeric evidence before final use.",action:"Assess the exact context, measure, unit and original receipt. No automated scientific verification."}]:[]),{key:"final-publication",status:"Hold",detail:"Final manuscript, author/ethics, outlet compliance and publication approval have not been independently established.",action:"Review all requirements and obtain explicit final human approval outside this draft-only package."}];
+ const blockers:Blocker[]=[...(sections.some(s=>s.numericEvidence.unresolved>0||(s.numericEvidence.coverageAudit?.issueCount??0)>0)?[{key:"numeric-context",status:"Needs review" as const,detail:"Some exact numeric wording remains researcher-reported, transitive, or unclassified; inspect per-section numeric evidence before final use.",action:"Assess the exact context, measure, unit and original receipt. No automated scientific verification."}]:[]),{key:"final-publication",status:"Hold",detail:"Final manuscript, author/ethics, outlet compliance and publication approval have not been independently established.",action:"Review all requirements and obtain explicit final human approval outside this draft-only package."}];
  for(const c of coverage.filter(c=>!selectedIds.has(c.sectionId)))blockers.push({key:"missing-section-"+c.sectionId,status:"Hold",detail:c.title+" has no selected current reviewed draft.",action:"Prepare, review and select the latest evidence-grounded draft."});
  const totalWords=sections.reduce((sum,s)=>sum+s.wordCount,0),abstract=sections.find(s=>normalize(s.title)==="abstract")?.wordCount??null;
  if(!profile)blockers.push({key:"outlet-missing",status:"Hold",detail:"No manually reviewed outlet profile selected.",action:"Record actual official guideline source URL/date and author-reviewed requirements."});
@@ -318,7 +318,7 @@ type Package={id:string;projectId:string;actorUid:string;actorEmail:string;selec
 function readPackage(ctx:Context,raw:unknown,id:string){
  if(!obj(raw)||raw.immutable!==true||!obj(raw.package)||raw.packageDigest!==digest(raw.package))return fail("Immutable review package missing or corrupted.");
  const p=raw.package as unknown as Package;
- if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||![version,transitiveVersion,fieldVersion,comparisonVersion,legacyVersion].includes(p.algorithmVersion)||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
+ if(p.id!==id||p.projectId!==ctx.projectId||p.actorUid!==ctx.actor.uid||p.actorEmail!==ctx.actor.email||![version,reportedUnitsVersion,transitiveVersion,fieldVersion,comparisonVersion,legacyVersion].includes(p.algorithmVersion)||p.state!=="Draft review package"||p.manifest.publicationReady!==false||p.manifestSha256!==sha(manifestJson(p.manifest))||p.manuscriptSha256!==sha(p.markdown)||p.manifest.manuscriptSha256!==p.manuscriptSha256)return fail("Review package provenance or exact file hash invalid.");
  return p;
 }
 async function validatePackageCurrent(ctx:Context,tx:WorkflowTransaction,p:ProjectState,pkg:Package,timestamp:string,exactReviewText?:Map<string,string>){
