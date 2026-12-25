@@ -1,3 +1,4 @@
+import {localProposalIdentity} from "./governedLocalProposalRecovery";
 import {createHash} from "node:crypto";
 import type {ProjectState} from "../types";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
@@ -86,7 +87,7 @@ async function criticSource(c:Ctx,t:WorkflowTransaction,sectionId:string){
 }
 export async function generateEditorialCritic(c:Ctx,b:unknown,makeGateway:()=>Promise<AiGateway>){
  if(!exact(b,["sectionId","draftDigest","reviewDigest","requestKey","expectedVersion","expectedRevision","confirmedLocalProcessing"])||!key(b.sectionId)||!hash(b.draftDigest)||!hash(b.reviewDigest)||typeof b.requestKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestKey)||b.confirmedLocalProcessing!==true)return fail("Exact reviewed source and explicit local-only processing consent required.","INVALID_OPERATION_REQUEST");
- const id="critic-"+digest({projectId:c.projectId,actorUid:c.actor.uid,key:b.requestKey}).slice(0,48),base=criticPath(c,id);
+ const {id,base}=localProposalIdentity(c,"editorial",String(b.requestKey));
  const snapshot=await store(c).transaction(async t=>{
   const s=await criticSource(c,t,String(b.sectionId));if(s.binding.draftDigest!==b.draftDigest||s.binding.reviewDigest!==b.reviewDigest||s.projectVersion!==b.expectedVersion||s.projectRevision!==b.expectedRevision)return fail("Reviewed section or project version changed; reload.");
   if(await t.get(base)!==null||await t.get(base+"/decisions/claim")!==null)return fail("Already claimed; recover exact receipt. No automatic retry.","OPERATION_IDENTITY_CONFLICT");

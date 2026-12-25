@@ -224,6 +224,13 @@ try{
  const proofManifest=JSON.parse(readFileSync(join(process.env.TEHQIQ_UAT_OUTPUT||"/tmp/ilmora-uat-local","synthetic-review.json"),"utf8"));
  if(digestWorkflowPayload(proofManifest.selectedSections.find((x:any)=>x.kind==="Literature").localWriterProvenance)!==digestWorkflowPayload(dp))throw Error("Downloaded review manifest AI provenance mismatch.");
  console.log("Actual Admin independently verified exact accepted writer single-use receipt, immutable prior and new reviewed draft, model/prompt/usage and downloaded package provenance.");
+ const cancelKey="uat-cancel-delayed-writer",cancelId="writer-"+digestWorkflowPayload({projectId:"uat-owner-project",actorUid:owner.uid,key:cancelKey}).slice(0,48),cancelBase=writer.ref.parent.doc(cancelId),cancel=(await cancelBase.collection("decisions").doc("claim").get()).data()!;
+ const {claimDigest:cancelDigest,immutable:cancelImmutable,...cancelRecord}=cancel;
+ if(cancelImmutable!==true||cancelDigest!==digestWorkflowPayload(cancelRecord)||cancelRecord.requestKeyDigest!==digestWorkflowPayload(cancelKey)||cancelRecord.id!==cancelId||cancelRecord.state!=="Canceled before dispatch"||(await cancelBase.get()).exists)throw Error("Exact canceled-before-dispatch claim or no terminal requirement failed.");
+ const cancelAudits=(await db.collection("projects/uat-owner-project/trustedOperationAudits").get()).docs.map(x=>x.data()).filter(x=>x.action==="LOCAL_REQUEST_CANCELED_BEFORE_DISPATCH");
+ if(cancelAudits.length!==1||cancelAudits[0].actor.uid!==owner.uid||cancelAudits[0].publicationReady!==false)throw Error("Exact immutable cancellation audit missing.");
+ console.log("Actual Admin verified canceled-before-dispatch tombstone prevented late generation, no terminal proposal or new inference, attributable audit.");
+
  console.log("Actual Admin verified exact approved-claim arrangement, literal citation/claim span provenance and separate human disposition.");
  const critics=await db.collectionGroup("editorialCritics").get();if(critics.size!==2)throw Error("Expected exactly one successful and one unavailable priority receipt.");
  const readyCritic=critics.docs.find(d=>d.data().record.state==="Proposed")!,failedCritic=critics.docs.find(d=>d.data().record.state==="Failed")!,cr=readyCritic.data(),cRecord=cr.record,cf=failedCritic.data(),cReview=(await readyCritic.ref.collection("decisions").doc("review").get()).data()!;

@@ -48,6 +48,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/review":["PACKAGE_REVIEWED","ReviewPackage"],
  "publication/specialist-assign":["SPECIALIST_ASSIGNED","ReviewAssignment"],
  "publication/specialist-reviewer-submit":["SPECIALIST_REVIEW_RECORDED","SpecialistReview"],
+ "local-proposal-recovery":["LOCAL_REQUEST_CANCELED_BEFORE_DISPATCH","LocalProposalRequest"],
  "publication/specialist-model-decide":["AI_ARTIFACT_DISPOSITIONED","SpecialistPriorityProposal"],
  "publication/editorial-critic-decide":["AI_ARTIFACT_DISPOSITIONED","EditorialPriorityProposal"],
  "publication/editorial-propose":["EDITORIAL_PROPOSAL_RECORDED","EditorialProposal"],
@@ -67,7 +68,7 @@ const routes:Record<string,[string,string,boolean?]>={
  "publication/formats":["EXPORT_RECORDED","ReviewExportJob"],
 };
 export function governedAuditScope(projectId:string,actor:{uid:string;email:string|null;role:ProjectRole},route:string,body:unknown):AuditScope|undefined{
- const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec||name==="manuscript/draft"&&!(body&&typeof body==="object"&&Object.hasOwn(body,"writerProposalId")))return;
+ const name=route.replace(/^\/api\/projects\/[^/]+\//,"");const spec=routes[name];if(!spec||name==="local-proposal-recovery"&&!(body&&typeof body==="object"&&(body as any).action==="abandon-unclaimed")||name==="manuscript/draft"&&!(body&&typeof body==="object"&&Object.hasOwn(body,"writerProposalId")))return;
  if(!actor.email)throw Error("Authenticated attributable audit actor required.");
  // Entity ID is accepted ONLY for grouping a successful server-validated export;
  // actual before/after authoritative reads and result receipt are hashed.

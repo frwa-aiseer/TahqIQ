@@ -1,3 +1,4 @@
+import {localProposalIdentity} from "./governedLocalProposalRecovery";
 import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinctLiteratureReview} from "../lib/optionalLiteratureReview";
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
@@ -1037,7 +1038,7 @@ async function currentWriterAssembly(ctx:Context,tx:WorkflowTransaction,snapshot
 }
 export async function generateLocalWriter(ctx:Context,body:unknown,makeGateway:()=>Promise<AiGateway>){
  if(!exact(body,["sectionId","claimIds","requestKey","confirmedLocalProcessing","expectedVersion","expectedRevision"])||!boundedId(body.sectionId)||!Array.isArray(body.claimIds)||body.claimIds.length<2||body.claimIds.length>6||body.claimIds.some(c=>typeof c!=="string"||!actualClaimPattern.test(c))||new Set(body.claimIds).size!==body.claimIds.length||typeof body.requestKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(body.requestKey)||body.confirmedLocalProcessing!==true||!revisions(body))return error("Select 2–6 distinct exact approved literature claims, current saved version and explicit Public local-only consent.","INVALID_OPERATION_REQUEST");
- const id="writer-"+digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,key:body.requestKey}).slice(0,48),base=localWriterPath(ctx,id);
+ const {id,base}=localProposalIdentity(ctx,"writer",String(body.requestKey));
  const {snapshot,allowed}=await requireStore(ctx).transaction(async tx=>{
   const s=await localWriterInput(ctx,tx,String(body.sectionId),body.claimIds as string[],new Date().toISOString());requireVersion(s.project,body);
   if(await tx.get(base)!==null||await tx.get(base+"/decisions/claim")!==null)return error("Request key already claimed; inspect known receipt, no automatic model retry.","OPERATION_IDENTITY_CONFLICT");

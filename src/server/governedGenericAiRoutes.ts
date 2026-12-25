@@ -1,3 +1,4 @@
+import {localProposalIdentity} from "./governedLocalProposalRecovery";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type WorkflowTransaction,type AtomicWorkflowStore,type WorkflowActorContext} from "./durableWorkflowOrchestrator";
 import {gatewayBinding,exactGatewayOutput,prepareAiDisposition,parseAiDisposition,dispositionPath,type AiDispositionRecord,type AiReceiptBinding} from "./governedAiDisposition";
 import {AiGatewayError,type AiGateway,type AiGatewayAttempt} from "./aiGateway";
@@ -63,7 +64,7 @@ export function assertGenericConsent(p:Record<string,any>,attempt:AiGatewayAttem
 }
 export async function generateGenericProposal(c:Ctx,b:unknown,makeGateway:()=>Promise<AiGateway>){
  if(!exact(b,["kind","requestKey","expectedVersion","expectedRevision","confirmedLocalProcessing"])||b.confirmedLocalProcessing!==true||typeof b.requestKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestKey))return fail("Exact saved version and explicit local processing confirmation required.","INVALID_OPERATION_REQUEST");
- const kind=kindOf(b.kind),id="generic-"+digest({projectId:c.projectId,actor:c.actor.uid,kind,key:b.requestKey}).slice(0,48),base=path(c,id);
+ const kind=kindOf(b.kind),{id,base}=localProposalIdentity(c,kind,String(b.requestKey));
  const prepared=await store(c).transaction(async t=>{
   const p=await project(c,t);checkVersion(p,b);
   const prior=await t.get(base),claim=await t.get(base+"/decisions/claim");

@@ -853,8 +853,50 @@ with sync_playwright() as pw:
         before=api(a,OWNER,"publication/sections",{})["sections"]
         local=writer_panel.get_by_role("region",name="Local evidence-bound writing proposal")
         expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
-        local.get_by_label("I authorize local-only processing",exact=False).check();local.get_by_role("button",name="Request evidence-bound arrangement").click()
+        # Actual server dispatch succeeds, but the browser loses that exact response.
+        # The opaque request key was persisted BEFORE dispatch, not inferred from output.
+        lost_writer=[]
+        writer_url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/manuscript/local-writer-generate$")
+        def lose_writer_response(route):
+            body=route.request.post_data_json
+            actual=route.fetch()
+            assert actual.status==200 and actual.json()["status"]=="proposed"
+            lost_writer.append({"request":body,"responseId":actual.json()["id"],"proposalDigest":actual.json()["proposalDigest"]})
+            route.abort()
+        a.route(writer_url,lose_writer_response)
+        try:
+            local.get_by_label("I authorize local-only processing",exact=False).check();local.get_by_role("button",name="Request evidence-bound arrangement").click()
+            expect(local.get_by_role("alert")).to_be_visible(timeout=30000)
+            assert len(lost_writer)==1
+        finally:a.unroute(writer_url,lose_writer_response)
+        saved_key=lost_writer[0]["request"]["requestKey"]
+        expect(local.get_by_text(saved_key,exact=True)).to_be_visible()
+        expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
+        # Reload the actual authenticated browser, recover the previous reviewed draft and
+        # explicit parent revision, then check the saved request instead of calling a model.
+        a.goto(BASE+"/#step-1",wait_until="domcontentloaded");a.reload(wait_until="domcontentloaded");open_project(a,"UAT Owner Synthetic Research");a.goto(BASE+"/#step-4",wait_until="domcontentloaded")
+        writer_panel=a.get_by_role("region",name="Governed manuscript drafting")
+        writer_panel.get_by_label("Recover draft ID").fill(oldld["draft"]["id"]);writer_panel.get_by_role("button",name="Inspect saved draft").click()
+        expect(writer_panel.get_by_role("button",name="Create separate revision")).to_be_visible(timeout=30000)
+        writer_panel.get_by_role("button",name="Create separate revision").click()
+        local=writer_panel.get_by_role("region",name="Local evidence-bound writing proposal")
+        expect(local.get_by_text(saved_key,exact=True)).to_be_visible(timeout=30000)
+        expect(local.get_by_role("button",name="Request evidence-bound arrangement")).to_be_disabled()
+        local.get_by_role("button",name="Check saved local request").click()
         expect(local.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
+        recovered=api(a,OWNER,"local-proposal-recovery",{"domain":"writer","requestKey":saved_key,"action":"inspect"})
+        assert recovered["id"]==lost_writer[0]["responseId"] and recovered["proposalDigest"]==lost_writer[0]["proposalDigest"] and recovered["state"]=="Proposed" and recovered["providerCalls"]==0
+        api(b,OWNER,"local-proposal-recovery",{"domain":"writer","requestKey":saved_key,"action":"inspect"},403)
+        api(a,OWNER,"manuscript/local-writer-generate",lost_writer[0]["request"],409)
+        # Atomic abandon wins over a delayed new request without a provider invocation.
+        cancel_key="uat-cancel-delayed-writer"
+        cancel_req={"domain":"writer","requestKey":cancel_key,"action":"inspect"}
+        assert api(a,OWNER,"local-proposal-recovery",cancel_req)["state"]=="Not claimed"
+        canceled=api(a,OWNER,"local-proposal-recovery",{**cancel_req,"action":"abandon-unclaimed"})
+        assert canceled["state"]=="Canceled before dispatch" and canceled["providerCalls"]==0
+        api(a,OWNER,"manuscript/local-writer-generate",{**lost_writer[0]["request"],"requestKey":cancel_key},409)
+        assert api(a,OWNER,"local-proposal-recovery",cancel_req)["claimDigest"]==canceled["claimDigest"]
+        check("actual lost writer response survives reload, exact terminal recovery and no replay, delayed canceled request blocked",True)
         writer_id=local.get_by_label("Recover writing proposal ID").input_value();proposal=api(a,OWNER,"manuscript/local-writer-inspect",{"id":writer_id});asa=proposal["assembly"];assert proposal["current"] and set(asa["claimIds"])=={claim,numclaim} and all(asa["text"][sp["start"]:sp["end"]]==sp["text"] and sp["citationLabels"] and sp["directEvidence"] for sp in asa["spans"]) and "exactPassage" not in json.dumps(asa)
         assert "The experiment concerns crop irrigation." in asa["text"] and "The synthetic fixture recorded 12 plot labels." in asa["text"]
         writer_request={"draftKey":"uat-writer-unaccepted","sectionId":"sec-2","claimIds":asa["claimIds"],"parentDraftId":oldld["draft"]["id"],"confirmedExactAssembly":True,"writerProposalId":writer_id,"writerProposalDigest":proposal["proposalDigest"],**version(a)}
@@ -981,6 +1023,7 @@ with sync_playwright() as pw:
         candidate=ed.get_by_label("Editorial candidate (spacing and line wrapping only)");expect(candidate).to_be_visible(timeout=30000);original_copy=candidate.input_value()
         priority=ed.get_by_role("region",name="Local model checklist priority");expect(priority).to_be_visible()
         priority.get_by_label("I authorize local-only processing",exact=False).check();priority.get_by_role("button",name="Request model priority").click();expect(priority.get_by_text("Needs human disposition",exact=False)).to_be_visible(timeout=30000)
+        priority.get_by_role("button",name="Check saved local request").click();expect(priority.get_by_text("Exact terminal receipt found",exact=False)).to_be_visible(timeout=30000)
         cid=priority.get_by_label("Recover model priority ID").input_value();cr=api(a,OWNER,"publication/editorial-critic-inspect",{"id":cid});assert cr["state"]=="Proposed" and cr["scientificApproval"] is False and cr["sourceMutation"] is False and cr["candidate"]["priorityCheckIds"]
         api(b,OWNER,"publication/editorial-critic-inspect",{"id":cid},403)
         api(a,OWNER,"publication/editorial-critic-decide",{"id":cid,"proposalDigest":"0"*64,"decision":"Accepted","confirmedPriorityOnly":True,"rationale":"Synthetic priority only verified."},403)
@@ -1170,6 +1213,7 @@ with sync_playwright() as pw:
         availability_panel.get_by_label("I authorize local-only processing",exact=False).check()
         availability_panel.get_by_role("button",name="Generate local specialist priorities").click()
         expect(availability_panel.get_by_text("AI suggested — needs researcher review",exact=True)).to_be_visible(timeout=30000)
+        availability_panel.get_by_role("button",name="Check saved local request").click();expect(availability_panel.get_by_text("Exact terminal receipt found",exact=False)).to_be_visible(timeout=30000)
         spid=availability_panel.get_by_label("Recover specialist proposal ID").input_value()
         sp=api(a,OWNER,"publication/specialist-model-inspect",{"id":spid})
         assert len(sp["checks"])==6 and sp["candidate"]["priorityCheckIds"] and all(q["severity"]=="Recommendation" and q["provenanceDigests"] for q in sp["checks"]) and not sp["scientificApproval"]
@@ -2335,6 +2379,13 @@ with sync_playwright() as pw:
         intake.get_by_label("I confirm local processing of the exact saved Public project inputs.").check()
         expect(intake.get_by_role("button",name="Generate local intake proposal")).to_be_enabled(timeout=30000)
         failed_ui(b,intake,intake.get_by_role("button",name="Generate local intake proposal"),"ai-proposals/generate",500)
+        expect(intake.get_by_role("button",name="Generate local intake proposal")).to_be_disabled()
+        intake.get_by_role("button",name="Check saved local request").click()
+        expect(intake.get_by_text("Not claimed.",exact=False)).to_be_visible(timeout=30000)
+        intake.get_by_role("button",name="Cancel unclaimed request").click()
+        expect(intake.get_by_text("Canceled before dispatch.",exact=False)).to_be_visible(timeout=30000)
+        intake.get_by_role("button",name="Clear terminal request for a different proposal").click()
+        intake.get_by_label("I confirm local processing",exact=False).check()
         intake.get_by_role("button",name="Generate local intake proposal").click()
         expect(intake.get_by_label("Planning summary")).to_have_value("Synthetic planning topic",timeout=30000)
         intake_id=intake.get_by_label("Recover intake proposal ID").input_value()

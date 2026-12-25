@@ -1,3 +1,4 @@
+import {recoverLocalProposal} from "./src/server/governedLocalProposalRecovery";
 import {generateSpecialistModel,inspectSpecialistModel,decideSpecialistModel,assertSpecialistModelConsent} from "./src/server/governedSpecialistModelRoutes";
 import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy,generateEditorialCritic,inspectEditorialCritic,decideEditorialCritic,assertEditorialModelConsent} from "./src/server/governedEditorialRoutes";
 import {productionReadiness,configuredFirebaseProjectId,assertAdminProjectScope,isPublicClientAssetPath} from "./src/server/productionReadiness";
@@ -116,7 +117,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     });
   });
   if(fixtures)app.use("/api",(req,res,next)=>{
-    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|empirical(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|operational-readiness$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
+    const localAllowed=/^\/projects\/[a-zA-Z0-9_-]+\/(?:agents\/literature-retrieval(?:\/|$)|analysis(?:\/|$)|empirical(?:\/|$)|qualitative(?:\/|$)|systematic-review(?:\/|$)|manuscript(?:\/|$)|publication(?:\/|$)|private-files(?:\/|$)|legacy-files(?:\/|$)|membership\/role$|trusted-audit$|document-ingestion$|trusted-integrity$|transitions$|audit-events$|ai-ledger\/inspect$|agent-runtime\/inspect$|local-proposal-recovery$|operational-readiness$|ai-proposals\/(?:generate|inspect|decide)$|agents\/search-strategy$)/.test(req.path)||req.path==="/health";
     if(!localAllowed)return res.status(409).json({status:"failed",error:"Non-fixture API disabled in isolated UAT."});
     next();
   });
@@ -302,6 +303,10 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   app.post("/api/gemini/draft-section", protectedProjectRoute(PROJECT_WRITER_ROLES, 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Use the governed exact-claim draft workflow. Client content and approval flags are not accepted."}));
   app.post("/api/gemini/peer-review", protectedProjectRoute([...PROJECT_WRITER_ROLES,"Reviewer"], 5 * 1024 * 1024), (_req,res)=>res.status(409).json({status:"failed",error:"Freeform peer review is disabled pending governed critique and exact draft provenance."}));
   app.post("/api/gemini/methodology-proposal", protectedProjectRoute(PROJECT_WRITER_ROLES, 512 * 1024),(_req,res)=>res.status(409).json({status:"failed",error:"Use exact saved local methodology proposal and separate human adoption workflow."}));
+  app.post("/api/projects/:projectId/local-proposal-recovery",protectedProjectRoute(["Owner"],16*1024,true),async(request,res)=>{
+    const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};
+    try{res.json(await recoverLocalProposal(ctx,req.body));}catch(error){if(error instanceof WorkflowOrchestrationError)return respondWorkflowOrchestrationError(res,error);res.status(500).json({status:"failed",error:"Local proposal recovery failed safely."});}
+  });
   for(const name of ["generate","inspect","decide"]){
     app.post("/api/projects/:projectId/ai-proposals/"+name,protectedProjectRoute(["Owner"],64*1024,true),async(request,res)=>{
       const req=request as AuthenticatedProjectRequest,auth=req.projectAuth!,db=(auth.projectRef as any).firestore,ctx={projectId:auth.projectId,actor:{uid:auth.actor.uid,email:auth.actor.email,role:auth.role},store:workflowStoreFor(db,auth,req)};

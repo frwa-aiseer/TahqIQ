@@ -1,3 +1,4 @@
+import {localProposalIdentity} from "./governedLocalProposalRecovery";
 import type {ProjectState} from "../types";
 import {digestWorkflowPayload as digest,WorkflowOrchestrationError,type AtomicWorkflowStore,type WorkflowActorContext,type WorkflowTransaction} from "./durableWorkflowOrchestrator";
 import {assertTrustedBootstrap,validateTrustedTransitionIntegrity} from "./trustedTransitions";
@@ -42,7 +43,7 @@ async function specialistSource(c:Ctx,t:WorkflowTransaction,packageId:string,pac
 }
 export async function generateSpecialistModel(c:Ctx,b:unknown,makeGateway:()=>Promise<AiGateway>){
  if(!exact(b,["packageId","packageDigest","requestKey","expectedVersion","expectedRevision","confirmedLocalProcessing"])||!key(b.packageId)||!hash(b.packageDigest)||typeof b.requestKey!=="string"||! /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestKey)||b.confirmedLocalProcessing!==true)return fail("Exact reviewed source and explicit local-only processing consent required.","INVALID_OPERATION_REQUEST");
- const id="specialistmodel-"+digest({projectId:c.projectId,actorUid:c.actor.uid,key:b.requestKey}).slice(0,48),base=specialistPath(c,id);
+ const {id,base}=localProposalIdentity(c,"specialist",String(b.requestKey));
  const snapshot=await store(c).transaction(async t=>{
   const s=await specialistSource(c,t,String(b.packageId),String(b.packageDigest));if(s.binding.packageDigest!==b.packageDigest||s.binding.packageId!==b.packageId||s.projectVersion!==b.expectedVersion||s.projectRevision!==b.expectedRevision)return fail("Reviewed package or project version changed; reload.");
   if(await t.get(base)!==null||await t.get(base+"/decisions/claim")!==null)return fail("Already claimed; recover exact receipt. No automatic retry.","OPERATION_IDENTITY_CONFLICT");
