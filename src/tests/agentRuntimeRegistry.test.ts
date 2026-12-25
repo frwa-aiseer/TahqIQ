@@ -21,7 +21,7 @@ describe("complete registered agent runtime and planner inventory",()=>{
  it("has exactly all 21 named contracts, only eight bounded model route bindings and no implied provider availability",()=>{
   expect(byId.map(x=>x.id).sort()).toEqual(Object.keys(stageById).sort());
   expect(byId.filter(x=>x.modelContract).map(x=>x.id).sort()).toEqual(["research-intake","search-planning","methodology-design","qualitative-code-suggestion","qualitative-theme-suggestion","manuscript-editor","section-writer","peer-review"].sort());
-  expect(byId.filter(x=>x.status==="Scoped deterministic route").map(x=>x.id).sort()).toEqual(["literature-retrieval","screening","evidence-extraction","compliance","integrity-review"].sort());
+  expect(byId.filter(x=>x.status==="Scoped deterministic route").map(x=>x.id).sort()).toEqual(["literature-retrieval","screening","evidence-extraction","literature-synthesis","compliance","integrity-review"].sort());
   expect(byId.every(x=>x.proposalOnly&&x.scientificApproval===false&&x.automaticNextAgent===null&&Boolean(x.note))).toBe(true);
  });
  for(const contract of agentRegistry.list()){

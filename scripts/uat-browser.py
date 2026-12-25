@@ -2765,6 +2765,29 @@ with sync_playwright() as pw:
         ncp=api(b,newid,base+"/claim-propose",{"proposalKey":"uat-new-claim","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact source topic claim.","evidenceLinks":[{"evidenceId":neid,"relationship":"Supports","rationale":"Exact approved source passage"}],**version(b,newid)})
         ncd=api(b,newid,base+"/claim-decide",{"proposalId":ncp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic source topic claim separately reviewed.",**version(b,newid)})
         nclaim=ncd["disposition"]["claimId"]
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-9",wait_until="domcontentloaded")
+        sy=b.get_by_role("region",name="Reviewed literature synthesis checkpoint");expect(sy).to_be_visible(timeout=30000)
+        sy.get_by_label("Select reviewed synthesis claim "+nclaim,exact=False).check();sy.get_by_role("button",name="Load exact synthesis scope").click();expect(sy.get_by_text("Input SHA-256:",exact=False)).to_be_visible(timeout=30000)
+        syids={"claimIds":[nclaim]};sypre=api(b,newid,base+"/synthesis-preview",syids);assert sypre["run"] is None
+        syr={**syids,"expectedInputDigest":sypre["inputDigest"],"confirmedExactSynthesis":True,"rationale":"Exact synthetic reviewed claim relationship scope."}
+        api(a,newid,base+"/synthesis-prepare",syr,403);api(b,newid,base+"/synthesis-prepare",{**syr,"confirmedExactSynthesis":False},400)
+        sy.get_by_label("I confirm exact reviewed claim relationships",exact=False).check();sy.get_by_label("Synthesis checkpoint rationale").fill(syr["rationale"])
+        lost_synthesis=[];synthesis_url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/agents/literature-retrieval/synthesis-prepare$")
+        def lose_synthesis(route):
+            actual=route.fetch();assert actual.status==200 and actual.json()["run"]["state"]=="Completed"
+            lost_synthesis.append(actual.json());route.abort()
+        b.route(synthesis_url,lose_synthesis)
+        try:
+            sy.get_by_role("button",name="Prepare exact literature synthesis").click();expect(sy.get_by_role("alert")).to_be_visible(timeout=30000);assert len(lost_synthesis)==1
+        finally:b.unroute(synthesis_url,lose_synthesis)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-9",wait_until="domcontentloaded")
+        sy=b.get_by_role("region",name="Reviewed literature synthesis checkpoint");sy.get_by_label("Select reviewed synthesis claim "+nclaim,exact=False).check();sy.get_by_role("button",name="Load exact synthesis scope").click()
+        expect(sy.get_by_text("Synthesis checkpoint: Completed",exact=True)).to_be_visible(timeout=30000)
+        syread=api(b,newid,base+"/synthesis-preview",syids)["run"];assert syread==lost_synthesis[0]["run"] and syread["review"] is None and syread["output"]["themes"][0]["Supports"][0]["evidenceId"]==neid and syread["output"]["themes"][0]["Contradicts"]==[] and syread["output"]["scientificApproval"] is False and syread["output"]["providerCalls"]==0
+        assert api(b,newid,base+"/synthesis-prepare",syr)["replayed"]
+        sy.get_by_label("I separately reviewed exact relationship table",exact=False).check();sy.get_by_label("Synthesis review rationale").fill("Separate synthetic relationship table review, not scientific approval.");sy.get_by_role("button",name="Record synthesis review").click();expect(sy.get_by_text("Synthesis review recorded: Reviewed",exact=False)).to_be_visible(timeout=30000)
+        syrd=api(b,newid,base+"/synthesis-preview",syids)["run"];assert syrd["review"]["decision"]=="Reviewed" and syrd["review"]["scientificApproval"] is False
+        check("actual registered synthesis relationship table, lost response recovery/replay, independent owner review and no new claims",True)
         b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
         ng=b.get_by_role("region",name="Empirical gap and question review");ng.get_by_role("button",name="Load current reviewed empirical evidence").click();expect(ng.get_by_label("Empirical reviewed question")).to_be_visible(timeout=30000)
         ng.get_by_label("Empirical reviewed question").select_option(qid);ng.get_by_label("Select empirical evidence "+neid).check()

@@ -18,7 +18,7 @@ const table:Record<AgentId,Runtime>={
  "literature-retrieval":deterministic("agents/literature-retrieval","Exact approved plan; actual provider configuration required; separate disposition and import."),
  "screening":deterministic("agents/literature-retrieval/screening-prepare","Exact reviewed imported Public title cohort and separately owner-confirmed saved criteria; literal metadata-only proposals, no automatic decisions. Independent systematic screening unchanged."),
  "evidence-extraction":deterministic("agents/literature-retrieval/extraction-prepare","Verified imported sources, lawful indexed exact chunks and owner-confirmed question/literal criteria, whole-passage candidate extraction only. Human relevance and evidence approval separate."),
- "literature-synthesis":manual("Reviewed exact claim and systematic manuscript drafting exist; autonomous evidence synthesis unavailable."),
+ "literature-synthesis":deterministic("agents/literature-retrieval/synthesis-prepare","Current exact human-approved claim/evidence relationship table; separately reviewed, no independent scientific inference or claim mutation."),
  "contradiction-detection":manual("Explicit researcher conflict disposition exists; no automatic truth adjudication."),
  "research-gap":manual("Human systematic research-gap recording exists; no novel finding inferred."),
  "question-hypothesis":manual("Human approved question workflow exists; no autonomous hypothesis proposal."),

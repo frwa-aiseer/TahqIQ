@@ -939,6 +939,77 @@ async function approvedDraftClaim(ctx:Context,tx:WorkflowTransaction,project:Pro
  if(/https?:\/\/|\b10\.\d{4,9}\//i.test(claim.claimText)||/\[\s*(?:S?\d+\s*(?:[,;–-]\s*S?\d+\s*)*)\]/i.test(claim.claimText))return error("Claim already contains an embedded URL, DOI or numbered citation; revise as plain exact claim wording.");
  return {claim,p,direct,context:p.links.filter(l=>l.relationship!=="Supports").map(l=>({relationship:l.relationship,binding:l.binding}))};
 }
+// R51a: registered synthesis describes the exact owner-reviewed evidence graph.
+const synthesisArtifacts=[{key:"reviewedEvidenceRecords",state:"Researcher Approved",source:"TehqIQ Workflow"}] as const;
+function synthesisIds(b:Record<string,unknown>){
+ if(!Array.isArray(b.claimIds)||b.claimIds.length<1||b.claimIds.length>8||b.claimIds.some(id=>typeof id!=="string"||!actualClaimPattern.test(id))||new Set(b.claimIds).size!==b.claimIds.length)return error("Select 1–8 distinct exact reviewed claim IDs.","INVALID_OPERATION_REQUEST");
+ return [...b.claimIds as string[]].sort();
+}
+async function literatureSynthesisInputs(ctx:Context,tx:WorkflowTransaction,ids:string[],now:string){
+ const project=await draftingProject(ctx,tx);
+ if(project.dataSensitivity!=="Public")return error("Public reviewed evidence scope required.");
+ const rows=[];
+ for(const id of ids){
+  const claim=project.claims?.find(c=>c.id===id);
+  if(!claim)return error("Exact approved claim unavailable.");
+  const c=await approvedDraftClaim(ctx,tx,project,id,claim.manuscriptSection,now);
+  rows.push({claimId:id,claimText:c.claim.claimText,claimDigest:digest(c.claim),claimProposalId:c.p.proposalId,claimProposalDigest:digest(c.p),section:c.claim.manuscriptSection,relationships:c.p.links.map(l=>({relationship:l.relationship,rationale:l.rationale,binding:l.binding}))});
+ }
+ const scope={algorithm:"reviewed-evidence-relationship-table-v1",projectId:ctx.projectId,actorUid:ctx.actor.uid,projectType:project.projectType,claimIds:ids,rows};
+ if(Buffer.byteLength(JSON.stringify(scope),"utf8")>200000)return error("Selected reviewed evidence exceeds safe checkpoint size.");
+ return {project,scope,inputDigest:digest(scope)};
+}
+type LiteratureSynthesisInputs=Awaited<ReturnType<typeof literatureSynthesisInputs>>;
+function synthesisTable(p:LiteratureSynthesisInputs){
+ const rows=p.scope.rows.map(c=>({claimId:c.claimId,claimText:c.claimText,section:c.section,...Object.fromEntries(relationships.map(label=>[label,c.relationships.filter(l=>l.relationship===label).map(l=>({evidenceId:l.binding.evidenceId,sourceId:l.binding.sourceId,sourceTitle:l.binding.sourceTitle,documentHash:l.binding.documentHash,chunkHash:l.binding.chunkHash,sourceLocation:l.binding.sourceLocation,exactPassage:l.binding.exactPassage,rationale:l.rationale}))]))}));
+ return {themes:rows,evidenceIds:[...new Set(p.scope.rows.flatMap(c=>c.relationships.map(l=>l.binding.evidenceId)))].sort(),limitations:["Descriptive table of researcher-assigned claim relationships only, not independent scientific synthesis or truth assessment.","Known contradictions block current approved claims; empty contradiction cells do not establish absence of conflicting literature."],unresolvedQuestions:["Coverage and unselected or conflicting evidence require separate researcher assessment. No novel findings inferred."]};
+}
+const synthesisKey=(inputDigest:string)=>"literature-synthesis:"+inputDigest;
+const synthesisOperation=(ctx:Context,inputDigest:string)=>deriveWorkflowOperationId({projectId:ctx.projectId,actorUid:ctx.actor.uid,agentId:"literature-synthesis",idempotencyKey:synthesisKey(inputDigest)});
+async function readLiteratureSynthesis(ctx:Context,tx:WorkflowTransaction,p:LiteratureSynthesisInputs){
+ const operationId=synthesisOperation(ctx,p.inputDigest),raw=await tx.get(root(ctx.projectId)+"/runs/"+digest(operationId));if(raw===null)return null;
+ if(!obj(raw)||raw.projectId!==ctx.projectId||raw.actorUid!==ctx.actor.uid||raw.agentId!=="literature-synthesis"||raw.operationId!==operationId||raw.prerequisiteArtifactId!==p.inputDigest||!["Pending","Claimed","Failed","Cancelled","Completed"].includes(String(raw.state)))return error("Exact synthesis receipt provenance invalid.");
+ const run=raw as unknown as DurableWorkflowRun,output=run.state==="Completed"?run.outputPayload as any:null;
+ let review=null;
+ if(run.state==="Completed"){
+  const expected=synthesisTable(p);
+  if(!obj(output)||output.projectId!==ctx.projectId||output.inputDigest!==p.inputDigest||!obj(output.approvedScope)||digest(output.approvedScope)!==p.inputDigest||output.scientificApproval!==false||output.claimMutation!==false||output.providerCalls!==0||!obj(output.ownerConfirmation)||output.ownerConfirmation.actorUid!==ctx.actor.uid||output.ownerConfirmation.actorEmail!==ctx.actor.email||output.ownerConfirmation.inputDigest!==p.inputDigest||!text(output.ownerConfirmation.rationale)||run.requestDigest!==digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,workflowKind:run.workflowKind,stage:"Evidence",agentId:"literature-synthesis",artifacts:synthesisArtifacts,payloadDigest:digest(output.ownerConfirmation)})||run.approvalState!=="Pending Researcher Review"||run.completionDigest!==digest({outputArtifactId:run.outputArtifactId,outputPayload:output})||Object.keys(expected).some(k=>digest(output[k])!==digest((expected as any)[k])))return error("Exact current synthesis output invalid.");
+  const item=await tx.get(root(ctx.projectId)+"/literatureSynthesisReviews/"+digest(operationId));
+  if(item!==null){if(!obj(item)||!obj(item.receipt)||item.receiptDigest!==digest(item.receipt)||item.immutable!==true||item.receipt.projectId!==ctx.projectId||item.receipt.actorUid!==ctx.actor.uid||item.receipt.actorEmail!==ctx.actor.email||item.receipt.operationId!==operationId||item.receipt.inputDigest!==p.inputDigest||item.receipt.outputDigest!==digest(output)||!["Reviewed","Hold","Reject"].includes(String(item.receipt.decision))||!text(item.receipt.rationale)||item.receipt.scientificApproval!==false)return error("Exact synthesis review receipt invalid.");review=item.receipt;}
+ }
+ return {operationId,state:run.state,output,review};
+}
+export async function previewLiteratureSynthesis(ctx:Context,b:unknown){
+ if(!exact(b,["claimIds"]))return error("Exact reviewed claim IDs required.","INVALID_OPERATION_REQUEST");
+ const ids=synthesisIds(b);
+ return requireStore(ctx).transaction(async tx=>{const p=await literatureSynthesisInputs(ctx,tx,ids,new Date().toISOString());return {status:"synthesis-preview",inputDigest:p.inputDigest,scope:p.scope,operationId:synthesisOperation(ctx,p.inputDigest),run:await readLiteratureSynthesis(ctx,tx,p),scientificApproval:false};});
+}
+export async function executeLiteratureSynthesis(ctx:Context,b:unknown){
+ if(!exact(b,["claimIds","expectedInputDigest","confirmedExactSynthesis","rationale"])||typeof b.expectedInputDigest!=="string"||!SHA256.test(b.expectedInputDigest)||b.confirmedExactSynthesis!==true||!text(b.rationale))return error("Explicit exact synthesis confirmation and rationale required.","INVALID_OPERATION_REQUEST");
+ const ids=synthesisIds(b),store=requireStore(ctx),p=await store.transaction(tx=>literatureSynthesisInputs(ctx,tx,ids,new Date().toISOString()));
+ if(b.expectedInputDigest!==p.inputDigest)return error("Current reviewed claim scope changed.","OPERATION_IDENTITY_CONFLICT");
+ const confirmation={actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,inputDigest:p.inputDigest,rationale:String(b.rationale).trim()};
+ const execution=await new DurableWorkflowExecutor(store).executeWithLease({projectId:ctx.projectId,actor:ctx.actor,project:p.project as unknown as Record<string,unknown>,workflowKind:resolveSearchWorkflowKind(String(p.project.projectType)),stage:"Evidence",agentId:"literature-synthesis",artifacts:synthesisArtifacts,idempotencyKey:synthesisKey(p.inputDigest),payloadDigest:digest(confirmation),prerequisiteArtifactId:p.inputDigest,workerId:"tehqiq-synthesis-"+process.pid,maxAttempts:1,leaseTtlMs:60000,verifyPersistedPrerequisites:async tx=>{const latest=await literatureSynthesisInputs(ctx,tx,ids,new Date().toISOString());if(latest.inputDigest!==p.inputDigest)return error("Current synthesis scope changed before dispatch.");}},async()=>{
+  const output={projectId:ctx.projectId,inputDigest:p.inputDigest,approvedScope:p.scope,ownerConfirmation:confirmation,createdAt:new Date().toISOString(),...synthesisTable(p),scientificApproval:false,claimMutation:false,providerCalls:0};
+  if(Buffer.byteLength(JSON.stringify(output),"utf8")>450000)return error("Synthesis output exceeds safe durable size.");
+  return {outputArtifactId:"literature-synthesis-"+p.inputDigest.slice(0,48),outputPayload:output,value:output};
+ });
+ const current=await store.transaction(async tx=>{const a=await literatureSynthesisInputs(ctx,tx,ids,new Date().toISOString());if(a.inputDigest!==p.inputDigest)return error("Current synthesis scope changed before readback.");return readLiteratureSynthesis(ctx,tx,a);});
+ if(!current||current.state!=="Completed")return error("Exact synthesis checkpoint completion not established.");
+ return {status:"synthesis-prepared",run:current,replayed:execution.replayed,scientificApproval:false};
+}
+export async function reviewLiteratureSynthesis(ctx:Context,b:unknown){
+ if(!exact(b,["claimIds","expectedInputDigest","operationId","confirmedExactSynthesisReview","decision","rationale"])||typeof b.expectedInputDigest!=="string"||!SHA256.test(b.expectedInputDigest)||!isValidWorkflowOperationId(b.operationId)||b.confirmedExactSynthesisReview!==true||!["Reviewed","Hold","Reject"].includes(String(b.decision))||!text(b.rationale))return error("Separate exact synthesis review and decision required.","INVALID_OPERATION_REQUEST");
+ const ids=synthesisIds(b);
+ return requireStore(ctx).transaction(async tx=>{
+  const p=await literatureSynthesisInputs(ctx,tx,ids,new Date().toISOString()),run=await readLiteratureSynthesis(ctx,tx,p);
+  if(p.inputDigest!==b.expectedInputDigest||!run||run.operationId!==b.operationId||run.state!=="Completed")return error("Exact current synthesis completion required.");
+  const facts={projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,operationId:run.operationId,inputDigest:p.inputDigest,outputDigest:digest(run.output),decision:b.decision,rationale:String(b.rationale).trim(),scientificApproval:false};
+  if(run.review){if(Object.entries(facts).some(([k,v])=>digest((run.review as any)[k])!==digest(v)))return error("Synthesis review already recorded; conflicting replacement denied.","OPERATION_IDENTITY_CONFLICT");return {status:"synthesis-reviewed",review:run.review,replayed:true,scientificApproval:false};}
+  const receipt={...facts,createdAt:new Date().toISOString()};tx.create(root(ctx.projectId)+"/literatureSynthesisReviews/"+digest(run.operationId),{receipt,receiptDigest:digest(receipt),immutable:true});
+  return {status:"synthesis-reviewed",review:receipt,replayed:false,scientificApproval:false};
+ });
+}
 // Bounded descriptive coverage only. Uncovered included reports are workflow gaps, not research-literature gaps.
 export async function inspectSystematicEvidenceCoverage(ctx:Context,body:unknown,now=()=>new Date().toISOString()){
  if(!exact(body,[]))return error("No client evidence or claim input accepted.","INVALID_OPERATION_REQUEST");
