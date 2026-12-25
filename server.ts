@@ -1,3 +1,4 @@
+import {deploymentPort,deploymentHost,railwayPreviewStatus,railwayServiceAccount,compiledClientMatchesRuntime} from "./src/server/deploymentContract";
 import {recoverLocalProposal} from "./src/server/governedLocalProposalRecovery";
 import {generateSpecialistModel,inspectSpecialistModel,decideSpecialistModel,assertSpecialistModelConsent} from "./src/server/governedSpecialistModelRoutes";
 import {previewEditorialCopy,proposeEditorialCopy,inspectEditorialCopy,decideEditorialCopy,exportEditorialCopy,generateEditorialCritic,inspectEditorialCritic,decideEditorialCritic,assertEditorialModelConsent} from "./src/server/governedEditorialRoutes";
@@ -39,7 +40,7 @@ import { createSearchExecution, executeSearchExecution, manualSearchOutcome } fr
 import { inspectSystematicEvidenceCoverage, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, listGovernedSemanticModels, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, withdrawOptionalLiteratureReview, proposePublicLiteraturePlan,generateLocalWriter,inspectLocalWriter,decideLocalWriter,assertLocalWriterConsent } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
-import { applicationDefault, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
+import { applicationDefault, cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
 import { getAuth as getAdminAuth } from "firebase-admin/auth";
 import { getFirestore as getAdminFirestore } from "firebase-admin/firestore";
 import {governedAuditScope} from "./src/server/governedOperationAudit";
@@ -90,7 +91,6 @@ import {
 
 dotenv.config();
 
-const PORT = 3000;
 export interface LocalUatFixtures {
  searchGateway:(req:AuthenticatedProjectRequest,verify?:OpenRouterTrustBinding["verifyInput"])=>Promise<AiGateway>;
  retrieval:LiteratureRetrievalAgentOptions;
@@ -103,7 +103,15 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   // Never initialize Admin with emulator trust unless the full loopback demo configuration is exact.
   if(process.env.FIREBASE_AUTH_EMULATOR_HOST||process.env.FIRESTORE_EMULATOR_HOST||process.env.FIREBASE_STORAGE_EMULATOR_HOST)assertLocalEmulatorEnvironment(process.env);
 
+  const port=deploymentPort(process.env,!!fixtures),host=deploymentHost(process.env,!!fixtures);
+  const railwayMode=!!(process.env.TEHQIQ_DEPLOYMENT_MODE||process.env.RAILWAY_PROJECT_ID||process.env.RAILWAY_ENVIRONMENT_ID);
+  const preview=railwayMode?railwayPreviewStatus(process.env):null;
   const app = express();
+  if(preview){
+    // A broken build/configuration must not expose the SPA or any protected API.
+    app.use((req,res,next)=>{if(req.path==="/api/health"||req.path==="/api/deployment-health"||preview.configurationReady)return next();return res.status(503).set("Cache-Control","no-store").json({status:"blocked",productionReady:false,error:"Preview configuration gate blocked."});});
+  }
+
   app.use((req,res,next)=>{
     if(/^\/api\/projects\/[^/]+\/qualitative(?:\/|$)/.test(req.path))return express.json({limit:"128kb"})(req,res,(error?:unknown)=>{
       if(error){const tooLarge=(error as {type?:string}).type==="entity.too.large";return res.status(tooLarge?413:400).json({status:"failed",error:tooLarge?"Qualitative request too large.":"Invalid qualitative request."});}
@@ -211,7 +219,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     const selected=fixtures?"demo-tehqiq":configuredFirebaseProjectId(process.env);
     const existing=getAdminApps()[0];
     const projectId=assertAdminProjectScope(selected,existing?existing.options.projectId??"":undefined);
-    const adminApp = existing || initializeAdminApp(process.env.FIREBASE_AUTH_EMULATOR_HOST?{projectId}:{credential:applicationDefault(),projectId});
+    if(process.env.NODE_ENV==="production"&&!compiledClientMatchesRuntime(process.env))throw Error("Compiled Firebase Web configuration does not match the configured Admin scope.");
+    const adminApp = existing || initializeAdminApp(process.env.FIREBASE_AUTH_EMULATOR_HOST?{projectId}:{credential:railwayMode?cert(railwayServiceAccount(process.env,projectId)):applicationDefault(),projectId});
     return { adminAuth: getAdminAuth(adminApp), adminDb: getAdminFirestore(adminApp) };
   }
 
@@ -239,6 +248,11 @@ export async function startServer(fixtures?:LocalUatFixtures) {
   // API Routes
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", app: "TehqIQ", version: "2.4.0", scope:"Process liveness only",productionReady:false });
+  });
+
+  app.get("/api/deployment-health",(_req,res)=>{
+    const configured=preview?.configurationReady===true;
+    res.status(configured?200:503).set("Cache-Control","no-store").json({status:configured?"configuration-ready":"blocked",configurationReady:configured,productionReady:false,scope:"Offline preview configuration only"});
   });
 
   app.get("/api/projects/:projectId/operational-readiness",protectedProjectRoute(["Owner"],2048,true),(_request,res)=>{
@@ -668,11 +682,18 @@ export async function startServer(fixtures?:LocalUatFixtures) {
     app.get("*",(_req,res)=>res.status(404).end());
   }
 
-  const server=app.listen(PORT, fixtures?"127.0.0.1":"0.0.0.0", () => {
-    console.log(`[TehqIQ Server] Running on port ${PORT}${fixtures?" (isolated fixture UAT)":""}`);
+  const server=app.listen(port, host, () => {
+    console.log(`[TehqIQ Server] Running on port ${port}${fixtures?" (isolated fixture UAT)":""}`);
   });
   if(closeDevMiddleware)server.once("close",()=>{void closeDevMiddleware?.();});
   return server;
 }
 
-if(typeof require!=="undefined"&&typeof module!=="undefined"?require.main===module:(!!process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href))void startServer();
+if(typeof require!=="undefined"&&typeof module!=="undefined"?require.main===module:(!!process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)){
+ if(process.argv.includes("--railway-preflight")){
+  const status=railwayPreviewStatus(process.env);console.log(JSON.stringify(status,null,2));process.exitCode=status.configurationReady?0:1;
+ }else void startServer().then(server=>{
+  let closing=false;const shutdown=()=>{if(closing)return;closing=true;const timer=setTimeout(()=>{server.closeAllConnections();process.exit(1);},15000);timer.unref();server.closeIdleConnections();server.close(()=>{clearTimeout(timer);process.exitCode=0;});};
+  process.once("SIGTERM",shutdown);process.once("SIGINT",shutdown);
+ }).catch(()=>{console.error("Service failed safely before startup.");process.exitCode=1;});
+}

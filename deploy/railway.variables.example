@@ -1,0 +1,23 @@
+# Copy ONLY to the future authorized private Railway preview environment.
+# These six Firebase Web IDs are public, exact same values at Docker build AND runtime.
+VITE_FIREBASE_API_KEY=
+VITE_FIREBASE_AUTH_DOMAIN=
+VITE_FIREBASE_PROJECT_ID=
+VITE_FIREBASE_STORAGE_BUCKET=
+VITE_FIREBASE_MESSAGING_SENDER_ID=
+VITE_FIREBASE_APP_ID=
+# Exact non-demo isolated Firebase project matching Web IDs.
+FIREBASE_ADMIN_PROJECT_ID=
+NODE_ENV=production
+TEHQIQ_DEPLOYMENT_MODE=railway-preview
+# Railway provides PORT. Do not force a fixed port.
+# Choose one runtime-only credential mode. Never set as ARG or VITE_*.
+TEHQIQ_FIREBASE_ADMIN_CREDENTIAL_MODE=service-account-json
+TEHQIQ_FIREBASE_ADMIN_SERVICE_ACCOUNT_JSON=
+# Alternate approved read-only secret file mode:
+# TEHQIQ_FIREBASE_ADMIN_CREDENTIAL_MODE=service-account-file
+# GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-admin.json
+# No external provider/embedding/parser traffic enabled in initial private preview.
+TEHQIQ_OPENROUTER_ENABLED=false
+TEHQIQ_SEMANTIC_LOCAL_ENABLED=false
+TEHQIQ_SEMANTIC_ALTERNATE_ENABLED=false

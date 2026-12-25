@@ -5,12 +5,12 @@ import {once} from "node:events";
 type Resp={code:number;type:string;body:string};
 function local(path:string,method="GET"):Promise<Resp>{return new Promise((resolve,reject)=>{
  const body=method==="POST"?"{}":undefined;
- const req=request({host:"127.0.0.1",port:3000,path,method,agent:false,headers:body?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(body)}:{}},res=>{const chunks:Buffer[]=[];let total=0;res.on("data",(b:Buffer)=>{total+=b.length;if(total>4_000_000){res.destroy();reject(Error("Local smoke response too large."));}else chunks.push(b);});res.on("error",reject);res.on("end",()=>resolve({code:res.statusCode??0,type:String(res.headers["content-type"]||""),body:Buffer.concat(chunks).toString("utf8")}));});req.setTimeout(3000,()=>req.destroy(Error("Local smoke timed out.")));req.on("error",reject);req.end(body);
+ const req=request({host:"127.0.0.1",port:18440,path,method,agent:false,headers:body?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(body)}:{}},res=>{const chunks:Buffer[]=[];let total=0;res.on("data",(b:Buffer)=>{total+=b.length;if(total>4_000_000){res.destroy();reject(Error("Local smoke response too large."));}else chunks.push(b);});res.on("error",reject);res.on("end",()=>resolve({code:res.statusCode??0,type:String(res.headers["content-type"]||""),body:Buffer.concat(chunks).toString("utf8")}));});req.setTimeout(3000,()=>req.destroy(Error("Local smoke timed out.")));req.on("error",reject);req.end(body);
 });}
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const env={...process.env,NODE_ENV:"production",NODE_USE_ENV_PROXY:"0"};
-for(const key of Object.keys(env))if(/(?:^GOOGLE_APPLICATION_CREDENTIALS$|^FIREBASE_TOKEN$|^FIREBASE_.*_EMULATOR_HOST$|^GCLOUD_PROJECT$|^GOOGLE_CLOUD_PROJECT$|^FIREBASE_ADMIN_PROJECT_ID$|^VITE_FIREBASE_|^VITE_TEHQIQ_LOCAL_EMULATORS$|API_KEY$|^HTTPS?_PROXY$|^ALL_PROXY$)/i.test(key))delete env[key as keyof typeof env];
-if(await local("/api/health").then(()=>true,()=>false))throw Error("Port 3000 already occupied; do not probe an unrelated process.");
+const env={...process.env,NODE_ENV:"production",NODE_USE_ENV_PROXY:"0",PORT:"18440",TEHQIQ_BIND_HOST:"127.0.0.1"};
+for(const key of Object.keys(env))if(/(?:^GOOGLE_APPLICATION_CREDENTIALS$|^FIREBASE_TOKEN$|^FIREBASE_.*_EMULATOR_HOST$|^GCLOUD_PROJECT$|^GOOGLE_CLOUD_PROJECT$|^FIREBASE_ADMIN_PROJECT_ID$|^TEHQIQ_FIREBASE_ADMIN_SERVICE_ACCOUNT_JSON$|^TEHQIQ_FIREBASE_ADMIN_CREDENTIAL_MODE$|^TEHQIQ_DEPLOYMENT_MODE$|^RAILWAY_PROJECT_ID$|^RAILWAY_ENVIRONMENT_ID$|^VITE_FIREBASE_|^VITE_TEHQIQ_LOCAL_EMULATORS$|API_KEY$|^HTTPS?_PROXY$|^ALL_PROXY$)/i.test(key))delete env[key as keyof typeof env];
+if(await local("/api/health").then(()=>true,()=>false))throw Error("Test port 18440 already occupied; do not probe an unrelated process.");
 const child=spawn(process.execPath,["dist/server.cjs"],{env,stdio:"ignore"});
 try{
  let health:Resp|undefined;

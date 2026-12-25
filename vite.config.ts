@@ -2,10 +2,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {clientBuildBinding} from './src/server/deploymentContract';
 
 export default defineConfig(() => {
+  let resolvedBuildConfig:import("vite").ResolvedConfig;
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      name: "tehqiq-public-build-binding",apply:"build",
+      configResolved(config){resolvedBuildConfig=config;clientBuildBinding(config.env,config.mode);},
+      generateBundle(){const config=resolvedBuildConfig;this.emitFile({type:"asset",fileName:"client-config-binding.json",source:JSON.stringify(clientBuildBinding(config.env,config.mode),null,2)+"\n"});},
+    }],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

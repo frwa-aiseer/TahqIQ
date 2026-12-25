@@ -1,4 +1,7 @@
-@import "tailwindcss";
+/* Explicit sources keep immutable builds independent of previously generated dist/ and operational notes. */
+@import "tailwindcss" source(none);
+@source "./";
+@source "../index.html";
 
 @layer base {
   body {

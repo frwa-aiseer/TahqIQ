@@ -1,0 +1,29 @@
+# Deny by default; Dockerfile explicitly copies only build inputs and runtime outputs.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!index.html
+!tsconfig.json
+!vite.config.ts
+!server.ts
+!src/
+!src/**
+!scripts/
+!scripts/create-release-manifest.ts
+!assets/
+!assets/csl/
+!assets/csl/chicago-author-date.csl
+!assets/csl/ieee.csl
+# Never include local secrets, model/data artifacts, generated output, history or logs.
+**/.env*
+**/*.gguf
+**/*.onnx
+**/*.safetensors
+**/*.pem
+**/*.key
+**/*.bundle
+**/*.log
+**/node_modules
+**/dist
+**/.git
