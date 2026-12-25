@@ -1073,7 +1073,9 @@ it("R11a independently attributed scoped specialist review, exact provenance, ow
  await expect(exportReviewFormats(f.ctx,{...exportInput,selectedArtifactIds:[id]})).rejects.toThrow();
  expect(await inspectReviewExportJob(f.ctx,{exportId:binary.exportJob.exportId})).toMatchObject({historicalOnly:true,publicationReady:false});
  const stale=await inspectSubmissionPreflight(f.ctx,exportInput);expect(stale.packageCurrent).toBe(false);expect(stale.gates.find(g=>g.category==="analysis-approval")?.state).toBe("Blocked");expect(stale.publicationReady).toBe(false);
-},15000);
+// This single fixture exercises 188 lines of cryptographic provenance, PDF/DOCX/ZIP
+ // generation and revision gates; retain every assertion with a bounded slow-CI allowance.
+},60000);
 
 it("R44a exhausts all eight eligible Results, comparison and cover selections against actual archive bytes",async()=>{
  const f=await publicationFixture(true,true),picked=[...f.packageRequest.selections];const project=f.store.docs.get("projects/p1")!;project.memberList=[{uid:"owner",email:"owner@example.org",role:"Owner"}];

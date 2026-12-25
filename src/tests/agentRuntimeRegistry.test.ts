@@ -44,3 +44,14 @@ describe("complete registered agent runtime and planner inventory",()=>{
   });
  }
 });
+
+it("binds a separate exact Literature Review output contract, rejects swapped prompt/schema and prohibited tools",()=>{
+ const lr=byId.find(x=>x.id==="section-writer")?.additionalDownstreamContracts?.find(x=>x.schema==="local-literature-review-permutation-v1")!;
+ expect(lr).toBeTruthy();
+ const r={...request("section-writer"),promptVersion:lr.prompt,responseSchemaId:lr.schema};
+ const gate=boundAgentRuntime(auth);
+ expect(gate(r)).toBeNull();
+ expect(gate({...r,promptVersion:"local-exact-claim-arrangement-v1"})).not.toBeNull();
+ expect(gate({...r,responseSchemaId:"local-claim-permutation-v1"})).not.toBeNull();
+ expect(gate({...r,privacy:{...r.privacy,sensitivity:"Confidential"}})).not.toBeNull();
+});

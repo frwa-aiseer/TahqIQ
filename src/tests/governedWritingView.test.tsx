@@ -37,3 +37,12 @@ it("stale historical draft hides content and export, permits hold/reject only",a
 it("server failure cannot fall back to invented content",async()=>{
  mock.mockResolvedValueOnce(response({error:"Known contradiction"},409));render(view());fireEvent.change(screen.getByLabelText("Manuscript section"),{target:{value:"intro"}});fireEvent.click(screen.getByLabelText(claim.claimText));fireEvent.click(screen.getByLabelText(/I selected exact approved claims/));fireEvent.click(screen.getByText("Assemble exact draft"));expect(await screen.findByRole("alert")).toHaveTextContent("Known contradiction");expect(screen.queryByText("Record independent review")).toBeNull();
 });
+
+it("cross-section recovered proposal cannot be silently accepted from the wrong writing workspace",async()=>{
+ const proposalId="writer-"+"a".repeat(48),lrSection={id:"review",title:"Literature Review",status:"Drafting",state:"Draft",version:1} as ManuscriptSection;
+ mock.mockResolvedValueOnce(response({status:"ok",id:proposalId,proposalDigest:hash,current:true,state:"Proposed",model:"fixture-local",scientificApproval:false,sourceMutation:false,decision:null,assembly:{sectionId:"review",sectionTitle:"Literature Review",claimIds:[claimId],text:"Exact unrelated section.",citations:[],spans:[]}}));
+ render(view({sections:[section,lrSection]}));fireEvent.change(screen.getByLabelText("Manuscript section"),{target:{value:"intro"}});
+ fireEvent.change(screen.getByLabelText("Recover writing proposal ID"),{target:{value:proposalId}});fireEvent.click(screen.getByText("Recover writing proposal"));
+ expect(await screen.findByText(/This proposal belongs to a different section/)).toBeVisible();expect(screen.queryByText("Accept arrangement only")).toBeNull();expect(screen.queryByText("Load accepted order for separate draft")).toBeNull();
+ expect(mock).toHaveBeenCalledTimes(1);
+});

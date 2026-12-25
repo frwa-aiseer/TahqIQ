@@ -157,6 +157,13 @@ export async function inspectJournalCompliance(c:Ctx,b:unknown){
  const report=buildGovernedJournalCompliance({profile:s.profile,manifest:s.pkg.manifest,packageId:s.pkg.id,packageDigest:s.pkg.packageDigest,studyType:s.pkg.studyType,referenceCount:refs.entries.length,figures:s.visualSelected?1:0,tables:s.visualSelected?1:0,supplements:(s.resultSelected?1:0)+(s.literatureSelected?1:0),styleStatus:style.status,preflight:s.preflight,declarations:s.declarations,ai:s.knownAiLedger,checkedAt:stamp,selectedArtifactIds:body.selectedArtifactIds});
  return {...report,reportDigest:digest(report)};
 }
+/** Keep the optional review supplement's actual consumed AI proof alongside
+ * its immutable digest; historical manual reviews remain byte-shape compatible. */
+export function serializeOptionalLiteratureSupplement(literature:NonNullable<Awaited<ReturnType<typeof currentOptionalLiteratureSupplement>>>){
+ const proof=literature.localWriterProvenance;
+ if(proof?digest(proof)!==literature.binding.localWriterProvenanceDigest:literature.binding.localWriterProvenanceDigest!==undefined)return fail("Optional Literature Review writer provenance digest mismatch.");
+ return json({publicationReady:false,scope:"Optional independently owner-reviewed Literature Review, not canonical manuscript or specialist-reviewed package",artifactId:literature.id,binding:literature.binding,text:literature.text,citations:literature.citations,spans:literature.spans,numericEvidence:literature.numericEvidence,...(proof?{localWriterProvenance:proof}:{}),limitations:literature.limitations});
+}
 export async function exportReviewFormats(c:Ctx,b:unknown){
  const body=packageRequest(b,true),store=storeOf(c),timestamp=new Date().toISOString(),exportId="reviewexport-"+randomUUID().replace(/-/g,"");
  const read=async(original:WorkflowTransaction)=>{const t=cacheReads(original),exactReviewText=new Map<string,string>(),pkg=await resolveCurrentSpecialistPackage(c,t,body.packageId,body.packageDigest,undefined,exactReviewText),declarations=await resolveDeclarationExportSummary(c,t,pkg.id,pkg.packageDigest),specialist=await resolveSpecialistExportSummary(c,t,pkg.id,pkg.packageDigest),scope=await currentExportVersion(c,t,pkg);
@@ -189,7 +196,7 @@ export async function exportReviewFormats(c:Ctx,b:unknown){
  const integrity=file("integrity-report-REVIEW-ONLY.json",mime.json,json({publicationReady:false,exportId,packageDigest:s.package.packageDigest,sourceManifestSha256:s.package.manifestSha256,sourceManuscriptSha256:s.package.manuscriptSha256,ownerReviewDigest:s.package.reviewDigest,reportDigest:s.preflight.reportDigest,checkedAt:timestamp,checkedCurrentReviewPackage:s.preflight.packageCurrent,gateStates:s.preflight.gates.map(g=>({category:g.category,state:g.state,bindingDigest:g.bindingDigest})),outlet:s.preflight.outlet,formatValidation,limitations:s.preflight.limitations}));
  files.push(checklist,ai,integrity);
  if(s.result)files.push(file(s.result.filename,mime.json,json({publicationReady:false,scope:"Exact reviewed Results provenance only; no raw data or new scientific analysis",artifactId:s.result.id,binding:s.result.binding,links:s.result.links,numericEvidence:s.result.numericEvidence})));
- if(s.literature)files.push(file(s.literature.filename,mime.json,json({publicationReady:false,scope:"Optional independently owner-reviewed Literature Review, not canonical manuscript or specialist-reviewed package",artifactId:s.literature.id,binding:s.literature.binding,text:s.literature.text,citations:s.literature.citations,spans:s.literature.spans,numericEvidence:s.literature.numericEvidence,limitations:s.literature.limitations})));
+ if(s.literature)files.push(file(s.literature.filename,mime.json,serializeOptionalLiteratureSupplement(s.literature)));
  if(s.visual)files.push(...s.visual.files);
  if(s.cover){const c=file(s.cover.file.filename,s.cover.file.mime,s.cover.content);if(sha(c.bytes)!==s.cover.file.sha256||c.bytes.length!==s.cover.file.size)return fail("Current factual cover draft hash mismatch.");files.push(c);}
  const info=(f:File)=>({filename:f.filename,mime:f.mime,size:f.bytes.length,sha256:sha(f.bytes)});
