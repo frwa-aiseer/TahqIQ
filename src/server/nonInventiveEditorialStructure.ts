@@ -5,13 +5,13 @@ export type StructuralAction={key:string;heading:string;paragraphIndex:number;st
 /** Only recognized deterministic quantitative Results paragraph boundaries.
  * The allowed neutral signposts are not assertions and do not split qualifiers. */
 export function editorialStructureActions(text:string,kind:string,projectType:string):StructuralAction[]{
- if(kind!=="Results"||projectType!=="Original quantitative research"||typeof text!=="string"||text.length>100000)return [];
- const labels=[[/^(?:Synthetic input fixture only;|Researcher-reported original measurement unit labels)/,"Input context"],[/^For the supplied outcome /,"Descriptive results"],[/^The local Welch independent-samples comparison /,"Comparison output"],[/^The interval and probability rely on Welch assumptions;/,"Interpretation limits"]] as const;
+ if(!["Results","Methods"].includes(kind)||projectType!=="Original quantitative research"||typeof text!=="string"||text.length>100000)return [];
+ const labels=kind==="Methods"?[[/^Research question \(owner-confirmed current saved question\): /,"Approved question"],[/^Researcher-reported protocol \/ planned field descriptions \(not independently verified as performed;/,"Reported or planned protocol"],[/^Verified local computation on supplied inputs \(not an independent study replication\): /,"Verified computation on supplied inputs"]] as const:[[/^(?:Synthetic input fixture only;|Researcher-reported original measurement unit labels)/,"Input context"],[/^For the supplied outcome /,"Descriptive results"],[/^The local Welch independent-samples comparison /,"Comparison output"],[/^The interval and probability rely on Welch assumptions;/,"Interpretation limits"]] as const;
  const paragraphs=text.split(/(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)/),out:StructuralAction[]=[];let start=0;
  for(let i=0;i<paragraphs.length;i++){const p=paragraphs[i];if(i%2===0){const match=labels.find(([rx])=>rx.test(p));if(match)out.push({key:"a"+(out.length+1),heading:match[1],paragraphIndex:i/2,start,paragraphSha256:sha(p)});}start+=p.length;}
  // This first version is an exact supported four-part Welch Results structure.
  // Do not label arbitrary prose or partial unrelated methods as known structure.
- return out.length===4&&out.every((a,i)=>a.heading===labels[i][1])?out:[];
+ return out.length===labels.length&&out.every((a,i)=>a.heading===labels[i][1])?out:[];
 }
 export function validateEditorialActions(raw:unknown,allowed:readonly StructuralAction[]){
  if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).join("|")!=="actionIds")throw Error("Unsupported editorial addition; only exact structural action IDs are accepted.");

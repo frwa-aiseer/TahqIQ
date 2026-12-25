@@ -171,7 +171,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
           ...(verifyOpenRouterInput ? { verifyInput: verifyOpenRouterInput } : {}),
         }
       : undefined;
-    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertSpecialistModelConsent(p,a,req.body);if(isDownstreamWriterSchema(a.responseSchemaId))assertDiscussionWriterConsent(p,a,req.body);else assertLocalWriterConsent(p,a,req.body);});
+    const ledger=createGovernedAiLedger(projectRef,(p,a)=>{assertPublicModelConsent(p,a,req.body);assertGenericConsent(p,a,req.body);assertEditorialModelConsent(p,a,req.body);assertSpecialistModelConsent(p,a,req.body);if(isDownstreamWriterSchema(a.responseSchemaId))assertDiscussionWriterConsent(p,a,req.body);else if(a.responseSchemaId!=="local-methods-structure-v1")assertLocalWriterConsent(p,a,req.body);});
     return new AiGateway(
       createModelRouterFromEnv(process.env),
       providers,

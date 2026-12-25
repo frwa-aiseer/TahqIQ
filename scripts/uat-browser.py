@@ -99,7 +99,7 @@ def verify_review_archive(path,mode,selected=False):
 
         assert ai["status"] and ai["ledgerCompleteness"].startswith("Unknown") and "raw prompts" in ai["note"]
         known=ai["knownServerLedger"];assert known["scope"].endswith("Unknown/Incomplete") and not known["scientificApproval"] and known["status"]=="server-ai-ledger"
-        if mode=="quantitative":assert known["currentAccepted"]==12 and known["currentRejected"]==1 and known["modelFailed"]==6 and known["historicalDispositions"]==2
+        if mode=="quantitative":assert known["currentAccepted"]==12 and known["currentRejected"]==1 and known["modelFailed"]==7 and known["historicalDispositions"]==3
         assert known["embeddingDisclosure"]["scope"].endswith("not authorship or evidence approval") and known["embeddingDisclosure"]["tokenUsage"]=="Not reported by embedding adapter"
         if mode=="qualitative":assert known["currentEditedAccepted"]==1
         if selected:
@@ -1068,6 +1068,28 @@ with sync_playwright() as pw:
         for x in current_sections:
             ep=api(a,OWNER,"publication/editorial-preview",{"sectionId":x["sectionId"]});assert ep["binding"]["draftDigest"]==x["head"]["draftDigest"] and ep["comparison"]["factChange"] is False and ep["publicationReady"] is False
         ed=a.get_by_role("region",name="Evidence-bound editorial review");expect(ed).to_be_visible(timeout=15000)
+        methods_section=next(x["sectionId"] for x in current_sections if x["title"]=="Methods")
+        methods_source=api(a,OWNER,"publication/editorial-preview",{"sectionId":methods_section})
+        ed.get_by_label("Editorial source section").select_option(methods_section);ed.get_by_role("button",name="Check reviewed section and prepare copy").click()
+        mw=ed.get_by_role("region",name="Local model structural editorial proposal");expect(mw.get_by_text("Optional MethodsWriter structural proposal")).to_be_visible(timeout=30000)
+        expect(mw.get_by_role("button",name="Request structural edit")).to_be_disabled()
+        mw.get_by_label("I authorize local-only processing of these Public structural options.").check();mw.get_by_role("button",name="Request structural edit").click()
+        expect(mw.get_by_text("Needs structural review",exact=False)).to_be_visible(timeout=45000)
+        mid=mw.get_by_label("Recover structural edit ID").input_value();mr=api(a,OWNER,"publication/editorial-critic-inspect",{"id":mid})
+        assert mr["mode"]=="methods-structure" and mr["state"]=="Proposed" and mr["methodsContract"]["validation"]["valid"] is False and any("actualEthicsInformation" in x for x in mr["methodsContract"]["validation"]["missingInformation"])
+        mt=methods_source["sourceText"];restored=mr["structureCopy"]["candidateText"]
+        for change in reversed(mr["structureCopy"]["changes"]):assert restored[change["candidateStart"]:change["candidateEnd"]]==change["inserted"];restored=restored[:change["candidateStart"]]+restored[change["candidateEnd"]:]
+        assert restored==mt and "not independently verified as performed" in restored and "Synthetic input only" in restored
+        api(b,OWNER,"publication/editorial-critic-inspect",{"id":mid},403);api(a,OWNER,"publication/editorial-structure-export",{"proposalId":mid,"proposalDigest":mr["proposalDigest"]},403)
+        mw.get_by_label("I reviewed each structural insertion",exact=False).check();mw.get_by_label("Structural review rationale").fill("Reviewed neutral Methods organization only; no performed protocol or ethics assertion.");mw.get_by_role("button",name="Accept structural review copy").click();expect(mw.get_by_role("button",name="Download reviewed structural copy")).to_be_enabled(timeout=30000)
+        with a.expect_download(timeout=30000) as mdl:mw.get_by_role("button",name="Download reviewed structural copy").click()
+        mdl.value.save_as(str(OUT/"methods-structure-REVIEW-ONLY.txt"));assert (OUT/"methods-structure-REVIEW-ONLY.txt").read_text().endswith(mr["structureCopy"]["candidateText"])
+        mreq={"sectionId":methods_section,"draftDigest":methods_source["binding"]["draftDigest"],"reviewDigest":methods_source["binding"]["reviewDigest"],"expectedVersion":methods_source["projectVersion"],"expectedRevision":methods_source["projectRevision"],"requestKey":"uat-bad-methods-structure","confirmedLocalProcessing":True,"mode":"methods-structure"}
+        api(a,OWNER,"publication/editorial-critic-generate",{**mreq,"confirmedLocalProcessing":False},400)
+        mf=api(a,OWNER,"publication/editorial-critic-generate",mreq);assert mf["status"]=="failed" and mf["candidate"] is None and mf["structureCopy"] is None
+        api(a,OWNER,"publication/editorial-critic-generate",mreq,409)
+        ml=api(a,OWNER,"ai-ledger/inspect",{});assert any(x["promptVersion"]=="local-methods-structure-v1" and x["status"]=="Failed" and x["failureCode"]=="SCHEMA_VALIDATION_FAILED" for x in ml["rows"]) and any(x["promptVersion"]=="local-methods-structure-v1" and x.get("humanDecision") and x["humanDecision"]["domain"]=="methods-structure" and x["humanDecision"]["current"] for x in ml["rows"])
+        check("actual MethodsWriter local neutral headings, exact original reported/performed distinctions, unknown ethics retained, separate accepted review-copy, invented IRB blocked and ledger proof",True)
         ed.get_by_label("Editorial source section").select_option(next(x["sectionId"] for x in current_sections if x["title"]=="Results"));ed.get_by_role("button",name="Check reviewed section and prepare copy").click()
         candidate=ed.get_by_label("Editorial candidate (spacing and line wrapping only)");expect(candidate).to_be_visible(timeout=30000);original_copy=candidate.input_value()
         priority=ed.get_by_role("region",name="Local model checklist priority");expect(priority).to_be_visible()
@@ -1383,6 +1405,10 @@ with sync_playwright() as pw:
         failed_ui(a,pub,pub.get_by_role("button",name="Download review ZIP package"),"publication/formats",503)
         with a.expect_download(timeout=30000) as item:pub.get_by_role("button",name="Download review ZIP package").click()
         item.value.save_as(str(OUT/"quantitative-review-package.zip"))
+        stale_method=api(a,OWNER,"publication/editorial-critic-inspect",{"id":mid});assert stale_method["current"] is False and stale_method["structureCopy"] is None
+        api(a,OWNER,"publication/editorial-structure-export",{"proposalId":mid,"proposalDigest":mr["proposalDigest"]},403)
+        stale_ml=api(a,OWNER,"ai-ledger/inspect",{});assert any(x["promptVersion"]=="local-methods-structure-v1" and x.get("humanDecision") and x["humanDecision"]["domain"]=="methods-structure" and x["humanDecision"]["current"] is False for x in stale_ml["rows"])
+        check("actual later project revision makes accepted MethodsWriter review copy historical; export withheld, history retained",True)
         verify_review_archive(OUT/"quantitative-review-package.zip","quantitative")
         first_index,first_receipt=check_export_receipt(a,OWNER,OUT/"quantitative-review-package.zip")
         expect(pub.get_by_label("Recover export job ID")).to_have_value(first_index["exportId"])
