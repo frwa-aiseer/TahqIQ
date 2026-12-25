@@ -9,6 +9,12 @@ export function normalizeVector(raw:unknown, dimension:number):number[]{
  const norm=Math.hypot(...raw);if(!Number.isFinite(norm)||norm<1e-12)throw Error("Embedding vector has invalid norm.");
  return raw.map(v=>v/norm);
 }
+/** Persisted vectors were normalized once on index creation. Re-normalization can
+ * alter exact IEEE-754 values and ranking ties on readback. Validate, do not mutate. */
+export function validateStoredUnitVector(raw:unknown,dimension:number):number[]{
+ if(!Array.isArray(raw)||raw.length!==dimension||raw.some(v=>typeof v!=="number"||!Number.isFinite(v))||Math.abs(Math.hypot(...raw)-1)>1e-10)throw Error("Stored embedding vector is not normalized.");
+ return raw.slice();
+}
 export function cosineScore(a:readonly number[],b:readonly number[]):number{
  if(a.length!==b.length||!a.length)throw Error("Embedding dimensions differ.");
  return Math.max(-1,Math.min(1,a.reduce((sum,v,i)=>sum+v*b[i],0)));
@@ -38,4 +44,15 @@ export function createLocalSemanticAdapter(env:Record<string,string|undefined>=p
   if(!raw||raw.model!==modelId||raw.version!==modelVersion||!Array.isArray(raw.vectors)||raw.vectors.length!==texts.length)throw Error("Exact local embedding model identity or response invalid.");
   return raw.vectors.map(v=>normalizeVector(v,dimension));
  }};
+}
+
+/** Operator-configured bounded alternatives. No client endpoint, identity or dimensions can be supplied. */
+export function configuredLocalSemanticAdapters(env:Record<string,string|undefined>=process.env):SemanticAdapter[]{
+ const primary=createLocalSemanticAdapter(env);if(!primary)return [];
+ const suffixes=["LOCAL_ENDPOINT","MODEL_ID","MODEL_VERSION","DIMENSION","KIND"] as const;
+ const alternateEnv:Record<string,string|undefined>={TEHQIQ_SEMANTIC_LOCAL_ENABLED:env.TEHQIQ_SEMANTIC_ALTERNATE_ENABLED};
+ for(const key of suffixes)alternateEnv["TEHQIQ_SEMANTIC_"+key]=env["TEHQIQ_SEMANTIC_ALTERNATE_"+key];
+ const alternate=createLocalSemanticAdapter(alternateEnv);
+ // Deliberately enforce distinct local service endpoints and model identities; same-dimensional vectors are not interchangeable.
+ return alternate&&alternateEnv.TEHQIQ_SEMANTIC_LOCAL_ENDPOINT!==env.TEHQIQ_SEMANTIC_LOCAL_ENDPOINT&&semanticModelIdentity(alternate.model)!==semanticModelIdentity(primary.model)?[primary,alternate]:[primary];
 }

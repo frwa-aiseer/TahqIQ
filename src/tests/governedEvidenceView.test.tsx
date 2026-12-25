@@ -80,3 +80,13 @@ it("sends only explicit source filters and displays current exact evidence witho
  await screen.findByText(/Current exact approved evidence: evidence-exact/);expect(screen.queryByRole("button",{name:"Relevant"})).toBeNull();
  expect(JSON.parse(String(mock.mock.calls[0][2]?.body))).toMatchObject({filters:{yearFrom:2024,studyDesign:"Randomized trial",sourceVerification:"Registry verified"}});
 });
+
+it("explicit model swap clears result and consent; rejects server response with mismatched selected model",async()=>{
+ const a="1".repeat(64),b="2".repeat(64),models=[{modelKey:a,model:{modelId:"BGE",modelVersion:"1",dimension:384}},{modelKey:b,model:{modelId:"E5",modelVersion:"2",dimension:384}}];
+ mock.mockResolvedValueOnce(response({status:"ok",projectId,models,defaultModelKey:a,externalCalls:0,availability:"Configured — runtime not yet checked"})).mockResolvedValueOnce(response({status:"Completed",projectId,method:"Local embedding cosine similarity",modelKey:a,model:models[0].model,externalCalls:0,results:[hit],documents:[document],chunkCount:2})).mockResolvedValueOnce(response({status:"Completed",projectId,method:"Local embedding cosine similarity",modelKey:a,model:models[0].model,externalCalls:0,results:[hit],documents:[document],chunkCount:2}));
+ render(view());fireEvent.change(screen.getByLabelText(/Indexed document IDs/),{target:{value:docId}});fireEvent.change(screen.getByLabelText("Evidence query"),{target:{value:"water supply to plants"}});
+ fireEvent.click(screen.getByRole("button",{name:"Check configured local embedding models"}));await screen.findByLabelText("Local embedding model");
+ const button=screen.getByRole("button",{name:"Search indexed evidence (local semantic)"});const consent=screen.getByLabelText(/authorize processing these exact documents/);
+ fireEvent.click(consent);fireEvent.click(button);await screen.findByText(hit.text);expect(JSON.parse(String(mock.mock.calls[1][2]?.body)).modelKey).toBe(a);
+ fireEvent.change(screen.getByLabelText("Local embedding model"),{target:{value:b}});expect(button).toBeDisabled();expect(screen.queryByText(hit.text)).toBeNull();fireEvent.click(consent);fireEvent.click(button);await screen.findByRole("alert");expect(screen.queryByText(hit.text)).toBeNull();expect(JSON.parse(String(mock.mock.calls[2][2]?.body)).modelKey).toBe(b);
+});

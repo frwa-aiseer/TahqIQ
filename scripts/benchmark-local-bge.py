@@ -29,8 +29,8 @@ CASES=[
  ("q8","How can the transfer of voices through walls be decreased?","noise"),
 ]
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--cache",required=True,type=pathlib.Path);p.add_argument("--output",required=True,type=pathlib.Path);a=p.parse_args()
-    m=mod.LocalBGE(a.cache);np=m.np
+    p=argparse.ArgumentParser();p.add_argument("--cache",required=True,type=pathlib.Path);p.add_argument("--output",required=True,type=pathlib.Path);p.add_argument("--model",choices=["bge","e5"],default="bge");a=p.parse_args()
+    m=(mod.LocalBGE if a.model=="bge" else mod.LocalE5)(a.cache);np=m.np
     docs=np.asarray(m.embed([d[1] for d in DOCS],"document"));q=np.asarray(m.embed([c[1] for c in CASES],"query"))
     # Independent repeat and numerical unit norm. Ranking ties deterministic by doc identifier.
     q2=np.asarray(m.embed([c[1] for c in CASES],"query"));assert np.allclose(q,q2,atol=1e-7,rtol=0)
@@ -41,7 +41,7 @@ def main():
         ranking=sorted(range(len(DOCS)),key=lambda j:(-float(scores[i,j]),DOCS[j][0]))
         rank=next(j+1 for j,x in enumerate(ranking) if DOCS[x][0]==expected)
         cases.append({"caseId":cid,"expected":expected,"top3":[{"document":DOCS[j][0],"score":float(scores[i,j])} for j in ranking[:3]],"rank":rank})
-    result={"syntheticOnly":True,"model":mod.MODEL,"version":mod.VERSION,"dimension":384,"corpusDigest":hashlib.sha256(json.dumps(DOCS,separators=(",",":")).encode()).hexdigest(),"cases":cases,"top1Accuracy":sum(c["rank"]==1 for c in cases)/len(cases),"recallAt3":sum(c["rank"]<=3 for c in cases)/len(cases),"meanReciprocalRank":sum(1/c["rank"] for c in cases)/len(cases),"repeatTolerance":1e-7}
+    result={"syntheticOnly":True,"model":m.model_id,"version":m.model_version,"dimension":384,"corpusDigest":hashlib.sha256(json.dumps(DOCS,separators=(",",":")).encode()).hexdigest(),"cases":cases,"top1Accuracy":sum(c["rank"]==1 for c in cases)/len(cases),"recallAt3":sum(c["rank"]<=3 for c in cases)/len(cases),"meanReciprocalRank":sum(1/c["rank"] for c in cases)/len(cases),"repeatTolerance":1e-7}
     a.output.write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps(result))
     if result["top1Accuracy"]<.75 or result["recallAt3"]<1:raise SystemExit("Small independent fixture acceptance threshold not met")

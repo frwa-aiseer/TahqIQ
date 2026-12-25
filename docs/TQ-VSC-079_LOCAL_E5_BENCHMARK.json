@@ -1,0 +1,165 @@
+{
+  "syntheticOnly": true,
+  "model": "intfloat/e5-small-v2",
+  "version": "ffb93f3bd4047442299a41ebb6fa998a38507c52:4b8205be2a3c5fc53c6534d76a2012064f7309c162b806f2889c6ec8ec4fdcba",
+  "dimension": 384,
+  "corpusDigest": "57db2f9d531d26bdbb51cbf0c85ddf241c29465bf8bba15b6614e0578a4b4d18",
+  "cases": [
+    {
+      "caseId": "q1",
+      "expected": "water",
+      "top3": [
+        {
+          "document": "water",
+          "score": 0.8259486977260988
+        },
+        {
+          "document": "light",
+          "score": 0.7767225008393313
+        },
+        {
+          "document": "soil",
+          "score": 0.7747579418053683
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q2",
+      "expected": "birds",
+      "top3": [
+        {
+          "document": "birds",
+          "score": 0.8666291166256441
+        },
+        {
+          "document": "ocean",
+          "score": 0.8194296100356115
+        },
+        {
+          "document": "noise",
+          "score": 0.8062225338343978
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q3",
+      "expected": "light",
+      "top3": [
+        {
+          "document": "light",
+          "score": 0.8391761825178942
+        },
+        {
+          "document": "water",
+          "score": 0.7835060880759362
+        },
+        {
+          "document": "storage",
+          "score": 0.7774662722025693
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q4",
+      "expected": "storage",
+      "top3": [
+        {
+          "document": "storage",
+          "score": 0.8205649150543968
+        },
+        {
+          "document": "light",
+          "score": 0.7967872329534279
+        },
+        {
+          "document": "language",
+          "score": 0.7769297338840042
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q5",
+      "expected": "ocean",
+      "top3": [
+        {
+          "document": "ocean",
+          "score": 0.8198108104891799
+        },
+        {
+          "document": "water",
+          "score": 0.7894409297009066
+        },
+        {
+          "document": "soil",
+          "score": 0.7620138699064942
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q6",
+      "expected": "language",
+      "top3": [
+        {
+          "document": "language",
+          "score": 0.7913320299831617
+        },
+        {
+          "document": "birds",
+          "score": 0.7172094695351147
+        },
+        {
+          "document": "decoy-light",
+          "score": 0.7149385788782918
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q7",
+      "expected": "soil",
+      "top3": [
+        {
+          "document": "soil",
+          "score": 0.8378802560445864
+        },
+        {
+          "document": "water",
+          "score": 0.8287145748615955
+        },
+        {
+          "document": "ocean",
+          "score": 0.8186392033325283
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "caseId": "q8",
+      "expected": "noise",
+      "top3": [
+        {
+          "document": "noise",
+          "score": 0.8453085620716738
+        },
+        {
+          "document": "water",
+          "score": 0.7997006667184101
+        },
+        {
+          "document": "light",
+          "score": 0.7891948137018282
+        }
+      ],
+      "rank": 1
+    }
+  ],
+  "top1Accuracy": 1.0,
+  "recallAt3": 1.0,
+  "meanReciprocalRank": 1.0,
+  "repeatTolerance": 1e-07
+}

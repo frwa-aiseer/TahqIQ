@@ -2,7 +2,7 @@ import {OPTIONAL_LITERATURE_REVIEW_ID,optionalLiteratureReviewSection,isDistinct
 import {deriveNumericEvidence,literatureNumericSpans} from "./governedNumericEvidence";
 import {isLiteratureDraftSection,hasExactNumericStatementSupport} from "../lib/governedScientificText";
 import {prepareAiDisposition,exactGatewayOutput,gatewayBinding,parseAiDisposition,dispositionPath,type AiReceiptBinding,type AiDispositionRecord} from "./governedAiDisposition";
-import { createLocalSemanticAdapter, cosineScore, normalizeVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
+import { configuredLocalSemanticAdapters, cosineScore, normalizeVector, validateStoredUnitVector, semanticModelIdentity, type SemanticAdapter } from "./governedSemanticEmbedding";
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
@@ -425,9 +425,15 @@ export async function queryGovernedLiteratureEvidence(ctx:Context,body:unknown){
     return {status:results.length?"Completed":"No Results",method:"Deterministic lexical term overlap",projectId:ctx.projectId,documents:documents.map(documentSummary),results,chunkCount:chunks.length,excludedDocumentCount:documents.length-selected.length,filters,externalCalls:0};
   });
 }
+/** Authenticated catalogue of configured local model identities; status is configuration only, not provider health. */
+export async function listGovernedSemanticModels(ctx:Context,body:unknown){
+ if(!exact(body,["proposalOperationId"]))return error("Exact approved workflow required.","INVALID_OPERATION_REQUEST");
+ const op=operation(body.proposalOperationId);
+ return requireStore(ctx).transaction(async tx=>{await verifyApproval(ctx,tx,op);const models=configuredLocalSemanticAdapters().map(a=>({modelKey:semanticModelIdentity(a.model),model:a.model}));return {status:"ok",projectId:ctx.projectId,models,defaultModelKey:models[0]?.modelKey??null,availability:models.length?"Configured — runtime not yet checked":"Not Configured",externalCalls:0};});
+}
 /** Versioned server-only semantic index; provenance remains owned by original document/chunk records. */
-export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,adapter:SemanticAdapter|null=createLocalSemanticAdapter()){
- if(!(exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing"])||exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing","filters"]))||body.confirmedLocalProcessing!==true||!Array.isArray(body.documentIds)||body.documentIds.length<1||body.documentIds.length>8||!body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id))||new Set(body.documentIds).size!==body.documentIds.length||!text(body.query)||!Number.isSafeInteger(body.limit)||Number(body.limit)<1||Number(body.limit)>10)return error("Exact bounded document selection and explicit local processing consent required.","INVALID_OPERATION_REQUEST");
+export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,adapter:SemanticAdapter|null|undefined=undefined){
+ if(!(exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing"])||exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing","filters"])||exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing","modelKey"])||exact(body,["proposalOperationId","documentIds","query","limit","confirmedLocalProcessing","filters","modelKey"]))||("modelKey" in body&&(typeof body.modelKey!=="string"||!/^[a-f0-9]{64}$/.test(body.modelKey)))||body.confirmedLocalProcessing!==true||!Array.isArray(body.documentIds)||body.documentIds.length<1||body.documentIds.length>8||!body.documentIds.every(id=>typeof id==="string"&&docIdPattern.test(id))||new Set(body.documentIds).size!==body.documentIds.length||!text(body.query)||!Number.isSafeInteger(body.limit)||Number(body.limit)<1||Number(body.limit)>10)return error("Exact bounded document selection and explicit local processing consent required.","INVALID_OPERATION_REQUEST");
  const op=operation(body.proposalOperationId),store=requireStore(ctx),ids=body.documentIds as string[],filters=readEvidenceFilters(body);
  const load=async(tx:WorkflowTransaction)=>{
   await currentProject(ctx,tx);
@@ -443,7 +449,11 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
  };
  // RBAC and current source validation precede provider status or processing.
  const snapshot=await store.transaction(load);
- if(!adapter)return error("Local semantic embedding model Not Configured. Select lexical search explicitly; no automatic fallback.");
+ const requested="modelKey" in body?String(body.modelKey):null;
+ const configured=adapter===undefined;const choices=configured?configuredLocalSemanticAdapters():adapter?[adapter]:[];
+ const selected=requested?choices.find(a=>semanticModelIdentity(a.model)===requested):choices[0];
+ if(!selected)return error("Selected local semantic embedding model Not Configured or no longer allowed. Select a configured model or lexical search explicitly; no automatic fallback.");
+ adapter=selected;
  const model=adapter.model,modelKey=semanticModelIdentity(model);
  if(!snapshot.length)return {status:"No Results",method:"Local embedding cosine similarity",projectId:ctx.projectId,model,modelKey,documents:[],results:[],chunkCount:0,excludedDocumentCount:ids.length,filters,externalCalls:0,limitations:"No documents meet source filters."};
  if(!Number.isSafeInteger(model.dimension)||model.dimension<2||model.dimension>2048)return error("Invalid semantic model dimension.");
@@ -456,7 +466,7 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
    const raw=await tx.get(path(entry.binding));
    if(raw===null){vectors.push(null);continue;}
    if(!obj(raw)||raw.immutable!==true||!obj(raw.payload)||raw.payloadDigest!==digest(raw.payload)||digest(raw.payload.binding)!==digest(entry.binding)||typeof raw.payload.generatedAt!=="string")return error("Stored embedding integrity invalid.");
-   vectors.push(normalizeVector(raw.payload.vector,model.dimension));
+   vectors.push(validateStoredUnitVector(raw.payload.vector,model.dimension));
   }return vectors;
  };
  const existing=await store.transaction(async tx=>{const current=bindings(await load(tx));if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed.");return read(tx,current);});
@@ -467,7 +477,7 @@ export async function queryGovernedSemanticEvidence(ctx:Context,body:unknown,ada
   for(let start=0;start<missing.length;start+=16){const batch=missing.slice(start,start+16),result=await adapter.embed(batch.map(i=>initial[i].chunk.text),"document");if(result.length!==batch.length)throw Error("Document vectors missing.");batch.forEach((i,j)=>vectors[i]=normalizeVector(result[j],model.dimension));}
  }catch{return error("Local semantic embedding failed safely; no results or fallback returned.");}
  return store.transaction(async tx=>{
-  const current=bindings(await load(tx));if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed during processing.");
+  const current=bindings(await load(tx));if(configured&&!configuredLocalSemanticAdapters().some(a=>semanticModelIdentity(a.model)===modelKey))return error("Configured semantic model changed during processing.");if(digest(current.map(b=>({binding:b.binding,metadata:b.metadata})))!==signature)return error("Semantic source selection changed during processing.");
   const saved=await read(tx,current);
   for(let i=0;i<current.length;i++)if(saved[i])vectors[i]=saved[i];
   const ranked=current.map((entry,i)=>({entry,score:cosineScore(queryVector,vectors[i]!)})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score||a.entry.chunk.chunkId.localeCompare(b.entry.chunk.chunkId)).slice(0,Number(body.limit));

@@ -237,6 +237,18 @@ try{
  if(sr.proposalDigest!==digestWorkflowPayload(r)||r.snapshot.checks.length!==6||r.snapshot.checks.some((q:any)=>q.severity!=="Recommendation"||!q.provenanceDigests.length)||r.scientificApproval!==false||r.sourceMutation!==false||sd.decision!=="Accepted"||sdisp.record.domain!=="specialist-priority"||sdisp.record.humanDecisionDigest!==digestWorkflowPayload(sd)||sdisp.receiptDigest!==digestWorkflowPayload(sdisp.record)||se.status!=="Succeeded"||se.outputDigest!==digestWorkflowPayload(so)||digestWorkflowPayload(so.data)!==digestWorkflowPayload(r.candidate))throw Error("Exact specialist checklist priority and owner receipt mismatch.");
  if(actualLocalMode&&(r.model!==actualLocalModel||se.model!==actualLocalModel||se.promptVersion!=="specialist-priority-v1"||se.usage.outputTokens<1||se.usage.totalTokens!==se.usage.promptTokens+se.usage.outputTokens))throw Error("Actual specialist model and usage not persisted.");
  console.log("Actual Admin independently verified six exact specialist checklist bindings, model usage and separate priority-only owner disposition.");
+ if(process.env.TEHQIQ_UAT_REAL_LOCAL_SWAP==="1"){
+  const rows=(await db.collectionGroup("semanticEmbeddings").get()).docs.map(d=>({id:d.id,...d.data()} as any));
+  const byKey=new Map<string,any[]>();
+  for(const r of rows){
+   const p=r.payload,b=p.binding,{model,...scope}=b;
+   if(r.immutable!==true||r.payloadDigest!==digestWorkflowPayload(p)||r.id!==digestWorkflowPayload(b)||p.vector.length!==384||Math.abs(Math.hypot(...p.vector)-1)>1e-7)throw Error("Exact immutable embedding index invalid.");
+   const key=digestWorkflowPayload(scope);byKey.set(key,[...(byKey.get(key)||[]),r]);
+  }
+  if(!byKey.size||[...byKey.values()].some(pair=>pair.length!==2||new Set(pair.map(r=>r.payload.binding.model.modelId)).size!==2||!pair.some(r=>r.payload.binding.model.modelId==="BAAI/bge-small-en-v1.5")||!pair.some(r=>r.payload.binding.model.modelId==="intfloat/e5-small-v2")||digestWorkflowPayload(pair[0].payload.vector)===digestWorkflowPayload(pair[1].payload.vector)))throw Error("Independent per-model vector index identities or same exact source/chunk bindings not verified.");
+  console.log("Actual independent Admin verified two distinct immutable 384-dimensional indexes on "+byKey.size+" identical source/chunk bindings; distinct vectors, exact hashes, no mixing; historical after revocation.");
+ }
+
 
  const editors=await db.collectionGroup("editorialProposals").get();if(editors.size!==1)throw Error("Expected exactly one actual editorial proposal.");const ed=editors.docs[0],e=ed.data(),ep=e.proposal,er=(await ed.ref.collection("decisions").doc("review").get()).data()!,ew=(await ed.ref.collection("decisions").doc("withdrawal").get()).data()!;
  const editorialFile=readFileSync(join(process.env.TEHQIQ_UAT_OUTPUT||"/tmp/ilmora-uat-local","section-editorial-REVIEW-ONLY.txt"),"utf8");const exactEditorialExport={status:"review-copy",proposalId:ep.id,proposalDigest:e.proposalDigest,reviewDigest:er.receiptDigest,binding:ep.binding,file:{filename:"section-editorial-REVIEW-ONLY.txt",content:editorialFile,sha256:createHash("sha256").update(editorialFile).digest("hex")},publicationReady:false,sourceMutation:false};

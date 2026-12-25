@@ -767,6 +767,32 @@ with sync_playwright() as pw:
             expect(evidence.get_by_text("Irrigation improves crop yield in the experimental field.",exact=True)).to_be_visible(timeout=30000)
             expect(evidence.get_by_text("Local model: BAAI/bge-small-en-v1.5",exact=False)).to_be_visible(timeout=30000)
             check("actual configured owner UI explicitly consents and receives real model-scored passage",True)
+            if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_SWAP")=="1":
+                catalog=api(a,OWNER,base+"/evidence-semantic-models",{"proposalOperationId":op})
+                assert catalog["availability"].startswith("Configured") and len(catalog["models"])==2 and catalog["defaultModelKey"]==real["modelKey"]
+                othermodel=next(x for x in catalog["models"] if x["model"]["modelId"]=="intfloat/e5-small-v2")
+                e5key=othermodel["modelKey"]
+                assert othermodel["model"]["modelVersion"]=="ffb93f3bd4047442299a41ebb6fa998a38507c52:4b8205be2a3c5fc53c6534d76a2012064f7309c162b806f2889c6ec8ec4fdcba" and othermodel["model"]["dimension"]==384 and e5key!=real["modelKey"]
+                assert not any("endpoint" in x["model"] for x in catalog["models"])
+                api(b,OWNER,base+"/evidence-semantic-models",{"proposalOperationId":op},403)
+                api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":"0"*64},403)
+                api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":e5key,"confirmedLocalProcessing":False},400)
+                evidence.get_by_role("button",name="Check configured local embedding models").click()
+                expect(evidence.get_by_label("Local embedding model")).to_be_visible(timeout=30000)
+                evidence.get_by_label("Local embedding model").select_option(e5key);expect(btn).to_be_disabled()
+                expect(evidence.get_by_text("Irrigation improves crop yield in the experimental field.",exact=True)).to_have_count(0)
+                evidence.get_by_label("I authorize processing these exact documents and this query inside the configured local embedding service only.").check();btn.click()
+                expect(evidence.get_by_text("Local model: intfloat/e5-small-v2",exact=False)).to_be_visible(timeout=30000)
+                e5=api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":e5key})
+                e5top=e5["results"][0];lockeys=["sourceId","documentId","documentHash","documentVersion","chunkId","chunkHash","sourceLocation","characterStart","characterEnd","text","parserId","parserVersion"]
+                assert all(top[k]==e5top[k] for k in lockeys) and abs(top["score"]-e5top["score"])>1e-6 and e5["modelKey"]==e5key and e5["externalCalls"]==0 and e5top["verification"]=="Needs Review"
+                assert api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":e5key})["results"]==e5["results"]
+                assert api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":real["modelKey"]})["results"]==real["results"]
+                evidence.get_by_label("Local embedding model").select_option(real["modelKey"]);expect(btn).to_be_disabled()
+                evidence.get_by_label("I authorize processing these exact documents and this query inside the configured local embedding service only.").check();btn.click()
+                expect(evidence.get_by_text("Local model: BAAI/bge-small-en-v1.5",exact=False)).to_be_visible(timeout=30000)
+                check("actual same-project BGE to E5 to BGE switch, separate model scores, exact unchanged source locators, consent and outsider denial",True)
+
         else:
             missing=api(a,OWNER,base+"/evidence-semantic",semantic_query,403)
             check("local model unavailable fails closed without semantic or lexical results","Not Configured" in missing.get("error","") and not missing.get("results"))
@@ -787,6 +813,11 @@ with sync_playwright() as pw:
         if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_MODEL")=="1":
             approved_hit=api(a,OWNER,base+"/evidence-semantic",semantic_query)["results"][0]
             check("semantic current evidence ID requires exact separate human approval",approved_hit["evidenceId"]==eid and approved_hit["verification"]=="Researcher Verified" and approved_hit["evidenceStatus"]=="Current exact approval")
+            if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_SWAP")=="1":
+                e5approved=api(a,OWNER,base+"/evidence-semantic",{**semantic_query,"modelKey":e5key})["results"][0]
+                assert e5approved["evidenceId"]==eid and all(approved_hit[k]==e5approved[k] for k in lockeys) and e5approved["verification"]=="Researcher Verified"
+                check("actual two models preserve same separately approved evidence ID and every locator",True)
+
         cp=api(a,OWNER,base+"/claim-propose",{"proposalKey":"uat-claim-001","claimText":"The experiment concerns crop irrigation.","claimType":"Background fact","manuscriptSection":"Introduction","rationale":"Synthetic exact claim wording reviewed","evidenceLinks":[{"evidenceId":eid,"relationship":"Supports","rationale":"Synthetic direct support passage"}],**version(a)})
         c=api(a,OWNER,base+"/claim-decide",{"proposalId":cp["proposal"]["proposalId"],"decision":"Approve","confirmedExactClaim":True,"confirmedEvidenceAssessment":True,"rationale":"Synthetic exact claim and evidence separately reviewed",**version(a)})
         claim=c["disposition"]["claimId"]
@@ -1478,6 +1509,11 @@ with sync_playwright() as pw:
         assert not stale_sp["current"] and stale_sp["candidate"] is None and stale_sp["checks"]==[] and stale_sp["decision"]=="Accepted"
         api(a,OWNER,"publication/specialist-model-decide",{"id":spid,"proposalDigest":sp["proposalDigest"],"decision":"Rejected","confirmedPriorityOnly":True,"rationale":"Stale synthetic specialist decision."},403)
         check("actual source revocation invalidates specialist priority and preserves historical disposition",True)
+        if os.environ.get("TEHQIQ_UAT_REAL_LOCAL_SWAP")=="1":
+            for modelkey in [real["modelKey"],e5key]:api(a,OWNER,"agents/literature-retrieval/evidence-semantic",{**semantic_query,"modelKey":modelkey},403)
+            api(a,OWNER,"agents/literature-retrieval/evidence-semantic-models",{"proposalOperationId":op},403)
+            check("actual revoked source prevents both model indexes and new catalogue access",True)
+
 
 
         api(b,OWNER,"publication/declarations-save",{},403)

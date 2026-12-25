@@ -1025,6 +1025,8 @@ it("semantic query indexes exact current registry-approved chunks across model s
  const stored=()=>[...f.store.docs.keys()].filter(x=>x.includes("/semanticEmbeddings/"));
  const count=stored().length;expect(count).toBeGreaterThan(0);expect(embed).toHaveBeenCalledTimes(2);
  const b=await queryGovernedSemanticEvidence(f.ctx,query,adapter);expect(b.results).toEqual(a.results);expect(embed).toHaveBeenCalledTimes(3);expect(stored()).toHaveLength(count);
+ await expect(queryGovernedSemanticEvidence(f.ctx,{...query,modelKey:"0".repeat(64)},adapter)).rejects.toThrow(/Not Configured/);expect(embed).toHaveBeenCalledTimes(3);
+ const explicit=await queryGovernedSemanticEvidence(f.ctx,{...query,modelKey:a.modelKey},adapter);expect(explicit.results).toEqual(a.results);expect(embed).toHaveBeenCalledTimes(4);
  const c=await queryGovernedSemanticEvidence(f.ctx,query,{model:{...model,modelVersion:"v2"},embed});expect(c.modelKey).not.toEqual(a.modelKey);expect(c.results).toEqual(a.results);expect(stored()).toHaveLength(count*2);
  await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Withdraw semantic source consent"});await expect(queryGovernedSemanticEvidence(f.ctx,query,adapter)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});
 });
