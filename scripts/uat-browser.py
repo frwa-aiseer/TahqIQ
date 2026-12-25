@@ -2656,9 +2656,26 @@ with sync_playwright() as pw:
         qnew=next(q for q in await_saved_project(b,newid,lambda p:any(q["id"]==qid and q.get("dataSensitivity")=="Public" for q in p["researchQuestions"]))["researchQuestions"] if q["id"]==qid)
         pnew=api(b,newid,base+"/propose",{"researchQuestionId":qid,"expectedQuestionText":qnew["question"],"expectedApprovalDate":qnew["approvalDate"],"providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-blank-literature","confirmedPublicModelProcessing":True})
         nop=pnew["orchestration"]["operationId"]
-        api(b,newid,base+"/approve",{"proposalOperationId":nop,"proposalId":pnew["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Exact synthetic public irrigation search plan reviewed."})
-        nr=api(b,newid,base,{"proposalOperationId":nop});ns=nr["result"]["records"][0]["sourceId"]
-        assert nr["status"]=="Completed" and len(nr["result"]["records"])==1
+        search.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);search.get_by_role("button",name="Check saved workflow",exact=True).click()
+        combo=search.get_by_role("button",name="Approve and run retrieval now");expect(combo).to_be_visible(timeout=30000);expect(combo).to_be_disabled()
+        combined={"proposalOperationId":nop,"proposalId":pnew["proposal"]["proposalId"],"confirmedReviewed":True,"confirmedPublicExternalSearch":True,"rationale":"Exact synthetic public irrigation search plan reviewed.","confirmedRunNow":True}
+        api(a,newid,base+"/approve-and-run",combined,403);api(b,newid,base+"/approve-and-run",{**combined,"confirmedRunNow":False},400)
+        search.get_by_label("I reviewed these exact proposed terms",exact=False).check();search.get_by_label("I confirm these terms are public",exact=False).check();search.get_by_label("Approval rationale").fill(combined["rationale"])
+        lost_checkpoint=[];combo_url=re.compile(re.escape(BASE)+r"/api/projects/[^/]+/agents/literature-retrieval/approve-and-run$")
+        def lose_checkpoint(route):
+            actual=route.fetch();assert actual.status==200 and actual.json()["checkpoint"]=="Needs source disposition"
+            lost_checkpoint.append(actual.json());route.abort()
+        b.route(combo_url,lose_checkpoint)
+        try:
+            combo.click();expect(search.get_by_role("alert")).to_be_visible(timeout=30000);assert len(lost_checkpoint)==1
+        finally:b.unroute(combo_url,lose_checkpoint)
+        b.goto(BASE+"/#step-1",wait_until="domcontentloaded");b.reload(wait_until="domcontentloaded");open_project(b,"UAT browser-created synthetic project");b.goto(BASE+"/#step-2",wait_until="domcontentloaded")
+        search=b.get_by_role("region",name="Governed literature workflow");search.get_by_label("Proposal operation ID (recover saved workflow)").fill(nop);search.get_by_role("button",name="Check saved workflow",exact=True).click()
+        expect(search.get_by_text("Durable run: Completed",exact=False)).to_be_visible(timeout=30000)
+        nr=api(b,newid,base+"/approve-and-run",combined)["workflow"]["retrieval"];ns=nr["result"]["records"][0]["sourceId"]
+        assert nr==lost_checkpoint[0]["workflow"]["retrieval"] and nr["result"]["status"]=="Completed" and len(nr["result"]["records"])==1 and lost_checkpoint[0]["workflow"]["disposition"] is None and lost_checkpoint[0]["workflow"]["importReceipt"] is None
+        api(b,newid,base+"/approve-and-run",{**combined,"rationale":"Changed approval intent denied."},409)
+        check("actual blank-created owner's compound approval and retrieval completed, lost response recovered after reload, replay no provider repeat, no automatic source import",True)
         api(b,newid,base+"/review",{"proposalOperationId":nop,"selectedSourceIds":[ns],"rationale":"Exact synthetic fixture source candidate reviewed."})
         api(b,newid,base+"/import",{"proposalOperationId":nop,"confirmedImport":True,**version(b,newid)})
         # Actual screening and document picker on the new project.

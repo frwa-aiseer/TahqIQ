@@ -68,7 +68,7 @@ async function verifyApproval(ctx: Context, tx: WorkflowTransaction, op: string)
   if (digest(expected) !== approval.planDigest) return error("Approved plan differs from compiled proposal.");
   return { project, approval };
 }
-export async function approvePersistedLiteraturePlan(ctx: Context, body: unknown, now = () => new Date().toISOString()) {
+export async function approvePersistedLiteraturePlan(ctx: Context, body: unknown, now = () => new Date().toISOString(), dispatchApproved=false) {
   if (!exact(body, ["proposalOperationId", "proposalId", "confirmedReviewed", "confirmedPublicExternalSearch", "rationale"]) || body.confirmedReviewed !== true || body.confirmedPublicExternalSearch !== true || !text(body.rationale)) return error("Explicit review and public external-search consent required.", "INVALID_OPERATION_REQUEST");
   const op = operation(body.proposalOperationId);
   return requireStore(ctx).transaction(async tx => {
@@ -79,10 +79,18 @@ export async function approvePersistedLiteraturePlan(ctx: Context, body: unknown
     // A bounded provider limit is required for the durable Firestore output document.
     if (!plan.filters.maxResultsPerProvider || plan.filters.maxResultsPerProvider > 10) return error("Regenerate plan with explicit maxResultsPerProvider of 1–10.");
     const path = approvalPath(ctx.projectId, op);
-    if (await tx.get(path) !== null||await tx.get(rejectionPath(ctx.projectId,op))!==null) return error("A decision already exists for this proposal; use a new reviewed proposal.", "OPERATION_IDENTITY_CONFLICT");
+    const old=await tx.get(path),intentPath=path+"/dispatch/intent",intent=await tx.get(intentPath);
+    const requestDigest=digest({projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,body});
+    if(dispatchApproved&&old&&obj(intent)){
+      const verified=await verifyApproval(ctx,tx,op);
+      if(!obj(intent.record)||intent.immutable!==true||intent.digest!==digest(intent.record)||intent.record.requestDigest!==requestDigest||intent.record.approvalDigest!==digest(verified.approval)||intent.record.operationId!==op||intent.record.actorUid!==ctx.actor.uid||intent.record.projectId!==ctx.projectId)return error("Exact previously approved dispatch intent required.","OPERATION_IDENTITY_CONFLICT");
+      return {status:"approved",proposalOperationId:op,plan:verified.approval.plan};
+    }
+    if (old !== null||intent!==null||await tx.get(rejectionPath(ctx.projectId,op))!==null) return error("A decision already exists for this proposal; use a new reviewed proposal.", "OPERATION_IDENTITY_CONFLICT");
     const approval: Approval = { projectId: ctx.projectId, proposalOperationId: op, proposalDigest: v.proposalDigest!, questionDigest: v.questionDigest, plan, planDigest: digest(plan), revokedAt: null, revokedByUid: null, revokeReason: null, externalSearchConfirmed: true };
     const binding=v.proposal.gatewayBinding,disposition=binding?await prepareAiDisposition(tx,{...binding,projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email!,domain:"search",domainId:op,proposalDigest:v.proposalDigest!,humanDecisionDigest:digest(approval),decision:"Accepted",decidedAt:plan.approval.approvedAt,scientificApproval:false},"search-planning",v.modelDataDigest):null;
     tx.create(path, approval as unknown as Record<string, unknown>);if(disposition)tx.create(disposition.path,disposition.value);
+    if(dispatchApproved){const record={projectId:ctx.projectId,actorUid:ctx.actor.uid,actorEmail:ctx.actor.email,operationId:op,requestDigest,approvalDigest:digest(approval),authorizedAt:plan.approval.approvedAt,scientificApproval:false,sourceImportAuthorized:false};tx.create(intentPath,{record,digest:digest(record),immutable:true});}
     return { status: "approved", proposalOperationId: op, plan };
   });
 }
@@ -135,6 +143,27 @@ export async function executePersistedLiteratureRetrieval(ctx: Context, body: un
   });
   const result = execution.run.outputPayload as LiteratureRetrievalAgentResult;
   return { status: result.status, result, orchestration: { operationId: execution.run.operationId, replayed: execution.replayed, approvalRequired: true, approvalState: execution.run.approvalState } };
+}
+
+/** Explicit owner-controlled checkpoint: atomically persist approval and intent, then
+ * advance only the existing exact approved retrieval. No source review/import or
+ * scientific approval. The existing deterministic retrieval operation is the sole
+ * dispatch identity; claimed/terminal states are never re-dispatched. */
+export async function approveAndRetrievePersistedLiterature(ctx:Context,b:unknown,options:LiteratureRetrievalAgentOptions={}){
+ if(!exact(b,["proposalOperationId","proposalId","confirmedReviewed","confirmedPublicExternalSearch","rationale","confirmedRunNow"])||b.confirmedRunNow!==true)return error("Explicit approval AND run-now consent required.","INVALID_OPERATION_REQUEST");
+ const {confirmedRunNow:_,...approvalBody}=b,op=operation(b.proposalOperationId);
+ await approvePersistedLiteraturePlan(ctx,approvalBody,()=>new Date().toISOString(),true);
+ const observed=await requireStore(ctx).transaction(async tx=>{await verifyApproval(ctx,tx,op);return readRetrievalRun(ctx,tx,op);});
+ if(!observed){try{await executePersistedLiteratureRetrieval(ctx,{proposalOperationId:op},options);}catch(e){
+   // Concurrent claim, provider failure or interrupted settlement: report only
+   // a durable observed checkpoint. Never claim success from a thrown request.
+   const saved=await requireStore(ctx).transaction(async tx=>{await verifyApproval(ctx,tx,op);return readRetrievalRun(ctx,tx,op);});if(!saved)throw e;
+ }}
+ const workflow=await inspectPersistedLiteratureWorkflow(ctx,op);
+ if(workflow.approvalState!=="Approved")return error("Current approval changed; checkpoint output withheld.");
+ const run=workflow.retrieval;
+ const checkpoint=run?.result?.status==="Completed"||run?.result?.status==="Partial"?"Needs source disposition":run?.result?.status==="Failed"||run?.state==="Failed"||run?.state==="Cancelled"?"Terminal failure or cancellation":run?.state==="Claimed"?"Outcome unknown — inspect only":"Approved — not dispatched";
+ return {status:"checkpoint",checkpoint,workflow,scientificApproval:false,sourceImportAuthorized:false};
 }
 
 function retrievalRunId(ctx: Context, op: string) {

@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { hashPrivilegedState,validateTrustedTransitionIntegrity,applyTrustedTransition } from "../server/trustedTransitions";
 import type { ProjectState } from "../types";
 import { describe, expect, it, vi } from "vitest";
-import { approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
+import { approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, proposePublicLiteraturePlan } from "../server/literatureRetrievalRoutes";
 import { digestWorkflowPayload as digest, deriveWorkflowOperationId, type AtomicWorkflowStore, type WorkflowTransaction } from "../server/durableWorkflowOrchestrator";
 import { validateManualPublicSearchRequest } from "../server/apiSchemas";
 import { runSearchStrategyAgent } from "../lib/searchStrategyAgent";
@@ -45,6 +45,30 @@ async function fixture(qualitative=false) {
   return {store,ctx,project,proposal,op,runPath,request,approvalBody,approve};
 }
 describe("Persisted literature retrieval approval and execution", () => {
+  it("advances exact owner approval and retrieval once, holds for disposition, replay and conflicting intent denied",async()=>{
+    const f=await fixture(),provider=vi.fn(async()=>({results:[]})),options={allowedTools:{Crossref:provider,OpenAlex:provider}},b={...f.approvalBody,confirmedRunNow:true};
+    await expect(approveAndRetrievePersistedLiterature(f.ctx,{...b,confirmedRunNow:false},options)).rejects.toMatchObject({code:"INVALID_OPERATION_REQUEST"});
+    const first=await approveAndRetrievePersistedLiterature(f.ctx,b,options);expect(first).toMatchObject({status:"checkpoint",checkpoint:"Needs source disposition",scientificApproval:false,sourceImportAuthorized:false,workflow:{approvalState:"Approved",disposition:null,importReceipt:null,retrieval:{state:"Completed"}}});
+    expect(first.workflow.retrieval?.result?.createdSourceIds).toEqual([]);
+    expect(await approveAndRetrievePersistedLiterature(f.ctx,b,options)).toEqual(first);expect(provider).toHaveBeenCalledTimes(2);
+    await expect(approveAndRetrievePersistedLiterature(f.ctx,{...b,rationale:"Different approval reason."},options)).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});
+    await revokePersistedLiteraturePlan(f.ctx,{...f.request,reason:"Synthetic withdrawal."});
+    await expect(approveAndRetrievePersistedLiterature(f.ctx,b,options)).rejects.toMatchObject({code:"PREREQUISITES_BLOCKED"});expect(provider).toHaveBeenCalledTimes(2);
+  });
+  it("competing exact request observes claimed checkpoint and never repeats providers",async()=>{
+    const f=await fixture(),b={...f.approvalBody,confirmedRunNow:true};
+    let start!:()=>void,release!:()=>void;const started=new Promise<void>(r=>start=r),hold=new Promise<void>(r=>release=r);
+    const provider=vi.fn(async()=>{start();await hold;return {results:[]};}),options={allowedTools:{Crossref:provider,OpenAlex:provider}};
+    const pending=approveAndRetrievePersistedLiterature(f.ctx,b,options);await started;
+    const parallel=await approveAndRetrievePersistedLiterature(f.ctx,b,options);expect(parallel.checkpoint).toBe("Outcome unknown — inspect only");expect(parallel.workflow.retrieval?.result).toBeNull();
+    release();await pending;expect(provider).toHaveBeenCalledTimes(2);
+  });
+  it("manual approval cannot be silently upgraded to combined dispatch, failed checkpoint stays terminal",async()=>{
+    const f=await fixture(),provider=vi.fn(async()=>({results:[],error:{kind:"provider_error" as const,message:"Synthetic unavailable",statusCode:503}})),options={allowedTools:{Crossref:provider,OpenAlex:provider}};
+    await f.approve();await expect(approveAndRetrievePersistedLiterature(f.ctx,{...f.approvalBody,confirmedRunNow:true},options)).rejects.toMatchObject({code:"OPERATION_IDENTITY_CONFLICT"});expect(provider).not.toHaveBeenCalled();
+    const g=await fixture(),b={...g.approvalBody,confirmedRunNow:true},r=await approveAndRetrievePersistedLiterature(g.ctx,b,options);expect(r.checkpoint).toBe("Terminal failure or cancellation");expect(r.workflow.retrieval?.result?.status).toBe("Failed");expect(await approveAndRetrievePersistedLiterature(g.ctx,b,options)).toEqual(r);expect(provider).toHaveBeenCalledTimes(2);
+  });
+
   it("uses exactly the reviewed server plan, preserves partial provider outcome and does not import or repeat", async () => {
     const f = await fixture();
     const a = await f.approve();

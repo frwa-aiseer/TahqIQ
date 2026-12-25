@@ -37,7 +37,7 @@ import { Type } from "@google/genai";
 import dotenv from "dotenv";
 import { lookupDoiMetadata } from "./src/lib/metadataProviders";
 import { createSearchExecution, executeSearchExecution, manualSearchOutcome } from "./src/lib/searchExecution";
-import { inspectSystematicEvidenceCoverage, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, listGovernedSemanticModels, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, withdrawOptionalLiteratureReview, proposePublicLiteraturePlan,generateLocalWriter,inspectLocalWriter,decideLocalWriter,assertLocalWriterConsent } from "./src/server/literatureRetrievalRoutes";
+import { inspectSystematicEvidenceCoverage, approveAndRetrievePersistedLiterature, approvePersistedLiteraturePlan, executePersistedLiteratureRetrieval, revokePersistedLiteraturePlan, inspectPersistedLiteratureWorkflow, recordLiteratureDisposition, importReviewedLiterature, uploadGovernedLiteratureDocument, inspectGovernedLiteratureDocument, queryGovernedLiteratureEvidence, queryGovernedSemanticEvidence, listGovernedSemanticModels, reviewGovernedLiteraturePassage, checkGovernedSourceRegistry, approveGovernedSourceRegistry, approveGovernedPassageEvidence, proposeGovernedClaim, inspectGovernedClaim, decideGovernedClaim, createGovernedDraft, inspectGovernedDraft, reviewGovernedDraft, exportGovernedDraft, critiqueGovernedDraft, withdrawOptionalLiteratureReview, proposePublicLiteraturePlan,generateLocalWriter,inspectLocalWriter,decideLocalWriter,assertLocalWriterConsent } from "./src/server/literatureRetrievalRoutes";
 import { executeRegisteredAnalysisMethod, generateAnalysisFiguresAndTables, resolveAnalysisMethod } from "./src/lib/statsEngine";
 import { hasAttributableManuscriptApproval } from "./src/lib/analysisLifecycle";
 import { applicationDefault, cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from "firebase-admin/app";
@@ -514,6 +514,7 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       res.status(500).json({ status: "failed", error: "Public literature proposal failed safely." });
     }
   });
+  app.post("/api/projects/:projectId/agents/literature-retrieval/approve-and-run", protectedProjectRoute(["Owner"],16*1024,true),literatureRoute((ctx,body)=>approveAndRetrievePersistedLiterature(ctx,body,fixtures?.retrieval)));
   app.post("/api/projects/:projectId/agents/literature-retrieval/approve", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(approvePersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval/reject", protectedProjectRoute(["Owner"],16*1024,true),literatureRoute(rejectPersistedLiteraturePlan));
   app.post("/api/projects/:projectId/agents/literature-retrieval/revoke", protectedProjectRoute(["Owner"], 16 * 1024, true), literatureRoute(revokePersistedLiteraturePlan));

@@ -221,8 +221,12 @@ try{
  }
  const must=(project:string,required:string[])=>{const actual=auditActions.get(project);for(const action of required)if(!actual?.has(action))throw Error("Missing actual audit action "+project+" "+action);};
  const created=(await db.collection("projects").get()).docs.filter(d=>d.data().title==="UAT browser-created synthetic project");if(created.length!==1)throw Error("Exact browser-created empirical project not found.");
- must(created[0].id,["SEARCH_PLAN_APPROVED","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","EMPIRICAL_GAP_QUESTION_REVIEWED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
+ must(created[0].id,["SEARCH_PLAN_APPROVED","LITERATURE_RETRIEVAL_CHECKPOINT","SOURCE_VERIFICATION_CHANGED","CLAIM_VERIFICATION_CHANGED","EMPIRICAL_GAP_QUESTION_REVIEWED","DATASET_AND_ANALYSIS_PLAN_APPROVED","ANALYSIS_REVIEWED","ANALYSIS_APPROVED_FOR_DRAFT","ARTIFACT_REVIEWED","AUTHOR_SIGNED_OFF_REVIEW_ONLY","AUTHOR_ETHICS_DECLARATIONS_RECORDED","SPECIALIST_REVIEW_RECORDED","EXPORT_RECORDED"]);
  console.log("Actual SAME browser-created project independent audit covers literature, gap, inputs, computation, manuscript, author, specialist and export.");
+ const intentDocs=(await db.collectionGroup("dispatch").get()).docs;const dispatch=intentDocs.filter(d=>d.id==="intent"&&d.data().record?.projectId===created[0].id);if(dispatch.length!==1)throw Error("Exact combined approval dispatch intent missing.");
+ const di=dispatch[0].data(),da=(await dispatch[0].ref.parent.parent!.get()).data()!,drec=di.record;if(di.immutable!==true||di.digest!==digestWorkflowPayload(drec)||drec.approvalDigest!==digestWorkflowPayload(da)||drec.sourceImportAuthorized!==false||drec.scientificApproval!==false||drec.actorUid!==created[0].data().ownerUid)throw Error("Compound immutable approval binding invalid.");
+ console.log("Actual independent Admin verifies atomic exact approved dispatch intent and separate retrieval checkpoint audit.");
+
  const records=await db.collectionGroup("attestations").get();const authorRecords=records.docs.map(d=>d.data()).filter(r=>r.attestation?.identityBasis==="Verified Firebase account; personal reported review only");
  if(authorRecords.length!==3)throw Error("Expected exactly three independently authenticated personal author attestations.");
  const distinct=new Set(authorRecords.map(r=>r.attestation.actorUid));if(distinct.size!==2)throw Error("Expected distinct actual author accounts.");

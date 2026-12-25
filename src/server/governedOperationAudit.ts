@@ -3,6 +3,7 @@ export type AuditScope={projectId:string;actorUid:string;actorEmail:string;actor
 const routes:Record<string,[string,string,boolean?]>={
  "membership/role":["ROLE_CHANGED","ProjectMember"],
  "agents/literature-retrieval/approve":["SEARCH_PLAN_APPROVED","SearchPlan"],
+ "agents/literature-retrieval/approve-and-run":["SEARCH_PLAN_APPROVED","SearchPlan"],
  "agents/literature-retrieval/reject":["AI_ARTIFACT_DISPOSITIONED","SearchPlan"],
  "agents/literature-retrieval/revoke":["SEARCH_PLAN_REVOKED","SearchPlan"],
  "agents/literature-retrieval/review":["LITERATURE_RESULTS_DISPOSITIONED","LiteratureResult"],
@@ -108,6 +109,7 @@ export function buildGovernedAuditEvent(scope:AuditScope,mutations:AuditMutation
  const candidates=mutations.flatMap(m=>obj(m.after)?[m.after,...["approval","review","record","job","disposition","receipt","attestation","use","draft"].flatMap(k=>obj(m.after)&&obj(m.after[k])?[m.after[k] as Record<string,unknown>]:[])]:[]);
  const logical=(logicalKeys[scope.entityType]??["draftId","proposalId","reviewId","id"]).flatMap(k=>candidates.flatMap(c=>typeof c[k]==="string"&&c[k]!==scope.projectId?[c[k] as string]:[]))[0];
  const entityId=scope.entityId??logical??mutations[0]?.path.split("/").at(-1)??id;
- const event={schemaVersion:1,id,projectId:scope.projectId,actor:{uid:scope.actorUid,email:scope.actorEmail,role:scope.actorRole},action:scope.action,entityType:scope.entityType,entityId,route:scope.route,timestamp,rationale:[...rationales].slice(0,8).join("\n")||"System record of exact server-validated "+scope.action.toLowerCase().replace(/_/g," ")+". No independent scientific approval.",evidenceIds:[...ids].slice(0,100),before:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.before})),...validatedReads.map(r=>({receiptPath:r.path,state:summary(r.value,digest)}))],after:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.after})),...(scope.exportRead&&readResult?[{receiptPath:entityId,state:{digest:digest(readResult),status:"Generated review-only bytes"}}]:[])],...(scope.exportRead&&readResult?{exportResultDigest:digest(readResult),generationOnly:true}:{}),immutable:true,trustedServerCreated:true,publicationReady:false};
+ const action=scope.route==="agents/literature-retrieval/approve-and-run"&&!mutations.some(m=>m.operation==="create"&&/\/literatureApprovals\/[^/]+$/.test(m.path))?"LITERATURE_RETRIEVAL_CHECKPOINT":scope.action;
+ const event={schemaVersion:1,id,projectId:scope.projectId,actor:{uid:scope.actorUid,email:scope.actorEmail,role:scope.actorRole},action,entityType:scope.entityType,entityId,route:scope.route,timestamp,rationale:[...rationales].slice(0,8).join("\n")||"System record of exact server-validated "+action.toLowerCase().replace(/_/g," ")+". No independent scientific approval.",evidenceIds:[...ids].slice(0,100),before:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.before})),...validatedReads.map(r=>({receiptPath:r.path,state:summary(r.value,digest)}))],after:[...entities.map(e=>({receiptPath:e.receiptPath,state:e.after})),...(scope.exportRead&&readResult?[{receiptPath:entityId,state:{digest:digest(readResult),status:"Generated review-only bytes"}}]:[])],...(scope.exportRead&&readResult?{exportResultDigest:digest(readResult),generationOnly:true}:{}),immutable:true,trustedServerCreated:true,publicationReady:false};
  return {...event,eventDigest:digest(event)};
 }
