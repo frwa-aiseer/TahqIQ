@@ -1,3 +1,4 @@
+import {runSyntheticMigration} from "./uat-legacy-token-migration";
 import {runSyntheticRecoveryProbe} from "./uat-recovery-probe";
 import {digestWorkflowPayload} from "../src/server/durableWorkflowOrchestrator";
 import {hashPrivilegedState} from "../src/server/trustedTransitions";
@@ -120,7 +121,53 @@ const server=await startServer({
  retrieval:{allowedTools:{Crossref:async syntax=>{retrievalCalls++;if(syntax.includes("synthetic review screening"))return {results:[{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"review-one",doi:"10.1234/review-one",title:"Synthetic Review A",authors:["Fixture A"],year:2024,journalOrVenue:"Synthetic review journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/review-one"}},{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"review-two",doi:"10.1234/review-two",title:"Synthetic Review B",authors:["Fixture B"],year:2025,journalOrVenue:"Synthetic review journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/review-two"}},{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"review-four",doi:"10.1234/review-four",title:"Synthetic Review D",authors:["Fixture D"],year:2025,journalOrVenue:"Synthetic review journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/review-four"}}]};return {results:[{success:true,providerId:"crossref",providerName:"Crossref",providerRecordId:"uat-synthetic-fixture",doi:"10.1234/uat-fixture",title:"UAT synthetic irrigation fixture",authors:["Fixture, A."],year:2024,journalOrVenue:"Synthetic fixture journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/uat-fixture"}}]};},OpenAlex:async()=>{retrievalCalls++;return {results:[{success:true,providerId:"openalex",providerName:"OpenAlex",providerRecordId:"review-one-duplicate",doi:"10.1234/review-one",title:"Synthetic Review A",authors:["Fixture A"],year:2024,journalOrVenue:"Synthetic review journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/review-one"}},{success:true,providerId:"openalex",providerName:"OpenAlex",providerRecordId:"review-three",doi:"10.1234/review-three",title:"Synthetic Review C",authors:["Fixture C"],year:2025,journalOrVenue:"Synthetic review journal",retrievedAt:new Date().toISOString(),identifiers:{doi:"10.1234/review-three"}}]};}}},
  registryFetch:async url=>{registryCalls++;const doi=decodeURIComponent(String(url)).split("/works/")[1],review=doi?.match(/^10\.1234\/review-(one|two|three|four)$/)?.[1],letter=review==="one"?"A":review==="two"?"B":review==="three"?"C":"D";return new Response(JSON.stringify({message:{DOI:review?doi:"10.1234/uat-fixture",title:[review?"Synthetic Review "+letter:"UAT synthetic irrigation fixture"],author:[review?{family:"Fixture "+letter}:{family:"Fixture",given:"A."}],published:{"date-parts":[[review&&review!=="one"?2025:2024]]},"container-title":[review?"Synthetic review journal":"Synthetic fixture journal"],relation:{}, "update-to":[]}}),{status:200,headers:{"content-type":"application/json"}});},
 });
+async function verifySyntheticLegacyMigration(){
+ const [legacyMeta]=await bucket.file(legacyPath).getMetadata();
+ console.log("Synthetic historical bearer-token metadata field present:",Object.hasOwn(legacyMeta.metadata||{},"firebaseStorageDownloadTokens"));
+ // Clean only this synthetic fixture's deliberately seeded historical bearer field.
+ // This tests emulator behavior, never an actual target bucket or historical user token.
+ const legacyUrl="http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/"+encodeURIComponent(legacyPath)+"?alt=media&token=00000000-0000-4000-8000-000000000021";
+ const before=await fetch(legacyUrl);await before.arrayBuffer();
+ if(before.status!==200)throw Error("Synthetic historical bearer bypass was not reproduced.");
+ await bucket.file(legacyPath).setMetadata({metadata:{...legacyMeta.metadata,firebaseStorageDownloadTokens:null} as any});
+ const after=await fetch(legacyUrl);await after.arrayBuffer();
+ const [postMeta]=await bucket.file(legacyPath).getMetadata(),[postBytes]=await bucket.file(legacyPath).download();
+ if(!postBytes.equals(legacyBytes)||postMeta.generation!==legacyMeta.generation)throw Error("Synthetic token lifecycle unexpectedly changed file bytes/generation.");
+ console.log("Synthetic historical bearer lifecycle before/after metadata removal:",before.status,after.status,"; original bytes/generation preserved. Actual target Firebase bucket remains unverified.");
+ const outsider={uid:"uat-r40a-outsider-synthetic",email:"uat-r40a-outsider@example.invalid",password:"Synthetic-test-password-2026",emailVerified:true};
+ await auth.createUser(outsider);
+ async function verifyScopedAccess(){
+  let authorized=0,denied=0;
+  for(const u of [owner,other,specialist,outsider]){
+   const login=await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:u.email,password:u.password,returnSecureToken:true})});const token=(await login.json()).idToken;if(!token)throw Error("Synthetic authentication failed.");
+   const p=(await db.doc("projects/uat-owner-project").get()).data()!;const allowed=p.ownerUid===u.uid||!!p.members?.[u.uid],headers={Authorization:"Bearer "+token,"X-TehqIQ-Project-Id":"uat-owner-project"};
+   const r=await fetch("http://127.0.0.1:3000/api/projects/uat-owner-project/legacy-files/legacy-fixture",{headers});const body=await r.json();
+   if(allowed){if(r.status!==200||Buffer.from(body.contentBase64,"base64").compare(legacyBytes)!==0||body.receipt.sha256!==legacyHash||body.receipt.id!=="legacy-fixture"||body.receipt.legacyTokenReviewRequired!==false||Object.keys(body.receipt).some(k=>/url|path|generation/i.test(k)))throw Error("Migrated scoped member read failed: "+r.status);authorized++;}else{if(r.status!==403)throw Error("Migrated outsider denial failed: "+r.status);denied++;}
+   const receipt=(await db.doc("projects/uat-owner-project/files/legacy-fixture").get()).data()!;const objectUrl="http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/"+encodeURIComponent(receipt.storagePath);for(const url of [objectUrl,objectUrl+"?alt=media"]){const raw=await fetch(url,{headers});await raw.arrayBuffer();if(![401,403].includes(raw.status))throw Error("Migrated raw SDK request allowed.");}
+   const rawRecord=await fetch("http://127.0.0.1:8080/v1/projects/demo-tehqiq/databases/(default)/documents/projects/uat-owner-project/files/legacy-fixture",{headers});await rawRecord.arrayBuffer();if(rawRecord.status!==403)throw Error("Migrated raw record exposed.");
+  }
+  if(authorized<2||denied<1)throw Error("Missing distinct current member and outsider acceptance.");
+  console.log("Synthetic migrated scope: authorized exact ID/hash members",authorized,"denied outsiders",denied,"raw Storage/Firestore denied all.");
+ }
+ const plan=await runSyntheticMigration(db,bucket);if(plan.stage!=="Plan only"||!(await bucket.file(legacyPath).exists())[0]||(await db.doc("projects/uat-owner-project/files/legacy-fixture").get()).data()?.storagePath!==legacyPath)throw Error("Dry-run altered fixture.");
+ const migrated=await runSyntheticMigration(db,bucket,true,verifyScopedAccess);if(migrated.stage!=="Synthetic migrated"||migrated.sha256!==legacyHash)throw Error("Synthetic migration failed.");
+ const deleted=await fetch(legacyUrl,{cache:"no-store"});const deniedBytes=Buffer.from(await deleted.arrayBuffer());if(![403,404].includes(deleted.status)||deniedBytes.equals(legacyBytes)||(await bucket.file(legacyPath).exists())[0])throw Error("Historical synthetic token still accessible after deletion: "+deleted.status);
+ const newReceipt=(await db.doc("projects/uat-owner-project/files/legacy-fixture").get()).data()!;
+ const newUrl="http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/"+encodeURIComponent(newReceipt.storagePath)+"?alt=media";
+ for(const url of [newUrl,newUrl+"&token=00000000-0000-4000-8000-000000000021"]){const r=await fetch(url);await r.arrayBuffer();if(![401,403].includes(r.status))throw Error("New synthetic object publicly accessible.");}
+ await verifyScopedAccess();
+ const migrationAudit=(await db.doc("projects/uat-owner-project/legacyFileAudits/r40a-synthetic-migration").get()).data();if(!migrationAudit||migrationAudit.action!=="SYNTHETIC_LEGACY_FILE_RELOCATED"||migrationAudit.actorUid!==owner.uid||migrationAudit.afterDigest!==digestWorkflowPayload(newReceipt)||migrationAudit.sha256!==legacyHash||Object.keys(migrationAudit).some(k=>/token|url|path/i.test(k)))throw Error("Migration audit invalid.");
+ console.log("Synthetic exact legacy migration: original known token HTTP"+deleted.status+" (no fixture bytes; Admin old object absent); new anonymous/old-token denied; authorized/outsider checks before and after deletion; no actual hosted revocation claim.");
+
+}
+
 try{
+ if(process.env.TEHQIQ_UAT_LEGACY_MIGRATION_ONLY==="1"){
+  const p=db.doc("projects/uat-owner-project");await p.update({[`members.${other.uid}`]:"Co-author"});
+  await verifySyntheticLegacyMigration();
+  if(modelCalls||retrievalCalls||registryCalls||suggestionCalls||genericCalls||actualLocalCalls)throw Error("Focused migration called a provider.");
+  console.log("SYNTHETIC_LEGACY_MIGRATION_PASS: zero fixture or real provider calls.");
+ }else{
  const child=spawn("python",["scripts/uat-browser.py"],{stdio:"inherit",env:process.env});
  const code=await new Promise<number>((resolve,reject)=>{child.on("error",reject);child.on("exit",code=>resolve(code??1));});if(code!==0)throw Error("Browser UAT failed with "+code);
  if(process.env.TEHQIQ_UAT_CONCURRENCY_ONLY==="1"){if(modelCalls||retrievalCalls||registryCalls||suggestionCalls||genericCalls)throw Error("Focused concurrency test called a provider.");console.log("Focused concurrency-only: zero fixture or real provider calls.");}
@@ -135,18 +182,7 @@ try{
  console.log("Actual Admin GCS emulator object metadata without download-token field; two immutable private audits. Production target bucket not verified.");
  const legacyAudits=await db.collection("projects/uat-owner-project/legacyFileAudits").get();
  if(legacyAudits.size!==3||legacyAudits.docs.some(d=>Object.keys(d.data()).some(k=>/url|path|generation/i.test(k))))throw Error("Legacy safe access audit mismatch.");
- const [legacyMeta]=await bucket.file(legacyPath).getMetadata();
- console.log("Synthetic historical bearer-token metadata field present:",Object.hasOwn(legacyMeta.metadata||{},"firebaseStorageDownloadTokens"));
- // Clean only this synthetic fixture's deliberately seeded historical bearer field.
- // This tests emulator behavior, never an actual target bucket or historical user token.
- const legacyUrl="http://127.0.0.1:9199/v0/b/demo-tehqiq.appspot.com/o/"+encodeURIComponent(legacyPath)+"?alt=media&token=00000000-0000-4000-8000-000000000021";
- const before=await fetch(legacyUrl);await before.arrayBuffer();
- if(before.status!==200)throw Error("Synthetic historical bearer bypass was not reproduced.");
- await bucket.file(legacyPath).setMetadata({metadata:{...legacyMeta.metadata,firebaseStorageDownloadTokens:null} as any});
- const after=await fetch(legacyUrl);await after.arrayBuffer();
- const [postMeta]=await bucket.file(legacyPath).getMetadata(),[postBytes]=await bucket.file(legacyPath).download();
- if(!postBytes.equals(legacyBytes)||postMeta.generation!==legacyMeta.generation)throw Error("Synthetic token lifecycle unexpectedly changed file bytes/generation.");
- console.log("Synthetic historical bearer lifecycle before/after metadata removal:",before.status,after.status,"; original bytes/generation preserved. Actual target Firebase bucket remains unverified.");
+ await verifySyntheticLegacyMigration();
 
 
  const ingestions=await db.collection("projects/uat-owner-project/documentIngestionReceipts").get();
@@ -270,6 +306,7 @@ try{
  console.log("Actual persisted operation audit events:",auditCount,"; verified all three research-family and generic AI action categories, receipt digests, actors and scope.");
  console.log(`UAT verified exact fixture calls: model=${modelCalls}, retrieval=${retrievalCalls}, registry=${registryCalls}, localSuggestion=${suggestionCalls} genericHttp=${genericCalls}, genuineLocal=${actualLocalCalls}; no external provider requests.`);
  }
+}
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>localFixture.close(()=>resolve()));await db.terminate();await deleteApp(app);}
 // The test-only launcher owns its process; do not leave Vite/SDK background handles running.
 process.exit(0);
