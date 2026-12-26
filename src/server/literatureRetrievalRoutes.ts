@@ -1192,6 +1192,26 @@ export async function resolveSystematicRetrievalSnapshot(ctx:Context,tx:Workflow
  return {proposalOperationId:op,retrievalOperationId:retrieval.operationId,questionId:raw.prerequisiteArtifactId,questionDigest:approval.questionDigest,planDigest:approval.planDigest,resultDigest:retrieval.resultDigest,status:result.status,providerExecutions:result.searchExecution.providerExecutions.map(x=>({provider:x.provider,status:x.status,reportedNormalizedCount:x.count,errors:x.errors.map(e=>e.slice(0,500)),warnings:x.warnings.map(e=>e.slice(0,500))})),records};
 }
 
+
+// Read-only exact executed-search evidence for reproducibility appendix. This does not modify
+// the historical retrieval/screening identity or contact any provider.
+export async function resolveSystematicSearchAudit(ctx:Context,tx:WorkflowTransaction,proposalOperationId:string){
+ const op=operation(proposalOperationId),{approval,project}=await verifyApproval(ctx,tx,op),run=await readRetrievalRun(ctx,tx,op);
+ if(project.projectType!=="Systematic review"||!run?.result||!run.resultDigest||run.state!=="Completed")return error("Current completed systematic retrieval required.");
+ const result=run.result,ex=result.searchExecution,expected=approval.plan.providers;
+ const isTime=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.parse(x));
+ if(!ex||!Array.isArray(ex.providerExecutions)||!Array.isArray(ex.results)||!Array.isArray(ex.returnedSourceIds)||ex.providerExecutions.length!==expected.length||new Set(ex.providerExecutions.map(x=>x.provider)).size!==expected.length||ex.providerExecutions.some(x=>!expected.includes(x.provider))||!isTime(result.startedAt)||!isTime(result.completedAt)||Date.parse(result.completedAt)<Date.parse(result.startedAt))return error("Exact search execution audit is unavailable.");
+ const executions=ex.providerExecutions.map(x=>{
+  const actual=ex.results.filter(y=>y.provider===x.provider),retained=result.records.filter(y=>y.provider===x.provider);
+  if(typeof x.syntax!=="string"||x.syntax!==approval.plan.providerSyntax[x.provider]||!isTime(x.startedAt)||!isTime(x.completedAt)||Date.parse(x.completedAt)<Date.parse(x.startedAt)||!Array.isArray(x.returnedSourceIds)||!Number.isSafeInteger(x.count)||x.count<0||x.count!==x.returnedSourceIds.length||x.count!==actual.length||digest(x.returnedSourceIds)!==digest(actual.map(y=>y.sourceId))||retained.some(y=>!x.returnedSourceIds.includes(y.sourceId))||!["Completed","Not Found","Rate Limited","Not Configured","Error"].includes(x.status))return error("Provider syntax, timing or normalized count audit does not reconcile.");
+  const completed=x.status==="Completed"||x.status==="Not Found";
+  if(!completed&&retained.length!==0||completed&&retained.length!==actual.length)return error("Retained candidate records do not reconcile with provider status.");
+  return {provider:x.provider,executedSyntax:x.syntax,startedAt:x.startedAt,completedAt:x.completedAt,status:x.status,reportedNormalizedCount:x.count,retainedForCohort:retained.length,discardedAlongsideFailure:actual.length-retained.length,limit:approval.plan.filters.maxResultsPerProvider??null,limitReached:typeof approval.plan.filters.maxResultsPerProvider==="number"&&x.count>=approval.plan.filters.maxResultsPerProvider,returnedSourceIds:[...x.returnedSourceIds],retainedSourceIds:retained.map(y=>y.sourceId),successfulEmpty:x.status==="Not Found"||x.status==="Completed"&&x.count===0};
+ });
+ if(executions.reduce((n,x)=>n+x.reportedNormalizedCount,0)!==ex.results.length||executions.reduce((n,x)=>n+x.retainedForCohort,0)!==result.records.length||ex.counts?.total!==ex.results.length||digest(ex.returnedSourceIds)!==digest(ex.results.map(x=>x.sourceId)))return error("Search execution total does not reconcile.");
+ return {proposalOperationId:op,retrievalOperationId:run.operationId,planDigest:approval.planDigest,resultDigest:run.resultDigest,executedAt:ex.executedAt??null,startedAt:result.startedAt,completedAt:result.completedAt,filters:approval.plan.filters,status:result.status,executions,normalizedBeforeFailureDiscard:ex.results.length,retainedForScreening:result.records.length,coverageScope:"Bounded normalized records; not total database hits, and not an exhaustive search."};
+}
+
 // Server-only full-text identity, never returns bytes, passages or rights disclosures to reviewer.
 export async function resolveSystematicDocument(ctx:Context,tx:WorkflowTransaction,op:string,sourceId:string,documentId:string){
  if(!docIdPattern.test(documentId)||!boundedId(sourceId))return error("Exact imported source and indexed document ID required.");

@@ -10,7 +10,7 @@ import {describe,it,expect} from "vitest";
 import {createEmptyProject} from "../data/demoProject";
 import {runSearchStrategyAgent} from "../lib/searchStrategyAgent";
 import {createGovernedDraft,reviewGovernedDraft,inspectSystematicEvidenceCoverage,queryGovernedLiteratureEvidence,reviewGovernedLiteraturePassage,checkGovernedSourceRegistry,approveGovernedSourceRegistry,approveGovernedPassageEvidence,proposeGovernedClaim,decideGovernedClaim,inspectGovernedClaim,recordLiteratureDisposition,importReviewedLiterature,uploadGovernedLiteratureDocument,approvePersistedLiteraturePlan,executePersistedLiteratureRetrieval,revokePersistedLiteraturePlan} from "../server/literatureRetrievalRoutes";
-import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview} from "../server/governedSystematicReviewRoutes";
+import {prepareSystematicFullText,submitSystematicFullText,resolveSystematicFullText,createSystematicReview,submitSystematicTitleScreen,resolveSystematicTitleScreen,inspectSystematicReview,currentSystematicReview,revokeSystematicReview,exportSystematicSearchAppendix} from "../server/governedSystematicReviewRoutes";
 import {digestWorkflowPayload as digest,deriveWorkflowOperationId,type AtomicWorkflowStore,type WorkflowTransaction} from "../server/durableWorkflowOrchestrator";
 class Store implements AtomicWorkflowStore{
  docs=new Map<string,any>();tail:Promise<unknown>=Promise.resolve();
@@ -33,9 +33,20 @@ describe("R14a1 exact durable systematic metadata review",()=>{
   expect(r.candidates).toHaveLength(3);expect(r.candidates.map(c=>c.records.length).sort()).toEqual([1,1,2]);
   expect((await createSystematicReview(f.ctx,f.body)).replayed).toBe(true);
   await expect(inspectSystematicReview(f.other,{id:r.id})).rejects.toThrow(/assigned/);
+  const before=structuredClone(f.store.docs),app=await exportSystematicSearchAppendix(f.ctx,{id:r.id}),copy=JSON.parse(app.file.content);
+  expect(app).toMatchObject({status:"review-copy",sourceMutation:false,publicationReady:false});
+  expect(app.file.sha256).toBe(createHash("sha256").update(app.file.content).digest("hex"));
+  expect(await exportSystematicSearchAppendix(f.reviewer,{id:r.id})).toEqual(app);
+  expect(f.store.docs).toEqual(before);
+  expect(copy.flow).toMatchObject({normalizedRecordsRetained:4,uniqueCandidates:3,duplicateCopiesGrouped:1,titleExcluded:null,fullTextAssessed:null,includedStudies:null});
+  expect(copy.retrievals[0].executions.map((x:any)=>({provider:x.provider,count:x.reportedNormalizedCount,limit:x.limit}))).toEqual([{provider:"Crossref",count:2,limit:5},{provider:"OpenAlex",count:2,limit:5}]);
+  expect(copy.retrievals[0].executions.every((x:any)=>x.executedSyntax&&x.startedAt&&x.completedAt)).toBe(true);
+  expect(app.file.content).not.toContain("@example.invalid");
+  await expect(exportSystematicSearchAppendix(f.other,{id:r.id})).rejects.toThrow(/assigned/);
   const ids=r.candidates.map(c=>c.id),a=ids.map((candidateId,i)=>({candidateId,decision:i===0?"Advance":"Exclude",criterionId:i===0?"criterion-1":"criterion-2",reason:"Owner synthetic exact rationale"}));
   const b=ids.map((candidateId,i)=>({candidateId,decision:i<2?"Advance":"Exclude",criterionId:i<2?"criterion-1":"criterion-2",reason:"Reviewer synthetic exact rationale"}));
   await submitSystematicTitleScreen(f.ctx,{id:r.id,snapshotDigest:r.snapshotDigest,decisions:a,confirmedIndependentReview:true});
+  expect((await exportSystematicSearchAppendix(f.reviewer,{id:r.id})).file.content).not.toContain("Owner synthetic exact rationale");
   const blind=await inspectSystematicReview(f.reviewer,{id:r.id});expect(blind.ownDecision).toBeNull();expect(blind.comparison).toBeNull();expect(blind.flow.independentlyScreened).toBe(0);
   await expect(submitSystematicTitleScreen(f.reviewer,{id:r.id,snapshotDigest:"forged",decisions:b,confirmedIndependentReview:true})).rejects.toThrow(/digest/);
   await submitSystematicTitleScreen(f.reviewer,{id:r.id,snapshotDigest:r.snapshotDigest,decisions:b,confirmedIndependentReview:true});
@@ -44,12 +55,14 @@ describe("R14a1 exact durable systematic metadata review",()=>{
   await expect(resolveSystematicTitleScreen(f.reviewer,resolve)).rejects.toThrow(/owner/);
   await resolveSystematicTitleScreen(f.ctx,resolve);
   const final=await inspectSystematicReview(f.ctx,{id:r.id});expect(final.flow).toMatchObject({normalizedRecordsReturned:4,duplicatesRemoved:1,uniqueCandidates:3,independentlyScreened:3,finalTitleExcluded:1,eligibleForFullTextAssessment:2,fullTextAssessed:null,includedStudies:null,coverageIncomplete:false});
+  expect(JSON.parse((await exportSystematicSearchAppendix(f.ctx,{id:r.id})).file.content).flow).toMatchObject({titleScreeningFinalized:true,titleExcluded:1,titleEligibleForFullText:2,fullTextAssessed:null,includedStudies:null});
   expect(final.publicationReady).toBe(false);expect((await currentSystematicReview(f.reviewer,{})).status).toBe("ok");
-  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw public search"});await expect(inspectSystematicReview(f.ctx,{id:r.id})).rejects.toThrow(/revoked/);
+  await revokePersistedLiteraturePlan(f.ctx,{proposalOperationId:f.op,reason:"Withdraw public search"});await expect(inspectSystematicReview(f.ctx,{id:r.id})).rejects.toThrow(/revoked/);await expect(exportSystematicSearchAppendix(f.ctx,{id:r.id})).rejects.toThrow(/revoked/);
   await revokeSystematicReview(f.ctx,{id:r.id,reason:"Stop this cohort"});
  });
  it("preserves provider failure, blocks conflicted identity and unassigned/owner-self reviewer",async()=>{
   const f=await fixture(true);const r=(await createSystematicReview(f.ctx,f.body)).receipt;const state=await inspectSystematicReview(f.ctx,{id:r.id});expect(state.flow.coverageIncomplete).toBe(true);expect(state.flow.failedProviders[0].provider).toBe("OpenAlex");expect(state.flow.normalizedRecordsReturned).toBe(2);
+  const appendix=await exportSystematicSearchAppendix(f.ctx,{id:r.id});const x=JSON.parse(appendix.file.content);expect(x.retrievals[0].executions.find((e:any)=>e.provider==="OpenAlex")).toMatchObject({status:"Error",successfulEmpty:false,retainedForCohort:0});expect(appendix.file.content).not.toContain("Synthetic unavailable");
   await expect(createSystematicReview(f.ctx,{...f.body,reviewerUid:"owner"})).rejects.toThrow(/distinct/);
   const c=await fixture(false,true);await expect(createSystematicReview(c.ctx,c.body)).rejects.toThrow(/Conflicting stable/);
  });
@@ -80,6 +93,7 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  const resolve={id:r.id,stageDigest:full.receipt.stageDigest,ownerDigest:comp.ownerDecision.decisionDigest,reviewerDigest:comp.reviewerDecision.decisionDigest,resolutions:[row],confirmedResolution:true};
  await expect(resolveSystematicFullText(f.reviewer,resolve)).rejects.toThrow(/owner/);
  await resolveSystematicFullText(f.ctx,resolve);state=await inspectSystematicReview(f.ctx,{id:r.id});expect(state.flow).toMatchObject({reportsSought:2,reportsRetrieved:1,reportsNotRetrieved:1,fullTextAssessed:1,fullTextExcluded:0,includedReports:1,includedStudies:null});
+ const appendix=await exportSystematicSearchAppendix(f.ctx,{id:r.id});const audit=JSON.parse(appendix.file.content);expect(audit.flow).toMatchObject({reportsSought:2,reportsRetrieved:1,reportsNotRetrieved:1,fullTextAssessed:1,fullTextExcluded:0,includedReports:1,includedStudies:null});expect(audit.candidateAudit.find((x:any)=>x.retrievalDisposition==="Not retrieved").notRetrievedReason).toBe("Lawful copy not located");expect(appendix.file.content).not.toContain(bytes.toString());
  await expect(queryGovernedLiteratureEvidence(f.ctx,query)).rejects.toThrow(/registry approval/);
  expect(await inspectSystematicEvidenceCoverage(f.ctx,{})).toMatchObject({uncoveredReportCount:1,unlinkedReportCount:1,reports:[{registryCurrent:false}]});
  const record=r.candidates[0].records[0],mock=async()=>new Response(JSON.stringify({message:{DOI:record.identifiers.doi,title:[record.title],author:[{family:"Fixture A"}],published:{"date-parts":[[record.year]]},"container-title":[record.journal],relation:{},"update-to":[]}}),{status:200});
