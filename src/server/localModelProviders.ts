@@ -1,4 +1,4 @@
-import type { AiProvider, AiProviderRequest, AiProviderResponse } from "./aiGateway";
+import { strictProviderJsonSchema, type AiProvider, type AiProviderRequest, type AiProviderResponse } from "./aiGateway";
 
 export type ProviderHealthState = "Not Configured" | "Configured" | "Healthy" | "Unavailable" | "Failed";
 export type ProviderCapability = "Scientific Embeddings" | "General Embeddings" | "Transcription" | "Vision/Document" | "General LLM";
@@ -22,6 +22,7 @@ export interface EndpointProviderConfiguration {
   apiKey?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  structuredFormat?: "json_object" | "json_schema";
 }
 
 export interface EmbeddingResult { providerId: string; model: string; vectors: number[][] }
@@ -135,9 +136,11 @@ export class QwenVlCompatibleEndpointAdapter extends ConfigurableEndpointProvide
 
 export class LocalGeneralLlmEndpointAdapter extends ConfigurableEndpointProvider implements AiProvider {
   readonly id: string;
-  constructor(configuration: EndpointProviderConfiguration) { super(configuration); this.id = configuration.providerId; }
+  private readonly structuredFormat: "json_object" | "json_schema";
+  constructor(configuration: EndpointProviderConfiguration) { super({...configuration, timeoutMs:configuration.timeoutMs??90_000}); this.id = configuration.providerId; this.structuredFormat=configuration.structuredFormat??"json_object"; }
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
-    const raw = await this.request("/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: request.model || this.model, messages: [{ role: "system", content: String(request.config.systemInstruction || "") }, { role: "user", content: request.contents }], response_format: request.config.responseMimeType === "application/json" ? { type: "json_object" } : undefined, max_tokens:request.config.maxOutputTokens,stream:false,temperature:typeof request.config.temperature==="number"&&Number.isFinite(request.config.temperature)&&request.config.temperature>=0&&request.config.temperature<=2?request.config.temperature:undefined,tools: request.config.tools }) });
+    const responseFormat=request.config.responseMimeType!=="application/json"?undefined:this.structuredFormat==="json_schema"?{type:"json_schema",json_schema:{name:"tehqiq_proposal",strict:true,schema:strictProviderJsonSchema(request.config.responseSchema)}}:{type:"json_object"};
+    const raw = await this.request("/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: request.model || this.model, messages: [{ role: "system", content: String(request.config.systemInstruction || "") }, { role: "user", content: request.contents }], response_format: responseFormat, max_tokens:request.config.maxOutputTokens,stream:false,temperature:typeof request.config.temperature==="number"&&Number.isFinite(request.config.temperature)&&request.config.temperature>=0&&request.config.temperature<=2?request.config.temperature:undefined,tools: request.config.tools }) });
     if (!object(raw) || raw.error || raw.model!==request.model || request.model!==this.model || !Array.isArray(raw.choices) || raw.choices.length!==1) throw new Error("Local general LLM endpoint returned wrong model identity or malformed output.");
     const firstChoice = raw.choices[0];
     if (!object(firstChoice) || !object(firstChoice.message) || typeof firstChoice.message.content !== "string") throw new Error("Local general LLM endpoint returned malformed output.");
@@ -163,6 +166,14 @@ export class EndpointProviderRegistry {
   }
 }
 
+export function localLlmTransportConfiguration(env:Record<string,string|undefined>){
+ const raw=env.TEHQIQ_LOCAL_LLM_TIMEOUT_MS?.trim();
+ const timeoutMs=raw?Number(raw):90_000;
+ if(!Number.isSafeInteger(timeoutMs)||timeoutMs<500||timeoutMs>120_000||raw&&!/^\d+$/.test(raw))throw Error("Local LLM timeout must be 500–120000 milliseconds.");
+ const structuredFormat=env.TEHQIQ_LOCAL_LLM_STRUCTURED_FORMAT?.trim()||"json_object";
+ if(structuredFormat!=="json_object"&&structuredFormat!=="json_schema")throw Error("Local LLM structured format must be json_object or json_schema.");
+ return {timeoutMs,structuredFormat} as const;
+}
 export function createEndpointProviderRegistryFromEnv(env: Record<string, string | undefined> = process.env, fetchImpl?: typeof fetch): EndpointProviderRegistry {
   const common = (providerId: string, capability: ProviderCapability, endpoint: string | undefined, model: string, apiKey?: string): EndpointProviderConfiguration => ({ providerId, capability, endpoint, model, apiKey, fetchImpl });
   return new EndpointProviderRegistry([
@@ -170,6 +181,6 @@ export function createEndpointProviderRegistryFromEnv(env: Record<string, string
     new EmbeddingEndpointAdapter(common("bge-m3-compatible", "General Embeddings", env.TEHQIQ_GENERAL_EMBEDDING_ENDPOINT, env.TEHQIQ_GENERAL_EMBEDDING_MODEL || "BGE-M3-compatible", env.TEHQIQ_GENERAL_EMBEDDING_API_KEY)),
     new WhisperCompatibleEndpointAdapter(common("whisper-compatible", "Transcription", env.TEHQIQ_WHISPER_ENDPOINT || env.TRANSCRIPTION_SERVICE_URL, env.TEHQIQ_WHISPER_MODEL || "Whisper-compatible", env.TEHQIQ_WHISPER_API_KEY)),
     new QwenVlCompatibleEndpointAdapter(common("qwen-vl-compatible", "Vision/Document", env.TEHQIQ_VISION_DOCUMENT_ENDPOINT, env.TEHQIQ_VISION_DOCUMENT_MODEL || "Qwen-VL-compatible", env.TEHQIQ_VISION_DOCUMENT_API_KEY)),
-    new LocalGeneralLlmEndpointAdapter(common("local-general-llm", "General LLM", env.TEHQIQ_LOCAL_LLM_ENDPOINT, env.TEHQIQ_LOCAL_LLM_MODEL || "Local-general-compatible", env.TEHQIQ_LOCAL_LLM_API_KEY)),
+    new LocalGeneralLlmEndpointAdapter({...common("local-general-llm", "General LLM", env.TEHQIQ_LOCAL_LLM_ENDPOINT, env.TEHQIQ_LOCAL_LLM_MODEL || "Local-general-compatible", env.TEHQIQ_LOCAL_LLM_API_KEY),...localLlmTransportConfiguration(env)}),
   ]);
 }

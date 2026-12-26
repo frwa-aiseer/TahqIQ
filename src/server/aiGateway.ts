@@ -164,7 +164,7 @@ const tokenCount = (value: unknown): value is number => Number.isSafeInteger(val
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 
 /** Translate only the bounded Gemini-style schema subset used by existing agents. */
-function openRouterSchema(schema: unknown, depth = 0): Record<string, unknown> {
+export function strictProviderJsonSchema(schema: unknown, depth = 0): Record<string, unknown> {
   if (!record(schema) || depth > 12 || Object.keys(schema).some(k => !["type", "properties", "required", "items", "description", "enum", "additionalProperties"].includes(k))) throw new AiGatewayError("Unsupported OpenRouter schema; configure an explicit supported JSON schema.", "INVALID_PROVIDER_SCHEMA");
   const type = typeof schema.type === "string" ? schema.type.toLowerCase() : "";
   if (!["object", "array", "string", "number", "integer", "boolean", "null"].includes(type)) throw new AiGatewayError("Unsupported OpenRouter schema type.", "INVALID_PROVIDER_SCHEMA");
@@ -178,9 +178,9 @@ function openRouterSchema(schema: unknown, depth = 0): Record<string, unknown> {
     if (!record(schema.properties) || Object.keys(schema.properties).length > 100 || schema.additionalProperties === true) throw new AiGatewayError("Object schema requires explicitly bounded properties.", "INVALID_PROVIDER_SCHEMA");
     const keys = Object.keys(schema.properties);
     if (!Array.isArray(schema.required) || schema.required.length !== keys.length || new Set(schema.required).size !== keys.length || !keys.every(key => (schema.required as unknown[]).includes(key))) throw new AiGatewayError("Strict OpenRouter schemas require all properties to be declared required.", "INVALID_PROVIDER_SCHEMA");
-    result.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, openRouterSchema(value, depth + 1)]));
+    result.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, strictProviderJsonSchema(value, depth + 1)]));
     result.required = [...keys]; result.additionalProperties = false;
-  } else if (type === "array") result.items = openRouterSchema(schema.items, depth + 1);
+  } else if (type === "array") result.items = strictProviderJsonSchema(schema.items, depth + 1);
   return result;
 }
 
@@ -196,7 +196,7 @@ export class OpenRouterAiProvider implements AiProvider {
     // Existing gateway has no trusted external tool-result cycle. Reject before any provider call.
     if (config.tools !== undefined || config.toolConfig !== undefined) throw new AiGatewayError("OpenRouter controlled tools are not configured; no tool execution occurred.", "CONTROLLED_TOOLS_NOT_CONFIGURED");
     if (config.responseMimeType !== "application/json") throw new AiGatewayError("OpenRouter requires structured output mode.", "INVALID_PROVIDER_REQUEST");
-    const schema = openRouterSchema(config.responseSchema);
+    const schema = strictProviderJsonSchema(config.responseSchema);
     const body = { model: request.model, messages: [{ role: "system", content: config.systemInstruction }, { role: "user", content: request.contents }], stream: false,
       max_tokens: config.maxOutputTokens, ...(typeof config.temperature === "number" ? { temperature: config.temperature } : {}),
       response_format: { type: "json_schema", json_schema: { name: "tehqiq_proposal", strict: true, schema } },
@@ -299,7 +299,7 @@ export class AiGateway {
     if (route.provider === "openrouter") {
       if (taskMode === "Controlled Tools") throw new AiGatewayError("OpenRouter controlled tools are not configured; no tool execution occurred.", "CONTROLLED_TOOLS_NOT_CONFIGURED");
       // Reject invalid preflight before a budget reservation or attempted provider call.
-      openRouterSchema(request.responseSchema);
+      strictProviderJsonSchema(request.responseSchema);
       if (!this.brokerTrust?.spendGate) throw new AiGatewayError("OpenRouter durable spend gate is Not Configured.", "DURABLE_BUDGET_NOT_CONFIGURED");
       if (!this.brokerTrust.verifyInput) throw new AiGatewayError("OpenRouter trusted input classification is Not Configured.", "TRUSTED_INPUT_REQUIRED");
       const requestDigest = digestOpenRouterRequest({ projectId: request.projectId, actorUid: request.actor.uid, agentId: request.agentId, model: route.model, promptVersion: request.promptVersion, responseSchemaId: request.responseSchemaId, responseSchema: request.responseSchema, systemInstruction: request.systemInstruction, contents: request.contents, artifacts: request.inputArtifacts, privacy: request.privacy, budget: request.budget });
