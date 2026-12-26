@@ -9,7 +9,7 @@ import { configuredLocalSemanticAdapters, cosineScore, validateStoredUnitVector,
 import {requireCurrentIncludedSystematicReport,resolveCurrentIncludedSystematicReports} from "./governedSystematicReviewRoutes";
 import {readPublicationDraftHead,setPublicationDraftHead} from "./publicationDraftHeads";
 import {structuralDraftChecks,persistStructuralCritique} from "./governedDraftCritique";
-import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, type RegistryCheck } from "./governedSourceRegistry";
+import { checkCrossrefRegistry, registryIdentity, registryIdentityMatches, registryResultMatches, type RegistryCheck } from "./governedSourceRegistry";
 import { hasPdfMagic, localPdfParser, MAX_PDF_BYTES } from "./localPdfParser";
 import { createHash } from "node:crypto";
 import { routeDocumentIngestion } from "../lib/documentIngestionRouter";
@@ -610,7 +610,7 @@ function checkIdentity(binding:Awaited<ReturnType<typeof requireImportedSource>>
   return expected!;
 }
 export async function checkGovernedSourceRegistry(ctx:Context,body:unknown,fetchImpl:typeof fetch=fetch,now=()=>new Date().toISOString()){
-  if(!exact(body,["proposalOperationId","sourceId","checkKey","confirmedPublicRegistryLookup"])||!boundedId(body.sourceId)||typeof body.checkKey!=="string"||! /^(?:[a-zA-Z0-9_-]{8,100})$/.test(body.checkKey)||body.confirmedPublicRegistryLookup!==true)return error("Explicit public exact DOI lookup consent and operation key required.","INVALID_OPERATION_REQUEST");
+  if(!(exact(body,["proposalOperationId","sourceId","checkKey","confirmedPublicRegistryLookup"])||exact(body,["proposalOperationId","sourceId","checkKey","confirmedPublicRegistryLookup","confirmedPublicReconciliation"])&&body.confirmedPublicReconciliation===true)||!boundedId(body.sourceId)||typeof body.checkKey!=="string"||! /^(?:[a-zA-Z0-9_-]{8,100})$/.test(body.checkKey)||body.confirmedPublicRegistryLookup!==true)return error("Explicit public exact DOI lookup consent and operation key required.","INVALID_OPERATION_REQUEST");
   const op=operation(body.proposalOperationId),sourceId=body.sourceId as string,id=`srcchk-${digest({op,sourceId,key:body.checkKey,actorUid:ctx.actor.uid}).slice(0,48)}`,store=requireStore(ctx);
   const claimed=await store.transaction(async tx=>{
     const binding=await requireImportedSource(ctx,tx,op,sourceId),identity=checkIdentity(binding),path=sourceCheckPath(ctx,id);
@@ -625,7 +625,7 @@ export async function checkGovernedSourceRegistry(ctx:Context,body:unknown,fetch
     return {binding,identity,prior:null};
   });
   if(claimed.prior)return {status:"checked",checkId:id,result:claimed.prior.result as unknown as RegistryCheck,replayed:true};
-  const result=JSON.parse(JSON.stringify(await checkCrossrefRegistry(claimed.identity,fetchImpl,now))) as RegistryCheck;
+  const result=JSON.parse(JSON.stringify(await checkCrossrefRegistry(claimed.identity,fetchImpl,now,body.confirmedPublicReconciliation===true))) as RegistryCheck;
   return store.transaction(async tx=>{
     const binding=await requireImportedSource(ctx,tx,op,sourceId),current=checkIdentity(binding);
     const path=sourceCheckPath(ctx,id),old=await tx.get(path),latest=await tx.get(sourceLatestPath(ctx,op,sourceId));
@@ -638,7 +638,7 @@ async function verifiedRegistryCheck(ctx:Context,tx:WorkflowTransaction,op:strin
   const check=await tx.get(sourceCheckPath(ctx,id)),latest=await tx.get(sourceLatestPath(ctx,op,sourceId));
   if(!obj(check)||check.state!=="Completed"||check.projectId!==ctx.projectId||check.checkId!==id||check.actorUid!==ctx.actor.uid||check.actorEmail!==ctx.actor.email||check.proposalOperationId!==op||check.sourceId!==sourceId||check.receiptDigest!==binding.receiptDigest||check.sourceDigest!==binding.sourceDigest||check.identityDigest!==digest(checkIdentity(binding))||!obj(check.result)||check.resultDigest!==digest(check.result)||!obj(latest)||latest.checkId!==id||latest.state!=="Completed")return error("Current attributable completed registry check required.");
   const result=check.result as unknown as RegistryCheck,age=Date.parse(now)-Date.parse(result.retrievedAt);
-  if(result.status!=="Match"||!result.responseSha256||!SHA256.test(result.responseSha256)||result.integrity?.status!=="Clear"||!registryIdentityMatches(checkIdentity(binding),result.metadata||null)||!Number.isFinite(age)||age<0||age>CHECK_TTL_MS)return error("Registry check is stale, mismatched, or adverse. Source remains pending.");
+  if(result.status!=="Match"||!result.responseSha256||!SHA256.test(result.responseSha256)||result.integrity?.status!=="Clear"||!registryResultMatches(checkIdentity(binding),result)||!Number.isFinite(age)||age<0||age>CHECK_TTL_MS)return error("Registry check is stale, mismatched, or adverse. Source remains pending.");
   return result;
 }
 function upgradeSeal(project:ProjectState,updated:ProjectState,id:string,timestamp:string):ProjectState{
