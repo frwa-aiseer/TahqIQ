@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { ProjectState, ResearchProjectType } from "../../types";
 import { X, Sparkles } from "lucide-react";
+import { FORD_GROUPS, SPECIALTIES, RESEARCH_DISCIPLINE_CUSTOM, resolveResearchDiscipline } from "../../data/researchDisciplines";
 
 interface ProjectWizardModalProps {
   isOpen?: boolean;
@@ -15,6 +16,8 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
 }) => {
   const [title, setTitle] = useState("");
   const [discipline, setDiscipline] = useState<string>("Researcher input required");
+  const [customDiscipline, setCustomDiscipline] = useState("");
+  const [subdiscipline, setSubdiscipline] = useState("");
   const [projectType, setProjectType] = useState<ResearchProjectType>("Custom scholarly project");
   const [broadTopic, setBroadTopic] = useState("");
 
@@ -37,11 +40,12 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
 
   const handleFinish = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || (discipline === RESEARCH_DISCIPLINE_CUSTOM && !customDiscipline.trim())) return;
+    const field = resolveResearchDiscipline(discipline, customDiscipline, subdiscipline);
 
     onCreateProject({
       title,
-      discipline,
+      ...field,
       projectType,
       canvas: {
         id: `cnv-${Date.now()}`,
@@ -71,7 +75,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="wizard-modal-title"
-        className="bg-white text-stone-900 max-w-xl w-full rounded-2xl shadow-xl border border-stone-200 overflow-hidden"
+        className="bg-white text-stone-900 max-w-xl w-full max-h-[90vh] overflow-y-auto rounded-2xl shadow-xl border border-stone-200"
       >
         <div className="bg-stone-50 p-4 flex items-center justify-between border-b border-stone-200/80">
           <div className="flex items-center space-x-2.5">
@@ -113,18 +117,15 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                 Primary Academic Discipline
               </label>
               <select
+                aria-label="Primary Academic Discipline"
                 value={discipline}
-                onChange={(e) => setDiscipline(e.target.value)}
+                onChange={(e) => {setDiscipline(e.target.value); setSubdiscipline("");}}
                 className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-xs text-stone-900 font-medium focus:bg-white focus:outline-none"
               >
                 <option value="Researcher input required">Researcher input required</option>
-                <option value="Sports Science & Biomechanics">Sports Science & Biomechanics</option>
-                <option value="Medicine & Clinical Research">Medicine & Clinical Research</option>
-                <option value="Public Health & Epidemiology">Public Health & Epidemiology</option>
-                <option value="Psychology & Behavioral Sciences">Psychology & Behavioral Sciences</option>
-                <option value="Computer Science & AI">Computer Science & AI</option>
-                <option value="Environmental Science">Environmental Science</option>
-                <option value="Education & Social Sciences">Education & Social Sciences</option>
+                {FORD_GROUPS.map(group => <optgroup key={group.code} label={`${group.code}. ${group.name}`}>{group.fields.map(field => <option key={field} value={field}>{field}</option>)}</optgroup>)}
+                <optgroup label="Common research specialties">{SPECIALTIES.map(([name]) => <option key={name} value={`specialty:${name}`}>{name}</option>)}</optgroup>
+                <option value={RESEARCH_DISCIPLINE_CUSTOM}>Other / interdisciplinary / custom</option>
               </select>
             </div>
 
@@ -133,6 +134,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                 Study Methodology Architecture
               </label>
               <select
+                aria-label="Study Methodology Architecture"
                 value={projectType}
                 onChange={(e) => setProjectType(e.target.value as ResearchProjectType)}
                 className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-xs text-stone-900 font-medium focus:bg-white focus:outline-none"
@@ -146,6 +148,12 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                 <option value="Diagnostic-accuracy study">Diagnostic Accuracy (STARD)</option>
               </select>
             </div>
+          </div>
+
+          <div className="space-y-2">
+            {discipline === RESEARCH_DISCIPLINE_CUSTOM && <label className="block text-xs font-medium text-stone-700">Custom academic field<input required aria-label="Custom academic field" value={customDiscipline} onChange={e=>setCustomDiscipline(e.target.value)} maxLength={160} className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 mt-1" /></label>}
+            <label className="block text-xs font-medium text-stone-700">Specialty / subdiscipline (optional)<input aria-label="Specialty / subdiscipline" value={subdiscipline} onChange={e=>setSubdiscipline(e.target.value)} maxLength={160} placeholder="e.g. pollinator ecology, applied entomology" className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 mt-1" /></label>
+            <p className="text-[10px] text-stone-500">All 42 OECD FORD research fields, common specialties, and custom interdisciplinary fields. Discipline selection does not establish expertise or scientific validity.</p>
           </div>
 
           <div>
@@ -162,7 +170,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
           </div>
 
           <div className="bg-stone-50 p-3 rounded-lg border border-stone-200/80 italic text-[11px] text-stone-600">
-            "By initializing this project, you confirm that all empirical data will be uploaded directly by researchers and verified through TehqIQ's evidence traceability matrix."
+            Use only lawful research inputs. For a review paper, no empirical dataset is required; sources and evidence must be verified separately.
           </div>
 
           <div className="flex justify-end space-x-2 pt-2">
