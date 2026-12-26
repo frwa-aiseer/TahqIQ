@@ -341,13 +341,14 @@ export const SEARCH_STRATEGY_RESPONSE_SCHEMA = {
         type: "OBJECT",
         properties: {
           concept: { type: "STRING" },
-          synonyms: { type: "ARRAY", items: { type: "STRING" } },
+          synonyms: { type: "ARRAY", maxItems: 5, items: { type: "STRING" } },
         },
         required: ["concept", "synonyms"],
       },
     },
     controlledVocabularySuggestions: {
       type: "ARRAY",
+      maxItems: 4,
       items: {
         type: "OBJECT",
         properties: {
@@ -357,9 +358,9 @@ export const SEARCH_STRATEGY_RESPONSE_SCHEMA = {
         required: ["scheme", "term"],
       },
     },
-    inclusionConcepts: { type: "ARRAY", items: { type: "STRING" } },
-    exclusionConcepts: { type: "ARRAY", items: { type: "STRING" } },
-    ambiguities: { type: "ARRAY", items: { type: "STRING" } },
+    inclusionConcepts: { type: "ARRAY", maxItems: 6, items: { type: "STRING" } },
+    exclusionConcepts: { type: "ARRAY", maxItems: 6, items: { type: "STRING" } },
+    ambiguities: { type: "ARRAY", maxItems: 4, items: { type: "STRING" } },
   },
   required: ["concepts", "controlledVocabularySuggestions", "inclusionConcepts", "exclusionConcepts", "ambiguities"],
 } as const;
@@ -459,7 +460,7 @@ export async function executeSearchStrategyServerRoute(params: {
       "Use ONLY the supplied persisted approved research question, discipline, study type, providers, and structured filters.",
       "Return no more than FOUR concept objects. For an exposure/intervention review, return ONLY population, exposure/intervention, and essential context if required. The compiler joins groups with AND and synonyms within a group with OR.",
       "Do not make every outcome a separate AND group or repeat the intervention/exposure in multiple groups. Distinct alternative outcomes, comparators and study-design requirements are normally screening criteria, not mandatory search blocks; if an outcome block is essential, group alternatives with OR.",
-      "Use concrete searchable domain terms and list likely ambiguities. A narrow search can miss relevant studies; never imply comprehensiveness.",
+      "Use compact terms (at most five synonyms per concept, four vocabulary suggestions, six inclusion and six exclusion criteria, four ambiguities). Keep every term short. A narrow search can miss relevant studies; never imply comprehensiveness.",
       "NEVER invent citations, DOIs, retrieved records, or claim that a search was executed.",
       "Output strictly valid JSON matching the required schema.",
     ].join("\n");
@@ -493,7 +494,7 @@ export async function executeSearchStrategyServerRoute(params: {
       projectId: params.projectId,
       actor: params.actor,
       agentId: "search-planning",
-      promptVersion: "search-planning-recall-v3",
+      promptVersion: "search-planning-recall-v4",
       responseSchemaId: "SearchStrategyCandidate-v1",
       responseSchema: SEARCH_STRATEGY_RESPONSE_SCHEMA,
       systemInstruction,
@@ -517,7 +518,7 @@ export async function executeSearchStrategyServerRoute(params: {
       section: "Literature Search Strategy",
       validateResponse: (rawText) => {
         try {
-          const candidate=validateSearchStrategyCandidate(JSON.parse(rawText));if(candidate.concepts.length>4)throw Error("Search proposal exceeds four mandatory AND groups; no plan accepted.");return { valid: true as const, value: candidate };
+          const candidate=validateSearchStrategyCandidate(JSON.parse(rawText));if(candidate.concepts.length>4||candidate.concepts.some(c=>c.synonyms.length>5)||candidate.controlledVocabularySuggestions.length>4||candidate.inclusionConcepts.length>6||candidate.exclusionConcepts.length>6||candidate.ambiguities.length>4)throw Error("Search proposal exceeds bounded concept or screening limits; no plan accepted.");return { valid: true as const, value: candidate };
         } catch (error) {
           return { valid: false as const, errors: [error instanceof Error ? error.message : "Invalid search strategy candidate."] };
         }
@@ -580,6 +581,8 @@ export async function executeSearchStrategyServerRoute(params: {
         payloadDigest,
         prerequisiteArtifactId: resolvedQuestion.question.id,
         workerId: params.workerId || `tehqiq-server-${process.pid}`,
+        // Health, up to four bounded 120s provider attempts and durable settlement must complete before another lease can reclaim.
+        leaseTtlMs: 660_000,
         verifyPersistedPrerequisites: params.verifyPersistedPrerequisites,
       },
       async () => {
