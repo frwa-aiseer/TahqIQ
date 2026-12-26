@@ -135,6 +135,24 @@ it("binds exact imported indexed version, blinds full-text decisions and separat
  const report=await inspectSystematicReporting(f.ctx,{});expect(report.sections.every(x=>x.status==="Current reviewed")).toBe(true);expect(report.checklist.find(x=>x.item==="Unique study grouping")?.status).toBe("Not established");expect(report.publicationReady).toBe(false);
  await expect(inspectSystematicReporting(f.reviewer,{})).rejects.toThrow(/owner/);
  const synthDrafts=await Promise.all(synthIds.map(draftId=>inspectSynthesisDraft(f.ctx,{draftId})));
+ // Neutral boundary for new cross-discipline Abstracts, but the exact pre-upgrade
+ // V1 draft, review, and head remain inspectable and replayable without re-hashing.
+ const currentAbstract=synthDrafts[2];expect(currentAbstract.current).toBe(true);
+ const currentDraft=currentAbstract.draft as any;
+ expect(currentDraft.authorChoice).toContain("discipline-specific");
+ expect(currentDraft.assembly.text).not.toContain("additional clinical");
+ const root="workflowOrchestrationProjects/"+digest("sys");
+ const dp=root+"/synthesisDrafts/"+currentDraft.id,rp=root+"/synthesisDraftReviews/"+currentDraft.id,hp=root+"/manuscriptDraftHeads/"+digest(currentDraft.sectionId);
+ const savedDraft=structuredClone(f.store.docs.get(dp)),savedReview=structuredClone(f.store.docs.get(rp)),savedHead=structuredClone(f.store.docs.get(hp));
+ const oldChoice="Author-selected abstract boundary: this extractive draft summarizes the current reviewed sections only; no additional clinical, causal or generalizable claim is asserted.";
+ const historic=structuredClone(savedDraft.draft);historic.authorChoice=oldChoice;historic.assembly.text=historic.assembly.text.replace(currentDraft.authorChoice,oldChoice);historic.confirmationDigest=digest(historic.assembly);
+ const historicDigest=digest(historic);f.store.docs.set(dp,{...savedDraft,draft:historic,draftDigest:historicDigest});f.store.docs.set(rp,{...savedReview,draftDigest:historicDigest});f.store.docs.set(hp,{...savedHead,draftDigest:historicDigest});
+ expect((await inspectSynthesisDraft(f.ctx,{draftId:historic.id})).current).toBe(true);
+ const replay={kind:"Abstract",selections:historic.selections,inputDigest:historic.confirmationDigest,authorChoice:oldChoice,confirmedExactDraft:true,confirmedNoNewFindings:true,rationale:historic.confirmationRationale,draftKey:"systematic-abstract-draft",parentDraftId:null,...revision()};
+ expect((await createSynthesisDraft(f.ctx,replay)).replayed).toBe(true);
+ await expect(createSynthesisDraft(f.ctx,{...replay,draftKey:"new-abstract-legacy-choice",parentDraftId:historic.id})).rejects.toThrow(/exact disclosed/);
+ f.store.docs.set(dp,savedDraft);f.store.docs.set(rp,savedReview);f.store.docs.set(hp,savedHead);
+ expect((await inspectSynthesisDraft(f.ctx,{draftId:currentDraft.id})).current).toBe(true);
  const packageSelections=[{sectionId:"sec-2",kind:"Literature",draftId:intro.draft.id,draftDigest:intro.draftDigest},{sectionId:"sec-3",kind:"Methods",draftId:md.draft.id,draftDigest:md.draftDigest},{sectionId:"sec-4",kind:"Results",draftId:rd.draft.id,draftDigest:rd.draftDigest},...synthDrafts.map((x,i)=>({sectionId:["sec-5","sec-6","sec-1"][i],kind:["Discussion","Conclusion","Abstract"][i],draftId:synthIds[i],draftDigest:x.draftDigest}))];
  const packageInput={packageKey:"systematic-full-package",selections:packageSelections,profileId:null,confirmedDraftOnly:true,...revision()};
  await expect(createPublicationPackage(f.ctx,{...packageInput,selections:packageSelections.slice(0,5)})).rejects.toThrow(/all six/);
