@@ -1,6 +1,7 @@
 import { validateWorkflowReasonRequest } from "./apiSchemas";
 import {
   isValidWorkflowOperationId,
+  deriveWorkflowOperationId,
   resolveSearchWorkflowKind,
   sanitizeWorkflowRunForClient,
   WorkflowOrchestrationError,
@@ -142,4 +143,14 @@ export async function handleResumeWorkflowRun(params: {
     },
   });
   return { status: "resumed", run };
+}
+
+/** Discover only the caller's exact failed search run from its submitted key.
+ * No execution, provider call, lease token or request content is returned. */
+export async function recoverFailedSearchProposal(params:{projectId:string;actor:WorkflowActorContext;project:Record<string,unknown>;idempotencyKey:unknown;executor?:DurableWorkflowExecutor}){
+ if(params.actor.role!=="Owner"||typeof params.idempotencyKey!=="string"||!params.executor)return null;
+ try{const operationId=deriveWorkflowOperationId({projectId:params.projectId,actorUid:params.actor.uid,agentId:"search-planning",idempotencyKey:params.idempotencyKey});
+ const run=await params.executor.getRunStatus({projectId:params.projectId,actor:params.actor,project:params.project,operationId});
+ if(run.actorUid!==params.actor.uid||run.agentId!=="search-planning"||run.state!=="Failed"||run.attempt>=run.maxAttempts)return null;
+ return {operationId,projectId:params.projectId,actorUid:params.actor.uid,state:"Failed" as const,attempt:run.attempt,maxAttempts:run.maxAttempts};}catch{return null;}
 }

@@ -87,6 +87,7 @@ import {
   handleGetWorkflowRunStatus,
   handleResumeWorkflowRun,
   workflowOrchestrationHttpStatus,
+  recoverFailedSearchProposal,
 } from "./src/server/workflowRunRoutes";
 
 dotenv.config();
@@ -509,6 +510,8 @@ export async function startServer(fixtures?:LocalUatFixtures) {
       const result = await proposePublicLiteraturePlan({ projectId: auth.projectId, actor: { uid: auth.actor.uid, email: auth.actor.email, role: auth.role }, store: workflowStoreFor(firestore,auth,req) }, req.body, verify => fixtures?fixtures.searchGateway(req,verify):getAiGateway(req, verify), Math.max(1, Number.parseInt(process.env.TEHQIQ_AI_MAX_OUTPUT_TOKENS || "4096", 10) || 4096));
       res.json(result);
     } catch (error) {
+      const recovery=error instanceof SearchStrategyRouteValidationError||error instanceof WorkflowOrchestrationError&&error.code!=="RUN_FAILED_REQUIRES_RESUME"?null:await recoverFailedSearchProposal({projectId:auth.projectId,actor:{uid:auth.actor.uid,role:auth.role},project:auth.project,idempotencyKey:req.body?.idempotencyKey,executor:getDurableWorkflowExecutor(req)});
+      if(recovery)return res.status(409).json({status:"failed",error:"Search proposal failed safely. An audited retry is available.",failureCode:"RUN_FAILED_REQUIRES_RESUME",recovery});
       if (error instanceof WorkflowOrchestrationError) return respondWorkflowOrchestrationError(res, error);
       if (error instanceof SearchStrategyRouteValidationError) return res.status(error.statusCode).json({ status: "failed", error: error.message, errors: error.errors });
       res.status(500).json({ status: "failed", error: "Public literature proposal failed safely." });

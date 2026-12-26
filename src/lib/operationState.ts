@@ -25,13 +25,13 @@ export function failureState(value: unknown): OperationState {
 }
 /** JSON response validation precedes all local mutations. A known durable failure
  * receipt may be read only by an explicit caller that renders it as failure. */
-export async function readOperationResponse(response: Response, options:{allowDurableFailure?:boolean; allowFailed502?:boolean; expected?:readonly string[]}={}):Promise<any>{
+export async function readOperationResponse(response: Response, options:{allowDurableFailure?:boolean; allowFailed502?:boolean; expected?:readonly string[];onFailure?:(payload:Record<string,unknown>)=>void}={}):Promise<any>{
   let data:unknown;try{data=await response.json();}catch{throw Error("Invalid server response. Check the saved record before retrying.");}
   if(!data||typeof data!=="object"||Array.isArray(data))throw Error("Invalid server response. Check the saved record before retrying.");
   const d=data as Record<string,any>,status=typeof d.status==="string"?d.status.toLowerCase():"";
   const failure=["failed","error","not configured","unavailable"].includes(status);
   const durable=options.allowDurableFailure&&status==="failed"&&(response.ok||options.allowFailed502&&response.status===502);
-  if((!response.ok||failure)&&!durable)throw Error(safeOperationMessage(d.error??d.failure??d.reason??d.message,`Operation ${status==="not configured"?"Not Configured":`failed (HTTP ${response.status})`}. Check the saved record before retrying.`));
+  if((!response.ok||failure)&&!durable){options.onFailure?.(d);throw Error(safeOperationMessage(d.error??d.failure??d.reason??d.message,`Operation ${status==="not configured"?"Not Configured":`failed (HTTP ${response.status})`}. Check the saved record before retrying.`));}
   if(options.expected&&!options.expected.includes(d.status))throw Error("Unexpected operation receipt. Check the saved record before retrying.");
   return d;
 }

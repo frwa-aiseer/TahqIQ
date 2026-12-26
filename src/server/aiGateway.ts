@@ -165,7 +165,7 @@ const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 
 /** Translate only the bounded Gemini-style schema subset used by existing agents. */
 export function strictProviderJsonSchema(schema: unknown, depth = 0): Record<string, unknown> {
-  if (!record(schema) || depth > 12 || Object.keys(schema).some(k => !["type", "properties", "required", "items", "description", "enum", "additionalProperties"].includes(k))) throw new AiGatewayError("Unsupported OpenRouter schema; configure an explicit supported JSON schema.", "INVALID_PROVIDER_SCHEMA");
+  if (!record(schema) || depth > 12 || Object.keys(schema).some(k => !["type", "properties", "required", "items", "description", "enum", "additionalProperties", "minItems", "maxItems"].includes(k))) throw new AiGatewayError("Unsupported OpenRouter schema; configure an explicit supported JSON schema.", "INVALID_PROVIDER_SCHEMA");
   const type = typeof schema.type === "string" ? schema.type.toLowerCase() : "";
   if (!["object", "array", "string", "number", "integer", "boolean", "null"].includes(type)) throw new AiGatewayError("Unsupported OpenRouter schema type.", "INVALID_PROVIDER_SCHEMA");
   const result: Record<string, unknown> = { type };
@@ -180,7 +180,11 @@ export function strictProviderJsonSchema(schema: unknown, depth = 0): Record<str
     if (!Array.isArray(schema.required) || schema.required.length !== keys.length || new Set(schema.required).size !== keys.length || !keys.every(key => (schema.required as unknown[]).includes(key))) throw new AiGatewayError("Strict OpenRouter schemas require all properties to be declared required.", "INVALID_PROVIDER_SCHEMA");
     result.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, strictProviderJsonSchema(value, depth + 1)]));
     result.required = [...keys]; result.additionalProperties = false;
-  } else if (type === "array") result.items = strictProviderJsonSchema(schema.items, depth + 1);
+  } else if (type === "array") {
+    result.items = strictProviderJsonSchema(schema.items, depth + 1);
+    for(const key of ["minItems","maxItems"] as const)if(schema[key]!==undefined){const count=schema[key];if(!Number.isSafeInteger(count)||Number(count)<0||Number(count)>200)throw new AiGatewayError("Unsupported array bounds.","INVALID_PROVIDER_SCHEMA");result[key]=count;}
+    if(result.minItems!==undefined&&result.maxItems!==undefined&&Number(result.minItems)>Number(result.maxItems))throw new AiGatewayError("Invalid array bounds.","INVALID_PROVIDER_SCHEMA");
+  } else if(schema.minItems!==undefined||schema.maxItems!==undefined)throw new AiGatewayError("Array bounds require an array schema.","INVALID_PROVIDER_SCHEMA");
   return result;
 }
 

@@ -42,6 +42,8 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
   const [selected, setSelected] = useState<string[]>([]);
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [recoveryId, setRecoveryId] = useState("");
+  const [failedProposal,setFailedProposal]=useState<{operationId:string;attempt:number;maxAttempts:number}|null>(null);
+  const [resumeReason,setResumeReason]=useState("");
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
   const [notice, setNotice] = useState("");
@@ -57,9 +59,9 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
   const eligibleQuestions = questions.filter(q => q.isApproved && q.approvalDate && q.dataSensitivity === "Public" && !q.isDemo && !q.isSynthetic);
   const base = `/api/projects/${encodeURIComponent(projectId)}/agents`;
   const retrievalBase = `${base}/literature-retrieval`;
-  async function call(url: string, body?: unknown) {
+  async function call(url: string, body?: unknown, onFailure?:(payload:Record<string,unknown>)=>void) {
     const response = await authenticatedProjectFetch(url, projectId, body === undefined ? {} : {method:"POST",body:JSON.stringify(body)});
-    const payload = await readOperationResponse(response);
+    const payload = await readOperationResponse(response,{onFailure});
     return payload;
   }
   async function perform(label: string, action: () => Promise<void>) {
@@ -69,14 +71,14 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     finally { busyRef.current = false; setBusy(""); }
   }
   function adopt(next: Workflow) {
-    setWorkflow(next); setRecoveryId(next.proposalOperationId);
+    setWorkflow(next); setRecoveryId(next.proposalOperationId);setFailedProposal(null);setResumeReason("");
     setReviewed(false); setExternalConsent(false); setRationale(""); setRevokeReason("");
     setSelected(next.disposition?.selectedSourceIds || []); setReviewReason(next.disposition?.rationale || "");
     setImported(!!next.importReceipt);
   }
   function resetDesign() {
     setWorkflow(null); setReviewed(false); setExternalConsent(false); setRationale(""); setSelected([]); setReviewReason("");
-    setPlanningConsent(false); setRecoveryId(""); setImported(false); request.current = null; setFailure(""); setNotice("");
+    setPlanningConsent(false); setRecoveryId(""); setImported(false); setFailedProposal(null);setResumeReason("");request.current = null; setFailure(""); setNotice("");
   }
   const propose = () => perform("Preparing search proposal", async () => {
     if (!planningConsent || !eligibleQuestions.some(q=>q.id===questionId) || !providers.length || !Number.isInteger(limit) || limit < 1 || limit > 10) return;
@@ -84,10 +86,19 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     const body = {researchQuestionId:questionId,expectedQuestionText:question.question.trim(),expectedApprovalDate:question.approvalDate,providers,filters:{maxResultsPerProvider:limit}};
     const signature = JSON.stringify(body);
     if (!request.current || request.current.signature !== signature) request.current = {signature,key:crypto.randomUUID()};
-    const result = await call(`${retrievalBase}/propose`, {...body,idempotencyKey:request.current.key,confirmedPublicModelProcessing:true});
+    const result = await call(`${retrievalBase}/propose`, {...body,idempotencyKey:request.current.key,confirmedPublicModelProcessing:true}, payload=>{
+      const r=payload.recovery as any;
+      if(payload.failureCode==="RUN_FAILED_REQUIRES_RESUME"&&r?.projectId===projectId&&r?.actorUid===actorUid&&r?.state==="Failed"&&typeof r.operationId==="string"&&/^wf-op:[a-f0-9]{48}$/.test(r.operationId)&&Number.isInteger(r.attempt)&&Number.isInteger(r.maxAttempts)&&r.attempt<r.maxAttempts){setFailedProposal({operationId:r.operationId,attempt:r.attempt,maxAttempts:r.maxAttempts});setRecoveryId(r.operationId);}
+    });
     if (result.status !== "completed" || !result.proposal?.proposalId || result.proposal.projectId !== projectId || !result.orchestration?.operationId || result.orchestration.state !== "Completed") throw Error("No completed durable proposal returned.");
     adopt({proposalOperationId:result.orchestration.operationId,proposal:result.proposal,approvalState:"Pending",plan:null,retrieval:null,disposition:null});
     setNoticeState("Needs Review");setNotice(result.orchestration.replayed ? "Previous proposal recovered; inspect before approving." : "Proposal ready for your review. No literature retrieval has occurred.");
+  });
+  const queueRetry=()=>perform("Recording audited search retry",async()=>{
+    if(!failedProposal||!request.current||resumeReason.trim().length<5||resumeReason.trim().length>500)return;
+    const op=failedProposal.operationId;const result=await call(`/api/projects/${encodeURIComponent(projectId)}/workflow-runs/${encodeURIComponent(op)}/resume`,{reason:resumeReason.trim()});
+    if(result.status!=="resumed"||result.run?.operationId!==op||result.run?.projectId!==projectId||result.run?.actorUid!==actorUid||result.run?.state!=="Pending")throw Error("No exact retry receipt. Check the saved record before retrying.");
+    setFailedProposal(null);setResumeReason("");setNoticeState("Pending");setNotice("Audited retry queued. Press Create search proposal to run the exact same reviewed inputs; no provider call occurred yet.");
   });
   const inspect = () => perform("Checking stored workflow", async () => {
     const op = recoveryId.trim();
@@ -110,7 +121,7 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
     const d=await call(retrievalBase+"/approve-and-run",{proposalOperationId:op,proposalId:workflow.proposal.proposalId,confirmedReviewed:true,confirmedPublicExternalSearch:true,rationale:rationale.trim(),confirmedRunNow:true});
     if(d.status!=="checkpoint"||d.scientificApproval!==false||d.sourceImportAuthorized!==false||d.workflow?.proposalOperationId!==op||d.workflow?.approvalState!=="Approved"||d.workflow.plan?.projectId!==projectId)throw Error("No exact checkpoint returned. Check saved workflow before retrying.");
     adopt(d.workflow);
-    if(d.checkpoint==="Needs source disposition"){setNoticeState(d.workflow.retrieval?.result?.status==="Partial"?"Partial":"Needs Review");setNotice("Approved retrieval finished; review returned records and provider coverage. Nothing imported.");}
+    if(d.checkpoint==="Needs source disposition"){setNoticeState(d.workflow.retrieval?.result?.status==="Partial"?"Partial":"Needs Review");setNotice(d.workflow.retrieval?.result?.records.length===0?"No records were returned for this exact search. Review provider coverage and broaden the search; do not infer an evidence gap. Nothing imported.":"Approved retrieval finished; review returned records and provider coverage. Nothing imported.");}
     else if(d.checkpoint==="Terminal failure or cancellation"){setFailure("Durable retrieval failed or was cancelled. No automatic retry or import.");}
     else{setNoticeState("Needs Review");setNotice("Approval saved; retrieval outcome unknown or not dispatched. Check saved workflow before any further action.");}
   });
@@ -173,8 +184,9 @@ export function GovernedLiteratureView({ projectId, ownerUid, actorUid, actorEma
         <fieldset className="flex flex-wrap gap-3"><legend className="text-sm font-semibold mb-2">Discovery providers</legend>{PROVIDERS.map(provider=><label key={provider} className="text-sm"><input type="checkbox" checked={providers.includes(provider)} onChange={e=>{setProviders(old=>e.target.checked?[...old,provider]:old.filter(p=>p!==provider));resetDesign();}}/> {provider}</label>)}</fieldset>
         <label className="block text-sm">Maximum results per provider (1–10)<input className={field} type="number" min={1} max={10} value={limit} onChange={e=>{setLimit(Number(e.target.value));resetDesign();}} /></label>
         <label className="flex gap-2 text-sm"><input type="checkbox" checked={planningConsent} onChange={e=>setPlanningConsent(e.target.checked)}/>I confirm this saved question is public and authorize the configured proposal model to process it.</label>
-        <button className={button} disabled={!!busy || !questionId || !providers.length || !planningConsent || !Number.isInteger(limit) || limit<1 || limit>10} onClick={propose}>Create search proposal</button>
+        <button className={button} disabled={!!busy || !!failedProposal || !questionId || !providers.length || !planningConsent || !Number.isInteger(limit) || limit<1 || limit>10} onClick={propose}>Create search proposal</button>
       </div>}
+      {failedProposal&&<section aria-label="Failed search proposal recovery" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm"><p>Attempt {failedProposal.attempt} of {failedProposal.maxAttempts} failed. No automatic retry, no approval inferred.</p><label className="block">Reason for audited retry<textarea className={field} maxLength={500} value={resumeReason} onChange={e=>setResumeReason(e.target.value)}/></label><button className={button} disabled={!!busy||resumeReason.trim().length<5} onClick={queueRetry}>Queue audited retry</button></section>}
       <div className="rounded-xl border p-3 flex flex-wrap items-end gap-3"><label className="flex-1 min-w-52 text-sm">Proposal operation ID (recover saved workflow)<input className={field} value={recoveryId} onChange={e=>setRecoveryId(e.target.value)} /></label><button className={button} disabled={!!busy || !recoveryId.trim()} onClick={inspect}>Check saved workflow</button></div>
       {workflow && <div className="space-y-4">
         <div className="rounded-xl bg-slate-50 p-4"><p className="font-semibold text-sm">Proposal: {workflow.proposal.proposalId}</p><p className="text-xs text-slate-500">Approval: {workflow.approvalState}</p><p className="text-sm mt-2">{workflow.proposal.context}</p><p className="text-sm">Maximum per provider: {workflow.proposal.input.filters.maxResultsPerProvider}</p>{workflow.proposal.input.providers.map(provider=><div key={provider} className="mt-2"><span className="text-xs font-semibold">{provider}</span><code className="block text-xs break-all whitespace-pre-wrap">{workflow.proposal.providerSyntax[provider]}</code></div>)}{workflow.proposal.warnings.map((warning,i)=><p key={i} className="text-xs mt-1 text-amber-800">{warning}</p>)}</div>

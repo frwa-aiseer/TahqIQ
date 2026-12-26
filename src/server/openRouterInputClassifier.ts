@@ -335,6 +335,8 @@ export const SEARCH_STRATEGY_RESPONSE_SCHEMA = {
   properties: {
     concepts: {
       type: "ARRAY",
+      minItems: 1,
+      maxItems: 4,
       items: {
         type: "OBJECT",
         properties: {
@@ -455,6 +457,9 @@ export async function executeSearchStrategyServerRoute(params: {
       "You are TehqIQ's registered search-planning agent.",
       "Propose structured literature search concepts, synonyms, unverified controlled-vocabulary suggestions, screening inclusion/exclusion concepts, and ambiguities.",
       "Use ONLY the supplied persisted approved research question, discipline, study type, providers, and structured filters.",
+      "Return no more than FOUR concept objects. For an exposure/intervention review, return ONLY population, exposure/intervention, and essential context if required. The compiler joins groups with AND and synonyms within a group with OR.",
+      "Do not make every outcome a separate AND group or repeat the intervention/exposure in multiple groups. Distinct alternative outcomes, comparators and study-design requirements are normally screening criteria, not mandatory search blocks; if an outcome block is essential, group alternatives with OR.",
+      "Use concrete searchable domain terms and list likely ambiguities. A narrow search can miss relevant studies; never imply comprehensiveness.",
       "NEVER invent citations, DOIs, retrieved records, or claim that a search was executed.",
       "Output strictly valid JSON matching the required schema.",
     ].join("\n");
@@ -488,7 +493,7 @@ export async function executeSearchStrategyServerRoute(params: {
       projectId: params.projectId,
       actor: params.actor,
       agentId: "search-planning",
-      promptVersion: "search-planning-r01c-v1",
+      promptVersion: "search-planning-recall-v3",
       responseSchemaId: "SearchStrategyCandidate-v1",
       responseSchema: SEARCH_STRATEGY_RESPONSE_SCHEMA,
       systemInstruction,
@@ -512,7 +517,7 @@ export async function executeSearchStrategyServerRoute(params: {
       section: "Literature Search Strategy",
       validateResponse: (rawText) => {
         try {
-          return { valid: true as const, value: validateSearchStrategyCandidate(JSON.parse(rawText)) };
+          const candidate=validateSearchStrategyCandidate(JSON.parse(rawText));if(candidate.concepts.length>4)throw Error("Search proposal exceeds four mandatory AND groups; no plan accepted.");return { valid: true as const, value: candidate };
         } catch (error) {
           return { valid: false as const, errors: [error instanceof Error ? error.message : "Invalid search strategy candidate."] };
         }

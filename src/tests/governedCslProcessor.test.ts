@@ -30,3 +30,5 @@ describe("actual pinned local CSL citeproc",()=>{
   expect(renderGovernedCsl(entries,[{...mapping[0],key:"ref"+"c".repeat(24)}],resolveGovernedCslStyle("ieee")).status).toBe("Unavailable");
  });
 });
+
+it("accepts only an absolute explicitly configured executable path",async()=>{const {configuredCslRuntime}=await import("../server/governedCslProcessor");expect(configuredCslRuntime({}).binary).toBe("/usr/bin/pandoc");expect(configuredCslRuntime({TEHQIQ_CSL_PANDOC_BINARY:"/tmp/test/pandoc"}).binary).toBe("/tmp/test/pandoc");expect(()=>configuredCslRuntime({TEHQIQ_CSL_PANDOC_BINARY:"pandoc"})).toThrow(/absolute/);});

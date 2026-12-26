@@ -2,7 +2,7 @@ import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {resolve,join} from "node:path";
+import {resolve,join,isAbsolute} from "node:path";
 import {digestWorkflowPayload as digest} from "./durableWorkflowOrchestrator";
 import {generateReviewCSL} from "./governedStructuredFormats";
 
@@ -36,8 +36,12 @@ function flatten(inlines:any):string{
  }).join("");
 }
 type Runtime={binary:string;styleRoot:string};
-const actualRuntime:Runtime={binary:"/usr/bin/pandoc",styleRoot:resolve(process.cwd(),"assets/csl")};
-export function renderGovernedCsl(entries:Entry[],mapping:ScopedCitation[],selection:StyleSelection,runtime:Runtime=actualRuntime){
+export function configuredCslRuntime(env:Record<string,string|undefined>=process.env):Runtime{
+ const binary=env.TEHQIQ_CSL_PANDOC_BINARY?.trim()||"/usr/bin/pandoc";
+ if(!isAbsolute(binary)||/[\r\n\0]/.test(binary))throw Error("CSL processor path must be an exact absolute operator-configured path.");
+ return {binary,styleRoot:resolve(process.cwd(),"assets/csl")};
+}
+export function renderGovernedCsl(entries:Entry[],mapping:ScopedCitation[],selection:StyleSelection,runtime?:Runtime){
  const unavailable=(reason:string)=>({status:"Unavailable" as const,publicationReady:false,officialOutletVerified:false,selection,reason,scope,inText:[],bibliography:[]});
  if(!selection.styleKey)return unavailable("No exact bundled compatible CSL style selected or reported; no automatic substitution.");
  const style=CSL_STYLES[selection.styleKey];
@@ -46,11 +50,12 @@ export function renderGovernedCsl(entries:Entry[],mapping:ScopedCitation[],selec
  if(mapping.some(m=>!keys.has(m.key))||new Set(mapping.map(m=>m.key)).size!==keys.size)return unavailable("Scoped citation does not resolve every exact reference.");
  let work:string|undefined;
  try{
-  const path=resolve(runtime.styleRoot,style.filename),xml=readFileSync(path);
+  const actual=runtime??configuredCslRuntime();
+  const path=resolve(actual.styleRoot,style.filename),xml=readFileSync(path);
   if(xml.length>200_000||sha(xml)!==style.sha256)return unavailable("Pinned CSL style file missing or digest mismatch.");
   work=mkdtempSync(join(tmpdir(),"tehqiq-csl-"));
   const env={PATH:"/usr/bin:/bin",HOME:work,LANG:"C.UTF-8",LC_ALL:"C.UTF-8"};
-  const check=spawnSync(runtime.binary,["--version"],{cwd:work,env,timeout:3000,maxBuffer:8192,encoding:"utf8"});
+  const check=spawnSync(actual.binary,["--version"],{cwd:work,env,timeout:3000,maxBuffer:8192,encoding:"utf8"});
   if(check.error||check.status!==0||!check.stdout.startsWith("pandoc 3.1.11.1\n"))return unavailable("Supported local Pandoc 3.1.11.1 citeproc runtime unavailable.");
   const metadata=generateReviewCSL(entries).map(({note:_,...item})=>item);
   const refBytes=Buffer.from(JSON.stringify(metadata));
@@ -60,7 +65,7 @@ export function renderGovernedCsl(entries:Entry[],mapping:ScopedCitation[],selec
   // mapping. Each scoped label is formatted in one processor invocation; this is not
   // a replacement of the exact approved manuscript prose or source-label cluster.
   const input=mapping.map(m=>"[@"+m.key+"]").join("\n\n");
-  const rendered=spawnSync(runtime.binary,["--sandbox","--citeproc","--from=markdown","--to=json","--bibliography=references.json","--csl=style.csl","--metadata=lang:en-US","--fail-if-warnings"],{cwd:work,env,input,timeout:10000,maxBuffer:2_000_000,encoding:"utf8"});
+  const rendered=spawnSync(actual.binary,["--sandbox","--citeproc","--from=markdown","--to=json","--bibliography=references.json","--csl=style.csl","--metadata=lang:en-US","--fail-if-warnings"],{cwd:work,env,input,timeout:10000,maxBuffer:2_000_000,encoding:"utf8"});
   if(rendered.error||rendered.status!==0||rendered.stderr.trim())return unavailable("Local CSL processing failed or exceeded bounds; no fallback formatting.");
   const doc=JSON.parse(rendered.stdout);
   if(!Array.isArray(doc.blocks)||doc.blocks.length!==mapping.length+1)return unavailable("Citation output structure not recognized.");
