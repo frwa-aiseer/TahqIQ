@@ -683,10 +683,20 @@ with sync_playwright() as pw:
         replay=api(a,OWNER,base+"/propose",{"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":5},"idempotencyKey":"uat-search-001","confirmedPublicModelProcessing":True})
         check("actual durable proposal replay has no new model invocation",replay["orchestration"]["replayed"] is True and replay["proposal"]["proposalId"]==proposal["proposal"]["proposalId"])
         malformed_request={"researchQuestionId":"rq-uat","expectedQuestionText":"What is the crop response to irrigation?","expectedApprovalDate":"2026-01-01T00:00:00Z","providers":["Crossref"],"filters":{"maxResultsPerProvider":1},"idempotencyKey":"uat-search-malformed","confirmedPublicModelProcessing":True}
-        malformed=api(a,OWNER,base+"/propose",malformed_request,500)
+        malformed=api(a,OWNER,base+"/propose",malformed_request,409)
+        recovery=malformed.get("recovery",{})
         assert malformed["status"]=="failed" and "proposal" not in malformed
-        api(a,OWNER,base+"/propose",malformed_request,409)
-        check("actual malformed model output withheld and failed operation cannot silently retry",True)
+        assert malformed["failureCode"]=="RUN_FAILED_REQUIRES_RESUME"
+        assert recovery=={"operationId":recovery.get("operationId"),"projectId":OWNER,"actorUid":"uat-owner-synthetic","state":"Failed","attempt":1,"maxAttempts":3}
+        assert re.fullmatch(r"wf-op:[a-f0-9]{48}",recovery["operationId"])
+        repeated=api(a,OWNER,base+"/propose",malformed_request,409)
+        assert repeated["failureCode"]=="RUN_FAILED_REQUIRES_RESUME" and repeated["recovery"]==recovery and "proposal" not in repeated
+        # Fixture API allowlist does not expose generic run-status endpoints.
+        # The repeated exact POST proves the persisted attempt did not advance;
+        # the final Admin fixture call-count assertion independently checks no retry.
+        denied=api(b,OWNER,base+"/propose",malformed_request,403)
+        assert "recovery" not in denied and "proposal" not in denied
+        check("actual malformed model output withheld; exact owner recovery bound to one failed attempt, no silent retry or outsider access",True)
         rejection_request={**malformed_request,"filters":{"maxResultsPerProvider":4},"idempotencyKey":"uat-search-rejected"}
         rejected_proposal=api(a,OWNER,base+"/propose",rejection_request)
         rejection_body={"proposalOperationId":rejected_proposal["orchestration"]["operationId"],"proposalId":rejected_proposal["proposal"]["proposalId"],"confirmedRejected":True,"rationale":"Exact synthetic search proposal rejected by owner."}
