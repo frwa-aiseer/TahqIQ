@@ -1,3 +1,5 @@
+// @vitest-environment node
+// Server-only native citeproc test; no DOM is required.
 import {describe,it,expect} from "vitest";
 import {renderGovernedCsl,resolveGovernedCslStyle} from "../server/governedCslProcessor";
 const key1="ref"+"a".repeat(24),key2="ref"+"b".repeat(24);
